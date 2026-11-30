@@ -9,9 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  packages: write
-  id-token: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -21,6 +19,11 @@ jobs:
   release:
     name: Tag & Production Release
     runs-on: ${{ vars.SEALIT_RUNS_ON || vars.SDLC_RUNS_ON || 'ubuntu-latest' }}
+    permissions:
+      contents: write
+    outputs:
+      npm_published: ${{ steps.version_check.outputs.npm_published }}
+      is_private: ${{ steps.version_check.outputs.is_private }}
 
     steps:
       - name: Require Self-Hosted Runner Policy
@@ -48,7 +51,6 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "lts/*"
-          registry-url: 'https://registry.npmjs.org'
 
       - name: Pre-Install Receipt & Ledger Verification
         env:
@@ -228,16 +230,46 @@ jobs:
             fi
           fi
 
-      - name: Publish Package to NPM (When NPM_TOKEN is configured)
-        if: steps.version_check.outputs.npm_published == 'false' && steps.version_check.outputs.is_private == 'false'
+  publish-npm:
+    name: Publish Package to NPM (OIDC Trusted Publisher)
+    needs: release
+    if: needs.release.outputs.npm_published == 'false' && needs.release.outputs.is_private == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Enforce Main Branch Policy
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          CURRENT_REF: ${{ github.ref }}
         run: |
-          if [ -n "${NODE_AUTH_TOKEN}" ]; then
-            echo "Publishing package to npm registry..."
-            npm publish --access public --provenance
-          else
-            echo "NPM_TOKEN secret is not set; skipping live npm publish."
-            echo "Verifying package packing integrity via npm pack --dry-run..."
-            npm pack --dry-run
+          if [ "$CURRENT_REF" != "refs/heads/main" ]; then
+            echo "::error::Production npm publishes may only execute from refs/heads/main (got '$CURRENT_REF')."
+            exit 1
           fi
+
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js Runtime (>= 22.14 / npm >= 11.5.1 for OIDC Trusted Publishing)
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Verify npm CLI >= 11.5.1
+        run: |
+          NPM_VER=$(npm --version)
+          echo "Using Node $(node --version), npm ${NPM_VER}"
+          if ! node -e "const m = /^(\d+)\.(\d+)\.(\d+)/.exec(process.argv[1] || ''); if (!m) process.exit(1); const [ma, mi, pa] = m.slice(1).map(Number); if (ma < 11 || (ma === 11 && mi < 5) || (ma === 11 && mi === 5 && pa < 1)) process.exit(1);" "$NPM_VER"; then
+            npm install -g "npm@^11.5.1"
+            echo "Upgraded npm to $(npm --version)"
+          fi
+
+      - name: Publish Package to NPM via OIDC Trusted Publisher
+        run: |
+          echo "Publishing package to npm registry via OIDC Trusted Publishing..."
+          npm publish --access public --provenance

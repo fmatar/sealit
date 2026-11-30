@@ -171,13 +171,37 @@ describe('sealit v0.0.2 Structural & Governance Invariants', () => {
     assert.equal(qg, buildQualityGateWorkflow({ runsOn: cfg.ci.runsOn, checkName: cfg.ci.checkName, repoRoot: REPO_ROOT }), 'repo workflow must equal the generator output');
 
     const rel = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/release.yml'), 'utf8');
-    assert.equal(rel.includes(`runs-on: ${cfg.ci.runsOn}`), true);
-    assert.match(rel, /runner\.environment == 'github-hosted'/);
-    assert.match(rel, /refs\/heads\/main/);
-    assert.match(rel, /sealit-engine\.mjs verify/);
-    assert.match(rel, /persist-credentials: false/);
-    assert.match(rel, /npm publish --access public --provenance/);
-    assert.ok(rel.indexOf('Pre-Install Receipt & Ledger Verification') > -1 && rel.indexOf('Pre-Install Receipt & Ledger Verification') < rel.indexOf('Install Dependencies'));
+    const splitIdx = rel.indexOf('\n  publish-npm:');
+    assert.ok(splitIdx > 0, 'release.yml must define a dedicated publish-npm job');
+    const beforePublish = rel.slice(0, splitIdx);
+    const publishJob = rel.slice(splitIdx);
+
+    assert.equal(beforePublish.includes(`runs-on: ${cfg.ci.runsOn}`), true);
+    assert.match(beforePublish, /runner\.environment == 'github-hosted'/);
+    assert.match(beforePublish, /refs\/heads\/main/);
+    assert.match(beforePublish, /sealit-engine\.mjs verify/);
+    assert.match(beforePublish, /persist-credentials: false/);
+    assert.match(beforePublish, /contents: write/);
+    assert.match(beforePublish, /npm_published:\s*\$\{\{\s*steps\.version_check\.outputs\.npm_published\s*\}\}/);
+    assert.match(beforePublish, /is_private:\s*\$\{\{\s*steps\.version_check\.outputs\.is_private\s*\}\}/);
+    assert.doesNotMatch(beforePublish, /id-token: write/);
+    assert.doesNotMatch(beforePublish, /npm publish/);
+    assert.ok(beforePublish.indexOf('Pre-Install Receipt & Ledger Verification') > -1 && beforePublish.indexOf('Pre-Install Receipt & Ledger Verification') < beforePublish.indexOf('Install Dependencies'));
+
+    assert.match(publishJob, /needs: release/);
+    assert.match(publishJob, /if:\s*needs\.release\.outputs\.npm_published == 'false' && needs\.release\.outputs\.is_private == 'false'/);
+    assert.match(publishJob, /runs-on: ubuntu-latest/);
+    assert.match(publishJob, /contents: read/);
+    assert.match(publishJob, /id-token: write/);
+    assert.match(publishJob, /refs\/heads\/main/);
+    assert.match(publishJob, /persist-credentials: false/);
+    assert.match(publishJob, /package-manager-cache: false/);
+    assert.match(publishJob, /node-version: "24"/);
+    assert.match(publishJob, /11\.5\.1/);
+    assert.match(publishJob, /npm publish --access public --provenance/);
+    assert.doesNotMatch(publishJob, /contents: write/);
+    assert.doesNotMatch(publishJob, /registry-url:/);
+    assert.doesNotMatch(rel, /NODE_AUTH_TOKEN|secrets\.NPM_TOKEN/);
 
     // Audit #10: Active docs/skills/specs never claim Audit Ledger is a Merkle tree or invoke unowned unscoped 'npx sealit'
     for (const docRel of ['README.md', 'PRODUCT.md', 'CONTRIBUTING.md', 'docs/PRD.md']) {
