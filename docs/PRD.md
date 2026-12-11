@@ -1,8 +1,8 @@
-# Product Requirements Document (PRD): `sealit` (v0.0.4)
+# Product Requirements Document (PRD): `sealit` (v0.0.5)
 
 ## 1. Meta & Traceability
 - **Product Title**: Sealit Alignment + Proof Kernel (`sealit` · [sealit.dev](https://sealit.dev))
-- **Version**: `0.0.4`
+- **Version**: `0.0.5`
 - **Constitutional Source of Truth**: [`PRODUCT.md`](../PRODUCT.md)
 - **Companion System Specification**: [`docs/SRS.md`](./SRS.md)
 - **Status**: `ACTIVE`
@@ -31,5 +31,5 @@
 2. **Branch Delivery (`sealit-flow`)**: `sealit begin --checkout` -> `sealit-spec` / `sealit-adr` (`sealit drift`) -> `sealit-tdd` (`test`, `coverage`, `mutation`) -> `sealit-gate` (`gate`, independent review, `review record --verdict approve`, `verify`) -> `sealit end`.
 
 ## 5. Quality & Security Guardrails
-- **Runtime Floor**: Node.js `>= 22.0.0`, zero runtime npm dependencies, package tarball `< 120 kB`, and `<= 850` LOC per kernel module.
+- **Runtime Floor**: Node.js `>= 22.0.0`, zero runtime npm dependencies, package tarball `< 150 kB`, and `<= 850` LOC per kernel module.
 - **Invariants**: Enforces `INV-01` through `INV-04` as defined in [`PRODUCT.md`](../PRODUCT.md).

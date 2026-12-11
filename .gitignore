@@ -44,3 +44,6 @@ Thumbs.db
 .stryker-tmp/
 .scratch/
 reports/
+
+# Sealit local state & secrets (managed)
+.worktrees/

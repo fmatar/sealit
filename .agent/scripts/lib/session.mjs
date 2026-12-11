@@ -176,6 +176,11 @@ export function writeGateCache(repoRoot = '.', moduleName = 'root', treeHash = '
       ...value,
       cachedAt: new Date().toISOString()
     };
+    const keys = Object.keys(existing.entries);
+    if (keys.length > 200) {
+      keys.sort((a, b) => String(existing.entries[a]?.cachedAt || '').localeCompare(String(existing.entries[b]?.cachedAt || '')));
+      for (const oldKey of keys.slice(0, keys.length - 200)) delete existing.entries[oldKey];
+    }
     writeFileAtomic(cachePath, JSON.stringify(existing, null, 2) + '\n');
   });
 }

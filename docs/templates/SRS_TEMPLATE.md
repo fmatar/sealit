@@ -13,7 +13,7 @@
 - **Parent PRD**: [Link to PRD]
 - **Tracking GitHub Issue**: [#<id>](https://github.com/org/repo/issues/<id>)
 - **GitHub Project Card**: [Project Link](https://github.com/users/.../projects/...)
-- **Target Branch**: `feature/issue-#<id>-<slug>`
+- **Target Branch**: `feat/issue-<id>-<slug>`
 - **Downstream Unit/Integration Test Suites**: `src/test/java/...` / `src/lib/...test.ts`
 
 ## 2. Overall Description

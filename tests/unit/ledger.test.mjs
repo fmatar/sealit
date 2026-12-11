@@ -215,5 +215,14 @@ describe('Ring 1: lib/ledger.mjs — Concurrent-PR Audit Reindex & 3-Way Git Mer
     fs.symlinkSync(extTarget, path.join(dir, AUDIT_LEDGER_FILE));
     assert.throws(() => appendAuditRecord({ event: 'ADR_CREATED', metadata: { id: 'ADR-9' }, repoRoot: dir }), /Refusing symlink/);
     assert.throws(() => reindexAuditChain({ baseBranch: 'develop', repoRoot: dir, write: true }), /Refusing symlink/);
+    // verifyAuditChain also refuses symlinked ledger and verifyAuditChainContent rejects non-object JSON lines
+    const symCheck = verifyAuditChain(dir);
+    assert.equal(symCheck.valid, false);
+    assert.match(symCheck.error, /Refusing symlink/);
+    for (const badLine of ['null', '[]', '"str"', '123']) {
+      const badRes = verifyAuditChainContent(`${badLine}\n`);
+      assert.equal(badRes.valid, false);
+      assert.match(badRes.error, /expected JSON object/i);
+    }
   });
 });

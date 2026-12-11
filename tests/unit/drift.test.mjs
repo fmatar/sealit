@@ -759,4 +759,47 @@ describe('Ring 1: lib/drift.mjs', () => {
     decideADR({ adrId: supAdr.id, status: 'approve', reviewer: '@arch', reason: 'superseded', repoRoot: dir });
     assert.equal(checkSpecDrift({ ticketId: '50', repoRoot: dir }).passed, true);
   });
+
+  it('v0.0.5: detects resolutions/pnpm dep drift, OpenAPI apostrophes, deleted CI workflow, blanket **.json rejection, and ignores test fixture schemas', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    fs.mkdirSync(path.join(dir, '.github/workflows'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'tests/fixtures'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'app', resolutions: { foo: '1.0.0' }, pnpm: { overrides: {} } }, null, 2) + '\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'openapi.yaml'), 'openapi: 3.1.0\ninfo:\n  description: "don\'t break"\npaths:\n  /ping:\n    get:\n      summary: ping\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '.github/workflows/sealit-quality-gate.yml'), 'name: Gate\n', 'utf8');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'chore: base');
+
+    git(dir, 'checkout', '-q', '-b', 'feat/drift-v005', 'develop');
+
+    // Adding test fixture .sql must NOT trigger drift; unquoted apostrophe in OpenAPI YAML must pass contract validation (0 contractErrors) when covered by an ADR
+    fs.writeFileSync(path.join(dir, 'tests/fixtures/seed.sql'), 'SELECT 1;\n', 'utf8');
+    git(dir, 'add', 'tests/fixtures/seed.sql');
+    git(dir, 'commit', '-q', '-m', 'test: test fixture sql');
+    assert.equal(checkSpecDrift({ baseBranch: 'develop', repoRoot: dir }).passed, true);
+
+    fs.writeFileSync(path.join(dir, 'openapi.yaml'), 'openapi: 3.1.0\ninfo:\n  description: it\'s still safe and don\'t fail\npaths:\n  /ping:\n    get:\n      summary: pong\n', 'utf8');
+    git(dir, 'add', 'openapi.yaml');
+    git(dir, 'commit', '-q', '-m', 'feat: openapi unquoted apostrophe');
+    const apiDrift = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
+    assert.equal(apiDrift.triggers.some((t) => t.type === 'INVALID_CONTRACT'), false, JSON.stringify(apiDrift));
+
+    // Mutating pnpm.overrides triggers DEPENDENCY_DRIFT and blanket **.json is rejected
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'app', resolutions: { foo: '2.0.0' }, pnpm: { overrides: { bar: '1.0.0' } } }, null, 2) + '\n', 'utf8');
+    git(dir, 'add', 'package.json');
+    git(dir, 'commit', '-q', '-m', 'chore: bump resolutions');
+    const depDrift = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
+    assert.equal(depDrift.passed, false);
+    assert.ok(depDrift.triggers.some((t) => t.type === 'DEPENDENCY_DRIFT'));
+    assert.throws(() => createADR({ title: 'Blanket', scope: 'technical', files: ['**.json'], ticket: '51', repoRoot: dir }), /blanket/i);
+
+    // Deleting CI workflow triggers SPEC_DELETED
+    git(dir, 'rm', '-q', '.github/workflows/sealit-quality-gate.yml');
+    git(dir, 'commit', '-q', '-m', 'evil: delete ci workflow');
+    const delDrift = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
+    assert.equal(delDrift.passed, false);
+    assert.ok(delDrift.triggers.some((t) => t.type === 'SPEC_DELETED' && t.file === '.github/workflows/sealit-quality-gate.yml'));
+  });
 });

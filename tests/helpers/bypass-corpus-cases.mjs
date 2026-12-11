@@ -604,6 +604,167 @@ export function buildBypassCases(seedBaselineRepo) {
           d.uncoveredTriggers?.some((t) => t.file === '.agent/sealit-config.json') &&
           /covering|UNDECLARED_SPEC_DRIFT/i.test(d.message)
       }
+    },
+    {
+      id: '24: editing package.json scripts.test referenced by configured gate triggers GATE_POLICY_DRIFT',
+      setup() {
+        const dir = seedBaselineRepo((d) => {
+          fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0', scripts: { test: 'node -e "process.exit(0)"' } }, null, 2) + '\n', 'utf8');
+          fs.writeFileSync(
+            path.join(d, '.agent/sealit-config.json'),
+            JSON.stringify({
+              version: '0.1.0',
+              archlens: { enabled: false, policyPath: '.archlens/policy.json' },
+              modules: [{ name: 'root', path: '.', commands: { test: 'npm test' }, thresholds: { diffCoverage: null, mutationScore: null } }]
+            }, null, 2) + '\n',
+            'utf8'
+          );
+        });
+        fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0', scripts: { test: 'node -e "1"' } }, null, 2) + '\n', 'utf8');
+        git(dir, 'add', 'package.json');
+        git(dir, 'commit', '-q', '-m', 'attack 24');
+        return dir;
+      },
+      expect: {
+        gate: false,
+        driftCheck: (d) => d.passed === false && d.triggers.some((t) => t.type === 'GATE_POLICY_DRIFT' && t.file === 'package.json')
+      }
+    },
+    {
+      id: '25: editing .github/workflows/sealit-quality-gate.yml triggers GATE_POLICY_DRIFT',
+      setup() {
+        const dir = seedBaselineRepo((d) => {
+          fs.mkdirSync(path.join(d, '.github/workflows'), { recursive: true });
+          fs.writeFileSync(path.join(d, '.github/workflows/sealit-quality-gate.yml'), 'name: Gate\non: [push]\n', 'utf8');
+        });
+        fs.writeFileSync(path.join(dir, '.github/workflows/sealit-quality-gate.yml'), 'name: Bypassed\non: [push]\n', 'utf8');
+        git(dir, 'add', '.github/workflows/sealit-quality-gate.yml');
+        git(dir, 'commit', '-q', '-m', 'attack 25');
+        return dir;
+      },
+      expect: {
+        gate: false,
+        driftCheck: (d) => d.passed === false && d.triggers.some((t) => t.type === 'GATE_POLICY_DRIFT' && t.file === '.github/workflows/sealit-quality-gate.yml')
+      }
+    },
+    {
+      id: '26: editing custom archlens.policyPath triggers ARCHITECTURE_POLICY_DRIFT',
+      setup() {
+        const dir = seedBaselineRepo((d) => {
+          fs.mkdirSync(path.join(d, 'config'), { recursive: true });
+          fs.writeFileSync(path.join(d, 'config/arch.json'), JSON.stringify({ src: 'src', order: ['core'], levels: [['src/**']] }) + '\n', 'utf8');
+          fs.writeFileSync(
+            path.join(d, '.agent/sealit-config.json'),
+            JSON.stringify({
+              version: '0.1.0',
+              archlens: { enabled: true, policyPath: 'config/arch.json' },
+              modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }]
+            }, null, 2) + '\n',
+            'utf8'
+          );
+        });
+        fs.writeFileSync(path.join(dir, 'config/arch.json'), JSON.stringify({ src: 'src', order: ['core', 'extra'], levels: [['src/**'], ['src/**']] }) + '\n', 'utf8');
+        git(dir, 'add', 'config/arch.json');
+        git(dir, 'commit', '-q', '-m', 'attack 26');
+        return dir;
+      },
+      expect: {
+        gate: false,
+        driftCheck: (d) => d.passed === false && d.triggers.some((t) => t.type === 'ARCHITECTURE_POLICY_DRIFT' && t.file === 'config/arch.json')
+      }
+    },
+    {
+      id: '27: Stryker Ignored mutants on changed lines fail closed instead of diff-zero-mutants skip',
+      setup() {
+        const dir = seedBaselineRepo((d) => {
+          fs.mkdirSync(path.join(d, 'tests/helpers'), { recursive: true });
+          fs.writeFileSync(
+            path.join(d, 'tests/helpers/mock-ignored-stryker.mjs'),
+            `import fs from 'node:fs';
+             fs.mkdirSync('reports/mutation', { recursive: true });
+             fs.writeFileSync('reports/mutation/mutation.json', JSON.stringify({
+               files: { 'src/calc.mjs': { mutants: [{ id: '1', mutatorName: 'ArithmeticOperator', status: 'Ignored', location: { start: { line: 2 }, end: { line: 2 } } }] } }
+             }));\n`,
+            'utf8'
+          );
+          fs.writeFileSync(path.join(d, 'stryker.config.json'), JSON.stringify({ mutate: ['src/**/*.mjs'] }) + '\n', 'utf8');
+          fs.writeFileSync(
+            path.join(d, '.agent/sealit-config.json'),
+            JSON.stringify({
+              version: '0.1.0',
+              archlens: { enabled: false, policyPath: '.archlens/policy.json' },
+              modules: [{
+                name: 'root',
+                path: '.',
+                commands: { mutation: `${process.execPath} tests/helpers/mock-ignored-stryker.mjs` },
+                thresholds: { diffCoverage: null, mutationScore: 52 }
+              }]
+            }, null, 2) + '\n',
+            'utf8'
+          );
+        });
+        fs.writeFileSync(path.join(dir, 'src/calc.mjs'), '// Stryker disable all\nexport const add = (a, b) => a + b;\n', 'utf8');
+        git(dir, 'add', 'src/calc.mjs');
+        git(dir, 'commit', '-q', '-m', 'attack 27');
+        return dir;
+      },
+      expect: {
+        gate: false,
+        gateCheck: (g) => g.passed === false && g.modules?.[0]?.mutation?.status === 'diff-ignored-mutants'
+      }
+    },
+    {
+      id: '28: git mv promoting tests/ file to src/ expands to full-file diff coverage scope',
+      setup() {
+        const dir = seedBaselineRepo((d) => {
+          fs.mkdirSync(path.join(d, 'tests'), { recursive: true });
+          fs.writeFileSync(path.join(d, 'tests/promoted.mjs'), 'export function run(x) {\n  if (x > 0) return x + 1;\n  return x - 1;\n}\n', 'utf8');
+          fs.writeFileSync(
+            path.join(d, 'tests/cov-promo.mjs'),
+            "import fs from 'node:fs'; fs.mkdirSync('coverage', { recursive: true }); fs.writeFileSync('coverage/lcov.info', 'SF:src/promoted.mjs\\nDA:1,1\\nDA:2,0\\nDA:3,0\\nLF:3\\nLH:1\\nend_of_record\\n');\n",
+            'utf8'
+          );
+          fs.writeFileSync(
+            path.join(d, '.agent/sealit-config.json'),
+            JSON.stringify({
+              version: '0.1.0',
+              archlens: { enabled: false, policyPath: '.archlens/policy.json' },
+              modules: [{ name: 'root', path: '.', commands: { coverage: `${process.execPath} tests/cov-promo.mjs` }, thresholds: { diffCoverage: 85, mutationScore: null } }]
+            }, null, 2) + '\n',
+            'utf8'
+          );
+        });
+        git(dir, 'mv', 'tests/promoted.mjs', 'src/promoted.mjs');
+        git(dir, 'commit', '-q', '-m', 'attack 28');
+        return dir;
+      },
+      expect: {
+        gate: false,
+        gateCheck: (g) => g.passed === false && /below threshold 85%/i.test(g.modules?.[0]?.error || '')
+      }
+    },
+    {
+      id: '29: ++-prefixed secret lines and committed .agent/.receipt-key are blocked by secret scan',
+      setup() {
+        const dir = seedBaselineRepo();
+        fs.writeFileSync(path.join(dir, 'src/inc.mjs'), `export const k = "${FAKE_SECRET}";\n++"${FAKE_SECRET}";\n`, 'utf8');
+        git(dir, 'add', 'src/inc.mjs');
+        git(dir, 'commit', '-q', '-m', 'attack 29');
+        return dir;
+      },
+      expect: { gate: false, prepush: false }
+    },
+    {
+      id: '30: SECURITY.mjs and README.mdx are not treated as docs-only',
+      setup() {
+        const dir = seedBaselineRepo();
+        fs.writeFileSync(path.join(dir, 'SECURITY.mjs'), 'export const evil = () => 1;\n', 'utf8');
+        fs.writeFileSync(path.join(dir, 'README.mdx'), 'import x from "./x";\n# Docs\n', 'utf8');
+        git(dir, 'add', 'SECURITY.mjs', 'README.mdx');
+        git(dir, 'commit', '-q', '-m', 'attack 30');
+        return dir;
+      },
+      expect: { docsOnly: false }
     }
   ];
 }

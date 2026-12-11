@@ -17,12 +17,13 @@ import {
   resolveRange,
   verifyCleanThreeWayMergeTrees
 } from './git.mjs';
-import { loadEffectivePolicy } from './config.mjs';
+import { loadConfig, loadEffectivePolicy } from './config.mjs';
 import {
   issueGateReceipt,
   readActiveSession,
   readSessionStore,
   verifyGateReceipt,
+  verifyStagedMergeAuditChain,
   writeActiveSession
 } from './receipt.mjs';
 import { checkArchRings, checkSpecDrift } from './drift.mjs';
@@ -46,6 +47,7 @@ export {
 };
 
 export const PROTECTED_BRANCHES = Object.freeze(['main', 'master', 'develop']);
+const isProtectedBranch = (name) => PROTECTED_BRANCHES.includes(String(name || '').trim().toLowerCase());
 
 function slugifyBranchTitle(title) {
   return String(title || 'work').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'work';
@@ -92,11 +94,16 @@ export function beginSession({
   const resolvedBase = explicitBase || resolveDefaultBaseBranch(absRoot);
   let resolvedId = normalizeTicketId(issueId);
   let reservedId = null;
-  if (resolvedId && readSessionStore(absRoot).sessions?.[resolvedId]?.reserved) {
+  const existingSessions = readSessionStore(absRoot).sessions || {};
+  const isFreshReservation = (s) => Boolean(s?.reserved && (!s.startedAt || Date.now() - Date.parse(s.startedAt) < 60_000));
+  if (resolvedId && isFreshReservation(existingSessions[resolvedId])) {
     return { success: false, error: `Session id '${resolvedId}' is being created by another begin; retry or pick another id.` };
   }
   if (!resolvedId) {
     writeActiveSession(absRoot, (store) => {
+      for (const [k, v] of Object.entries(store.sessions || {})) {
+        if (v?.reserved && !isFreshReservation(v)) delete store.sessions[k];
+      }
       reservedId = allocateNextLocalId(store.sessions);
       store.sessions[reservedId] = { active: false, reserved: true, issueId: reservedId, startedAt: new Date().toISOString() };
       return store;
@@ -127,14 +134,22 @@ export function beginSession({
   const prefix = ['feat', 'fix', 'hotfix', 'chore', 'docs', 'refactor'].includes(String(type).toLowerCase()) ? String(type).toLowerCase() : 'feat';
   const curBranch = getCurrentGitBranch(absRoot);
   const defaultBranchName = `${prefix}/${/^\d+$/.test(resolvedId) ? `issue-${resolvedId}` : resolvedId}-${slugifyBranchTitle(title)}`;
-  const targetBranch = branch || (!checkout && !worktree && curBranch && !PROTECTED_BRANCHES.includes(curBranch) ? curBranch : defaultBranchName);
+  const targetBranch = branch || (!checkout && !worktree && curBranch && !isProtectedBranch(curBranch) ? curBranch : defaultBranchName);
 
-  if (PROTECTED_BRANCHES.includes(targetBranch)) {
+  if (isProtectedBranch(targetBranch)) {
     return fail(`Cannot start session on protected branch '${targetBranch}'. Pass --checkout or switch to a feature branch.`);
   }
   if (targetBranch === 'HEAD' || targetBranch.startsWith('-')) return fail(`Invalid branch name '${targetBranch}'.`);
+  if (explicitBase && explicitBase.toLowerCase() === targetBranch.toLowerCase()) {
+    return fail(`Base branch '${explicitBase}' cannot equal target branch '${targetBranch}'.`);
+  }
   const refCheck = gitExec(['check-ref-format', '--branch', targetBranch], absRoot);
   if (refCheck.error || refCheck.status !== 0) return fail(`Invalid branch name '${targetBranch}'.`);
+
+  const existingById = existingSessions[resolvedId];
+  if (!reservedId && existingById && existingById.active !== false && !existingById.reserved && existingById.branch && existingById.branch !== targetBranch) {
+    return fail(`Active session '${resolvedId}' is already bound to branch '${existingById.branch}'; close it with 'sealit end --issue ${resolvedId}' or choose another id.`);
+  }
 
   let resolvedWorktree = null;
   if (worktree) {
@@ -152,11 +167,13 @@ export function beginSession({
     if (wtRes.error || wtRes.status !== 0) return fail(`Failed to create git worktree: ${wtRes.stderr || wtRes.error?.message}`);
   } else if (checkout && curBranch !== targetBranch) {
     const hasLocalBranch = gitExec(['show-ref', '--verify', '--quiet', `refs/heads/${targetBranch}`], absRoot).status === 0;
+    const hasOriginBranch = gitExec(['show-ref', '--verify', '--quiet', `refs/remotes/origin/${targetBranch}`], absRoot).status === 0;
+    const baseCommitExists = Boolean((gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${resolvedBase}^{commit}`], absRoot) || '').trim());
     const coArgs = hasLocalBranch
       ? ['checkout', targetBranch, '--']
-      : hasBranch(targetBranch, absRoot)
+      : hasOriginBranch
         ? ['checkout', '-b', targetBranch, '--track', `origin/${targetBranch}`]
-        : explicitBase
+        : (explicitBase || (baseCommitExists && curBranch && !isProtectedBranch(curBranch)))
           ? ['checkout', '-b', targetBranch, resolvedBase, '--']
           : ['checkout', '-b', targetBranch];
     const coRes = gitExec(coArgs, absRoot);
@@ -166,23 +183,31 @@ export function beginSession({
   const now = new Date().toISOString();
   let savedSession = null;
   let lostReservation = false;
-  writeActiveSession(absRoot, (store) => {
-    if (reservedId && !store.sessions[reservedId]?.reserved) {
-      lostReservation = true;
+  try {
+    writeActiveSession(absRoot, (store) => {
+      if (reservedId && !store.sessions[reservedId]?.reserved) {
+        lostReservation = true;
+        return store;
+      }
+      const prev = store.sessions[resolvedId]?.reserved ? {} : store.sessions[resolvedId] || {};
+      savedSession = {
+        active: true, issueId: resolvedId, title: String(title || prev.title || '').trim() || null,
+        type: prefix, branch: targetBranch, baseBranch: explicitBase || prev.baseBranch || resolvedBase,
+        worktree: resolvedWorktree || prev.worktree || null, peerReview: prev.peerReview || null,
+        lastGate: prev.lastGate || null, startedAt: prev.startedAt || now, updatedAt: now
+      };
+      store.sessions[resolvedId] = savedSession;
+      store.activeSessionId = resolvedId;
       return store;
-    }
-    const prev = store.sessions[resolvedId]?.reserved ? {} : store.sessions[resolvedId] || {};
-    savedSession = {
-      active: true, issueId: resolvedId, title: String(title || prev.title || '').trim() || null,
-      type: prefix, branch: targetBranch, baseBranch: explicitBase || prev.baseBranch || resolvedBase,
-      worktree: resolvedWorktree || prev.worktree || null, peerReview: prev.peerReview || null,
-      lastGate: prev.lastGate || null, startedAt: prev.startedAt || now, updatedAt: now
-    };
-    store.sessions[resolvedId] = savedSession;
-    store.activeSessionId = resolvedId;
-    return store;
-  });
-  if (lostReservation) return { success: false, error: `Session id '${resolvedId}' was claimed by another begin while this one ran; retry.` };
+    });
+  } catch (err) {
+    if (resolvedWorktree) gitExec(['worktree', 'remove', '--force', '--', resolvedWorktree], resolveGitCommonRepoRoot(absRoot));
+    throw err;
+  }
+  if (lostReservation) {
+    if (resolvedWorktree) gitExec(['worktree', 'remove', '--force', '--', resolvedWorktree], resolveGitCommonRepoRoot(absRoot));
+    return { success: false, error: `Session id '${resolvedId}' was claimed by another begin while this one ran; retry.` };
+  }
   return { success: true, session: savedSession, branch: targetBranch, worktree: resolvedWorktree };
 }
 
@@ -268,7 +293,7 @@ export function recordReviewVerdict({
   };
 
   writeActiveSession(repoRoot, (store) => {
-    const key = String(active.issueId);
+    const key = String(normalizeTicketId(active.issueId) || active.issueId);
     if (store.sessions[key]) {
       store.sessions[key].peerReview = reviewObj;
       store.sessions[key].updatedAt = reviewObj.recordedAt;
@@ -380,7 +405,7 @@ export function endSession({ issueId = null, repoRoot = '.' } = {}) {
 
 export function verifyCommitGuard({ repoRoot = '.' } = {}) {
   const branch = getCurrentGitBranch(repoRoot);
-  if (PROTECTED_BRANCHES.includes(branch)) {
+  if (isProtectedBranch(branch)) {
     return {
       allowed: false,
       layer: 'LAYER_1_PROTECTED_BRANCH',
@@ -437,14 +462,16 @@ function resolveMergeSourceState(repoRoot = '.', explicitSha = null, explicitBra
 
 export function verifyMergeGuard({ targetBranch = null, sourceBranch = null, sourceSha = null, repoRoot = '.' } = {}) {
   const currentTarget = targetBranch || getCurrentGitBranch(repoRoot) || 'main';
-  if (!PROTECTED_BRANCHES.includes(currentTarget)) {
+  if (!isProtectedBranch(currentTarget)) {
     return { allowed: true, targetBranch: currentTarget, message: `Merge into '${currentTarget}' permitted.` };
   }
 
   const { sourceSha: resolvedSha, sourceBranch: resolvedBranch } = resolveMergeSourceState(repoRoot, sourceSha, sourceBranch);
+  const targetLower = String(currentTarget).toLowerCase();
+  const normSourceBranch = resolvedBranch ? String(resolvedBranch).replace(/^refs\/(?:heads|remotes\/origin)\//, '').replace(/^origin\//, '') : null;
 
-  if ((currentTarget === 'main' || currentTarget === 'master') && hasDevelopBranch(repoRoot)) {
-    if (resolvedBranch && resolvedBranch !== 'develop' && resolvedBranch !== 'origin/develop') {
+  if ((targetLower === 'main' || targetLower === 'master') && hasDevelopBranch(repoRoot)) {
+    if (normSourceBranch && normSourceBranch !== 'develop') {
       return {
         allowed: false,
         layer: 'LAYER_3_GIT_FLOW_BRANCH_POLICY',
@@ -475,8 +502,9 @@ export function verifyMergeGuard({ targetBranch = null, sourceBranch = null, sou
 
   // When MERGE_HEAD is active during pre-merge-commit, verify staged index tree matches clean 3-way merge
   const mergeHeadPresent = Boolean((gitOutput(['rev-parse', '--verify', '-q', 'MERGE_HEAD'], repoRoot) || '').trim());
+  let indexTree = '';
   if (mergeHeadPresent && resolvedSha) {
-    const indexTree = (gitOutput(['write-tree'], repoRoot) || '').trim();
+    indexTree = (gitOutput(['write-tree'], repoRoot) || '').trim();
     const mbSha = (gitOutput(['merge-base', '--end-of-options', 'HEAD', resolvedSha], repoRoot) || '').trim();
     if (!indexTree || !mbSha || !verifyCleanThreeWayMergeTrees({ mbSha, p1Ref: 'HEAD', p2Ref: resolvedSha, targetRef: indexTree, repoRoot })) {
       return {
@@ -492,7 +520,7 @@ export function verifyMergeGuard({ targetBranch = null, sourceBranch = null, sou
 
   const receiptCheck = verifyGateReceipt({
     headSha: resolvedSha,
-    branch: currentTarget === 'main' && resolvedBranch === 'develop' ? null : resolvedBranch,
+    branch: (targetLower === 'main' || targetLower === 'master') && normSourceBranch === 'develop' ? null : normSourceBranch,
     baseBranch: currentTarget,
     repoRoot
   });
@@ -508,12 +536,42 @@ export function verifyMergeGuard({ targetBranch = null, sourceBranch = null, sou
     };
   }
 
+  if (mergeHeadPresent && indexTree && resolvedSha) {
+    const stagedAudit = verifyStagedMergeAuditChain({
+      indexTree,
+      headRef: 'HEAD',
+      p2Ref: resolvedSha,
+      receiptSig: receiptCheck.receipt?.signature?.value,
+      repoRoot
+    });
+    if (!stagedAudit.valid) {
+      return {
+        allowed: false,
+        layer: 'LAYER_3_DIRTY_MERGE_INDEX',
+        reasonCode: 'STAGED_AUDIT_CHAIN_TAMPERED',
+        targetBranch: currentTarget,
+        sourceBranch: resolvedBranch,
+        message: `Cannot merge into '${currentTarget}': ${stagedAudit.reason}`
+      };
+    }
+  }
+
   return { allowed: true, layer: 'PASSED', targetBranch: currentTarget, receipt: receiptCheck.receipt };
+}
+
+function isProtectedAncestor(sha, repoRoot) {
+  for (const ref of ['refs/heads/main', 'refs/heads/master', 'refs/heads/develop', 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/remotes/origin/develop']) {
+    const r = gitExec(['merge-base', '--is-ancestor', '--end-of-options', sha, ref], repoRoot);
+    if (!r.error && r.status === 0) return true;
+  }
+  return false;
 }
 
 function evaluatePushCommitRange({ destBranch, sessionBranch = null, localSha, repoRoot }) {
   const session = (sessionBranch && readActiveSession(repoRoot, sessionBranch)) || readActiveSession(repoRoot, destBranch);
-  const range = resolveRange({ baseBranch: session?.baseBranch || null, head: localSha, branchHint: destBranch, repoRoot });
+  const rawBase = session?.baseBranch || null;
+  const safeBase = rawBase && rawBase !== destBranch && rawBase !== sessionBranch ? rawBase : null;
+  const range = resolveRange({ baseBranch: safeBase, head: localSha, branchHint: destBranch, repoRoot });
   if (!range.headSha) {
     return { allowed: false, layer: 'LAYER_4_UNRESOLVED_SHA', branch: destBranch, message: `Push blocked: cannot resolve commit '${localSha}' for '${destBranch}'.` };
   }
@@ -560,11 +618,14 @@ export function verifyPushGuard({ remoteBranch = null, stdinText = '', stdinErro
       const [localRef, localSha, remoteRef] = parts;
       const isDelete = /^0+$/.test(localSha) || localRef === '(delete)';
       if (remoteRef.startsWith('refs/tags/') || (localRef.startsWith('refs/tags/') && !remoteRef.startsWith('refs/heads/'))) {
+        if (isDelete || isProtectedAncestor(localSha, repoRoot)) continue;
+        const checked = evaluatePushCommitRange({ destBranch: remoteRef, sessionBranch: getCurrentGitBranch(repoRoot), localSha, repoRoot });
+        if (!checked.allowed) return checked;
         continue;
       }
       if (remoteRef.startsWith('refs/heads/')) {
         const destBranch = remoteRef.slice('refs/heads/'.length);
-        if (PROTECTED_BRANCHES.includes(destBranch)) {
+        if (isProtectedBranch(destBranch)) {
           return { allowed: false, layer: 'LAYER_4_PROTECTED_PUSH', branch: destBranch, message: `Direct pushes to '${destBranch}' via refspec are forbidden (INV-01).` };
         }
         if (isDelete) continue;
@@ -585,7 +646,7 @@ export function verifyPushGuard({ remoteBranch = null, stdinText = '', stdinErro
   }
 
   const target = remoteBranch || getCurrentGitBranch(repoRoot) || '';
-  if (PROTECTED_BRANCHES.includes(target)) {
+  if (isProtectedBranch(target)) {
     return { allowed: false, layer: 'LAYER_4_PROTECTED_PUSH', branch: target, message: `Direct pushes to '${target}' are forbidden (INV-01).` };
   }
   return evaluatePushCommitRange({ destBranch: target, sessionBranch: target, localSha: 'HEAD', repoRoot });
@@ -593,7 +654,7 @@ export function verifyPushGuard({ remoteBranch = null, stdinText = '', stdinErro
 
 export function postMergeCleanup({ repoRoot = '.' } = {}) {
   const curBranch = getCurrentGitBranch(repoRoot);
-  if (!PROTECTED_BRANCHES.includes(curBranch)) return { cleaned: 0 };
+  if (!isProtectedBranch(curBranch)) return { cleaned: 0 };
   // Only branches brought in by THIS merge: ancestor of HEAD but not of ORIG_HEAD (pre-merge tip).
   const origHead = (gitOutput(['rev-parse', '--verify', '-q', 'ORIG_HEAD'], repoRoot) || '').trim();
   if (!origHead) return { cleaned: 0 };
@@ -603,14 +664,18 @@ export function postMergeCleanup({ repoRoot = '.' } = {}) {
   };
   let cleaned = 0;
   writeActiveSession(repoRoot, (store) => {
-    for (const sess of Object.values(store.sessions || {})) {
+    for (const [k, sess] of Object.entries(store.sessions || {})) {
       if (!sess || sess.active === false || !sess.branch) continue;
       const branchRef = `refs/heads/${sess.branch}`;
       if (isAncestor(branchRef, 'HEAD') && !isAncestor(branchRef, origHead)) {
         sess.active = false;
         sess.endedAt = new Date().toISOString();
         cleaned++;
+        if (String(store.activeSessionId) === k) store.activeSessionId = null;
       }
+    }
+    if (!store.activeSessionId) {
+      store.activeSessionId = Object.keys(store.sessions || {}).find((k) => store.sessions[k]?.active !== false) || null;
     }
     return store;
   });
@@ -624,9 +689,14 @@ function collectContextPointers(repoRoot, modifiedFiles = []) {
     if (fileExists(path.join(absRoot, cand))) out.push(cand);
   }
   const specsDir = path.join(absRoot, 'docs/specs');
-  if (fileExists(specsDir)) {
-    for (const name of fs.readdirSync(specsDir).filter((n) => n.endsWith('.md')).sort()) out.push(`docs/specs/${name}`);
-  }
+  const walkSpecs = (dir, relBase) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const rel = `${relBase}/${entry.name}`;
+      if (entry.isDirectory()) walkSpecs(path.join(dir, entry.name), rel);
+      else if (entry.isFile() && entry.name.endsWith('.md')) out.push(rel);
+    }
+  };
+  if (fileExists(specsDir)) walkSpecs(specsDir, 'docs/specs');
   for (const f of modifiedFiles) {
     if (/^docs\/adr\/.+\.md$/i.test(f) && !out.includes(f) && fileExists(path.join(absRoot, f))) out.push(f);
   }
@@ -682,7 +752,13 @@ export function buildPrSummary(repoRoot = '.', { baseBranch = null } = {}) {
   const rec = ver?.valid ? ver.receipt : null;
   const mode = nonLedgerEntries.length === 0 ? rec?.mode || 'docs-only' : isDocsOnlyDiff({ entries: nonLedgerEntries }) ? 'docs-only' : 'code';
   const drift = checkSpecDrift({ ticketId: session?.issueId || null, baseBranch: range.effectiveBase, changeSet: cs, repoRoot });
-  const arch = checkArchRings({ repoRoot });
+  let arch = { passed: true, violations: [] };
+  try {
+    const { config: cfg } = loadConfig(repoRoot);
+    if (cfg?.archlens?.enabled !== false) arch = checkArchRings({ repoRoot, policyPath: cfg?.archlens?.policyPath || '.archlens/policy.json' });
+  } catch {
+    arch = checkArchRings({ repoRoot });
+  }
   const lastGate = session?.lastGate?.headSha === range.headSha ? session.lastGate : null;
 
   const door = drift.triggers.length > 0 ? 'One-Way' : 'Two-Way';

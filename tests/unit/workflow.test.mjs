@@ -146,4 +146,50 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
     assert.ok(cfgYaml.includes('Restore Stryker Incremental Cache'));
     assert.ok(cfgYaml.includes('Save Stryker Incremental Cache'));
   });
+
+  it('v0.0.5: supports trunk-only main/master repos, pnpm/yarn/bun install steps, Rust llvm-tools-preview, combined Python manifests, and YAML-quoted runsOn', () => {
+    // Trunk-only master repo gates Enforce Branch Flow Policy on origin/develop and preserves --branch on trunk PRs
+    const masterDir = makeTmpDir();
+    fs.mkdirSync(path.join(masterDir, '.agent'), { recursive: true });
+    fs.writeFileSync(path.join(masterDir, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n', 'utf8');
+    fs.writeFileSync(path.join(masterDir, 'package.json'), JSON.stringify({ name: 'p' }), 'utf8');
+    fs.writeFileSync(path.join(masterDir, 'Cargo.toml'), '[package]\nname="r"\n', 'utf8');
+    fs.writeFileSync(path.join(masterDir, 'pyproject.toml'), '[project]\nname="py"\n', 'utf8');
+    fs.writeFileSync(path.join(masterDir, 'requirements.txt'), 'pytest\n', 'utf8');
+    fs.writeFileSync(
+      path.join(masterDir, '.agent/sealit-config.json'),
+      JSON.stringify({
+        version: '0.1.0',
+        modules: [
+          { name: 'js', path: '.', language: 'javascript', commands: {}, thresholds: {} },
+          { name: 'rs', path: '.', language: 'rust', commands: {}, thresholds: {} },
+          { name: 'py', path: '.', language: 'python', commands: {}, thresholds: {} }
+        ]
+      }),
+      'utf8'
+    );
+    const yml = buildQualityGateWorkflow({ repoRoot: masterDir, runsOn: 'ubuntu:24.04 # custom' });
+    assert.match(yml, /git show-ref --verify --quiet refs\/remotes\/origin\/develop/);
+    assert.match(yml, /pnpm\/action-setup@v4\n\s+with:\n\s+version: 9/);
+    assert.match(yml, /pnpm install --frozen-lockfile/);
+    // When packageManager is present in package.json, pnpm/action-setup omits hardcoded version
+    fs.writeFileSync(path.join(masterDir, 'package.json'), JSON.stringify({ name: 'p', packageManager: 'pnpm@10.0.0' }), 'utf8');
+    assert.doesNotMatch(buildQualityGateWorkflow({ repoRoot: masterDir }), /pnpm\/action-setup@v4\n\s+with:/);
+    assert.match(yml, /llvm-tools-preview/);
+    assert.match(yml, /pip install -e/);
+    assert.match(yml, /pip install -r requirements\.txt/);
+    assert.match(yml, /runs-on: "ubuntu:24\.04 # custom"/);
+
+    // Yarn & Bun detection
+    const yarnDir = makeTmpDir();
+    fs.writeFileSync(path.join(yarnDir, 'yarn.lock'), '', 'utf8');
+    fs.writeFileSync(path.join(yarnDir, 'package.json'), JSON.stringify({ name: 'y' }), 'utf8');
+    assert.match(buildQualityGateWorkflow({ repoRoot: yarnDir }), /yarn install --frozen-lockfile/);
+
+    const bunDir = makeTmpDir();
+    fs.writeFileSync(path.join(bunDir, 'bun.lock'), '', 'utf8');
+    fs.writeFileSync(path.join(bunDir, 'package.json'), JSON.stringify({ name: 'b' }), 'utf8');
+    assert.match(buildQualityGateWorkflow({ repoRoot: bunDir }), /oven-sh\/setup-bun/);
+    assert.match(buildQualityGateWorkflow({ repoRoot: bunDir }), /bun install --frozen-lockfile/);
+  });
 });

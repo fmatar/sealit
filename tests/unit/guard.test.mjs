@@ -775,4 +775,66 @@ describe('Ring 2: lib/guard.mjs', () => {
       assert.equal(git(codeRepo.dir, 'status', '--porcelain').stdout.trim(), '');
     });
   });
+
+  it('v0.0.5: rejects self-referential --base, active --issue clobbering, stale reservation expiry, tag push bypass, and clears activeSessionId on postMergeCleanup', () => {
+    withoutReceiptEnv(() => {
+      const { dir, cleanup } = createTempGitRepo();
+      cleanups.push(cleanup);
+
+      // Self-referential --base matching target branch is rejected
+      git(dir, 'branch', 'feat/self-base', 'develop');
+      const selfBase = beginSession({ issueId: '90', branch: 'feat/self-base', baseBranch: 'feat/self-base', repoRoot: dir });
+      assert.equal(selfBase.success, false);
+      assert.match(selfBase.error, /cannot equal target branch/i);
+
+      // Start session 91 on feat/91-one; attempting to clobber issue 91 with a different branch fails closed
+      const s1 = beginSession({ issueId: '91', title: 'one', checkout: true, repoRoot: dir });
+      assert.equal(s1.success, true);
+      const clobber = beginSession({ issueId: '91', branch: 'feat/91-other', repoRoot: dir });
+      assert.equal(clobber.success, false);
+      assert.match(clobber.error, /already bound to branch/i);
+
+      // Starting a new --checkout branch while on feat/91-one forks cleanly from resolvedBase (develop), NOT feat/91-one!
+      fs.writeFileSync(path.join(dir, 'only-on-91.txt'), 'secret\n', 'utf8');
+      git(dir, 'add', 'only-on-91.txt');
+      git(dir, 'commit', '-q', '-m', 'feat: commit on 91');
+      const s2 = beginSession({ issueId: '92', title: 'two', checkout: true, repoRoot: dir });
+      assert.equal(s2.success, true);
+      assert.equal(fs.existsSync(path.join(dir, 'only-on-91.txt')), false, 'new --checkout branch must fork from baseBranch, not previous feature branch');
+
+      // Self-referential session.baseBranch stored in .sealit-session.json cannot collapse push range to empty
+      const sessPath = path.join(dir, '.agent/.sealit-session.json');
+      const store = JSON.parse(fs.readFileSync(sessPath, 'utf8'));
+      store.sessions['92'].baseBranch = s2.session.branch;
+      // Also seed an expired stale reservation (> 60s old) to verify stale reservation expiration
+      store.sessions['L-99'] = { issueId: 'L-99', reserved: true, startedAt: new Date(Date.now() - 120000).toISOString() };
+      fs.writeFileSync(sessPath, JSON.stringify(store, null, 2), 'utf8');
+      const s3 = beginSession({ title: 'three', repoRoot: dir });
+      assert.equal(s3.success, true);
+      assert.equal(readSessionStore(dir).sessions['L-99'], undefined, 'expired reservation must be pruned');
+
+      // Tag push carrying a leaked secret is scanned by verifyPushGuard (even though ref is refs/tags/*)
+      const fakeTagSecret = ['AKIA', '1234567890ABCDEF'].join('');
+      fs.writeFileSync(path.join(dir, 'tagged.mjs'), `export const t = "${fakeTagSecret}";\n`, 'utf8');
+      git(dir, 'add', 'tagged.mjs');
+      git(dir, 'commit', '-q', '-m', 'feat: tagged secret leak');
+      const tagSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      const tagPush = verifyPushGuard({
+        stdinText: `refs/tags/v9.9.9 ${tagSha} refs/tags/v9.9.9 ${'0'.repeat(40)}\n`,
+        repoRoot: dir
+      });
+      assert.equal(tagPush.allowed, false);
+      assert.equal(tagPush.layer, 'LAYER_4_SECRET_LEAK');
+
+      // postMergeCleanup clears activeSessionId when the active session is deactivated
+      git(dir, 'checkout', '-q', 'develop');
+      git(dir, 'merge', '-q', '--ff-only', s2.session.branch);
+      postMergeCleanup({ repoRoot: dir });
+      assert.notEqual(readSessionStore(dir).activeSessionId, '92');
+
+      // Case-insensitive protected branch guard
+      assert.equal(verifyPushGuard({ remoteBranch: 'Develop', repoRoot: dir }).allowed, false);
+      assert.equal(verifyPushGuard({ remoteBranch: 'MAIN', repoRoot: dir }).allowed, false);
+    });
+  });
 });

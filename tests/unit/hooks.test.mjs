@@ -156,4 +156,40 @@ describe('Ring 2: lib/hooks.mjs — Marker-Delimited Hook Chaining & Husky/Lefth
     git(dir, 'config', 'core.hooksPath', '.husky');
     assert.throws(() => installHooks({ repoRoot: dir }), /Path traversal refused|symlink/i);
   });
+
+  it('v0.0.5: refuses global hooksPath outside repo, non-shell shebang hooks, malformed orphan markers; chains Husky v9 (.husky/_) and warns on symlinked hooks', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    // Non-shell shebang hook is refused without corrupting user script
+    const pyHook = path.join(dir, '.git/hooks/pre-commit');
+    fs.writeFileSync(pyHook, '#!/usr/bin/env python3\nprint("user")\n', { mode: 0o755 });
+    assert.throws(() => installHooks({ repoRoot: dir }), (e) => e.code === 'NON_SHELL_HOOK');
+    assert.match(fs.readFileSync(pyHook, 'utf8'), /print\("user"\)/);
+
+    // Malformed orphan start marker without end marker is refused
+    fs.writeFileSync(pyHook, '#!/usr/bin/env sh\n# SEALIT-HOOK:START (pre-commit)\necho broken\n', { mode: 0o755 });
+    assert.throws(() => installHooks({ repoRoot: dir }), (e) => e.code === 'MALFORMED_HOOK');
+    fs.unlinkSync(pyHook);
+
+    // Symlinked hook emits warning when replaced
+    const targetScript = path.join(dir, 'custom-hook.sh');
+    fs.writeFileSync(targetScript, '#!/usr/bin/env sh\necho custom\n', { mode: 0o755 });
+    fs.symlinkSync(targetScript, pyHook);
+    const symInstall = installHooks({ repoRoot: dir });
+    assert.ok(symInstall.warnings.some((w) => /symlink/i.test(w)));
+
+    // Husky v9 (.husky/_) writes into .husky/ instead of .husky/_/
+    fs.mkdirSync(path.join(dir, '.husky/_'), { recursive: true });
+    git(dir, 'config', 'core.hooksPath', '.husky/_');
+    const huskyRes = installHooks({ repoRoot: dir });
+    assert.equal(huskyRes.hooksDir, path.join(dir, '.husky'));
+    assert.equal(fs.existsSync(path.join(dir, '.husky/pre-commit')), true);
+
+    // Global core.hooksPath outside repo is refused
+    const globalHooks = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-global-hooks-'));
+    cleanups.push(() => fs.rmSync(globalHooks, { recursive: true, force: true }));
+    git(dir, 'config', 'core.hooksPath', globalHooks);
+    assert.throws(() => installHooks({ repoRoot: dir }), /outside repository root/i);
+  });
 });

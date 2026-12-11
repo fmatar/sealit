@@ -12,6 +12,7 @@ import {
   parseTicketId,
   readFileSafe,
   resolveInsideRepo,
+  resolveWindowsNodeBin,
   runConfiguredCommand,
   sameShaPrefix,
   withFileLock,
@@ -169,10 +170,67 @@ describe('Ring 0: lib/io.mjs — Safe I/O, Lockfile, .env & Shell-Free Command E
       'echo "hi $(whoami)"',
       'echo "hi `whoami`"',
       'echo "unterminated',
-      "echo 'unterminated"
+      "echo 'unterminated",
+      'sh -c "echo hi"',
+      '/bin/bash -lc "true"',
+      'zsh -c "true"',
+      'cmd.exe /c dir',
+      'powershell -Command ls',
+      'env FOO=1 sh -c "true"',
+      'env -u FOO sh -c "true"',
+      'env -iu FOO sh -c "true"',
+      'env -C /tmp bash -c "true"',
+      'env env bash -c "true"',
+      'env env env env env env env env sh -c "true"',
+      'env -S "sh -c true"',
+      'env -iS "sh -c true"',
+      'nohup sh -c "true"',
+      'timeout 5 sh -c "true"',
+      'timeout -- 5 sh -c "true"',
+      ['C:\\Windows\\System32\\cmd.exe', '/c', 'dir'],
+      'C:/Windows/System32/cmd.exe /c dir',
+      ['/usr/bin/env', 'bash', '-c', 'true'],
+      ['node', 'bad\narg'],
+      'node -e "a\nb"'
     ]) {
       assert.throws(() => parseCommandArgv(bad), `Expected parseCommandArgv to reject: ${JSON.stringify(bad)}`);
     }
+
+    // Windows .cmd shim resolution maps node_modules/.bin/* and npm to direct node execution
+    const winDir = makeTmpDir();
+    fs.mkdirSync(path.join(winDir, 'node_modules/.bin'), { recursive: true });
+    fs.mkdirSync(path.join(winDir, 'node_modules/vitest'), { recursive: true });
+    const fakeEntry = path.join(winDir, 'node_modules/vitest/vitest.mjs');
+    fs.writeFileSync(fakeEntry, 'export {};\n', 'utf8');
+    fs.writeFileSync(path.join(winDir, 'node_modules/.bin/vitest.cmd'), '@"%dp0%\\..\\vitest\\vitest.mjs" %*\r\n', 'utf8');
+    const resolvedBin = resolveWindowsNodeBin('./node_modules/.bin/vitest', ['run'], winDir, 'win32');
+    assert.equal(resolvedBin.file, process.execPath);
+    assert.equal(resolvedBin.args[0], fakeEntry);
+    assert.equal(resolvedBin.args[1], 'run');
+    assert.deepEqual(resolveWindowsNodeBin('plain-bin', ['--ok'], winDir, 'win32'), { file: 'plain-bin', args: ['--ok'] });
+    const fakeNpm = path.join(winDir, 'npm-cli.js');
+    fs.writeFileSync(fakeNpm, 'export {};\n', 'utf8');
+    const prevNpmExec = process.env.npm_execpath;
+    process.env.npm_execpath = fakeNpm;
+    try {
+      const resolvedNpm = resolveWindowsNodeBin('npm', ['test'], winDir, 'win32');
+      assert.equal(resolvedNpm.file, process.execPath);
+      assert.deepEqual(resolvedNpm.args, [fakeNpm, 'test']);
+      process.env.npm_execpath = fakeEntry;
+      assert.deepEqual(resolveWindowsNodeBin('npm', ['test'], winDir, 'win32'), { file: 'npm', args: ['test'] });
+    } finally {
+      if (prevNpmExec === undefined) delete process.env.npm_execpath;
+      else process.env.npm_execpath = prevNpmExec;
+    }
+
+    // withFileLock preserves ownership token if another holder replaces the lockfile and rejects symlink locks
+    const lockDir = makeTmpDir();
+    const lockFile = path.join(lockDir, 'owner.lock');
+    withFileLock(lockFile, () => {
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, token: 'other-holder', createdAt: Date.now() }), 'utf8');
+    });
+    assert.equal(fs.existsSync(lockFile), true, 'lock held by another token must not be unlinked by previous holder');
+    fs.unlinkSync(lockFile);
 
     const out = runConfiguredCommand([process.execPath, '-e', 'process.stdout.write(JSON.stringify({ ctx: process.env.NODE_TEST_CONTEXT || null }))'], {
       encoding: 'utf8'

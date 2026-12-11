@@ -109,10 +109,10 @@ sealit-verify:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   script:
-    - apk add --no-cache git
+    - apk add --no-cache git openssh-client
     - git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" "+refs/heads/develop:refs/remotes/origin/develop" || git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - |
-      if [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ] && git show-ref --verify --quiet refs/remotes/origin/develop && [ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" != "develop" ]; then
+      if { [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ] || [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "master" ]; } && git show-ref --verify --quiet refs/remotes/origin/develop && [ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" != "develop" ]; then
         echo "Merge requests targeting main must originate from develop." && exit 1
       fi
       TRUSTED_DIR="/tmp/trusted-sealit" && mkdir -p "$TRUSTED_DIR"
@@ -123,7 +123,7 @@ sealit-verify:
         ENGINE_BIN=".agent/scripts/sealit-engine.mjs"
       fi
       MR_SHA="${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
-      if [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ]; then
+      if { [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ] || [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "master" ]; } && [ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" = "develop" ]; then
         node "$ENGINE_BIN" verify --sha "$MR_SHA"
       else
         node "$ENGINE_BIN" verify --sha "$MR_SHA" --branch "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME"
@@ -216,6 +216,9 @@ Every command supports `--json` for structured machine output. In Claude Code, r
 | `init` | Scaffolds `.agent/sealit-config.json`, Git hooks, CI workflow, agent skills, and initial `.agent/.receipt-key` | `--agents`, `--global`, `--yes`, `--force` |
 | `doctor` | Audits Node/Git versions, config validity, `.gitignore`, hooks, CI workflow, receipt key, skills, and ledger continuity | `--fix` (repairs & migrates in place) |
 | `config check` | Validates `.agent/sealit-config.json` schema, thresholds, shell-free commands, and path confinement | `--json` |
+| `hooks install` | Installs or chains 4-layer Git hooks into repo-local hooks directory | `--json` |
+| `protect` | Configures GitHub branch protection rules and installs local Git hooks | `<branches...>`, `--approvals`, `--no-admins` |
+| `ci-workflow` | Generates or upgrades `.github/workflows/sealit-quality-gate.yml` | `--force` |
 | `skill-audit` | Checks all 6 canonical skills for frontmatter rules, line budgets, pinned `npx` packages, and plugin version parity | `--json` |
 
 ### Branch Sessions & Spec Alignment
@@ -254,7 +257,7 @@ npx @sealit/cli audit reindex --write
 
 # Optional: register Sealit's fail-closed 3-way Git merge driver once per clone
 git config merge.sealit-audit.name "Sealit audit chain merge driver"
-git config merge.sealit-audit.driver "node .agent/scripts/sealit-engine.mjs audit merge-driver %O %A %B"
+git config merge.sealit-audit.driver 'node .agent/scripts/sealit-engine.mjs audit merge-driver "%O" "%A" "%B"'
 echo "docs/AUDIT_CHAIN.jsonl merge=sealit-audit" >> .gitattributes
 ```
 

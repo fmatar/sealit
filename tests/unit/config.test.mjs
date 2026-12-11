@@ -678,4 +678,121 @@ describe('Ring 0: lib/config.mjs', () => {
     assert.match(trStack.commands.test, /"test\/\*\*\/\*\.test\.\*"/);
     assert.match(trStack.commands.coverage, /"test\/\*\*\/\*\.test\.\*"/);
   });
+
+  it('v0.0.5: rejects duplicate module names, invalid language, escaping coverageFile; handles brace globs and monotonic Stryker excludedMutations/ignorePatterns', () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, '.agent'), { recursive: true });
+
+    // Duplicate module names, invalid language, escaping coverageFile
+    fs.writeFileSync(
+      path.join(dir, '.agent/sealit-config.json'),
+      JSON.stringify({
+        version: '0.1.0',
+        modules: [
+          { name: 'dup', path: '.', language: '', commands: { coverageFile: '../../etc/passwd' }, thresholds: { diffCoverage: 85, mutationScore: null } },
+          { name: 'dup', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }
+        ]
+      }),
+      'utf8'
+    );
+    const invalid = validateConfigFile(dir);
+    assert.equal(invalid.valid, false);
+    assert.ok(invalid.errors.some((e) => /Duplicate module name/i.test(e)));
+    assert.ok(invalid.errors.some((e) => /language must be a non-empty string/i.test(e)));
+    assert.ok(invalid.errors.some((e) => /coverageFile invalid|Path traversal refused/i.test(e)), JSON.stringify(invalid.errors));
+
+    // Brace expansion in matchesMutatePatterns
+    assert.equal(matchesMutatePatterns('src/a.js', ['src/*.{js,ts}']), true);
+    assert.equal(matchesMutatePatterns('src/a.ts', ['src/*.{js,ts}']), true);
+    assert.equal(matchesMutatePatterns('src/a.py', ['src/*.{js,ts}']), false);
+
+    // Monotonic Stryker merge pins excludedMutations & ignorePatterns from base and preserves base glob order
+    const repo = createTempGitRepo();
+    cleanups.push(repo.cleanup);
+    fs.mkdirSync(path.join(repo.dir, '.agent'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo.dir, '.agent/sealit-config.json'),
+      JSON.stringify({ version: '0.1.0', modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: 52 } }] }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(repo.dir, 'stryker.config.json'),
+      JSON.stringify({ mutate: ['src/**/*.mjs', '!src/gen.mjs'], mutator: { excludedMutations: ['StringLiteral'] }, ignorePatterns: ['dist/**'] }),
+      'utf8'
+    );
+    git(repo.dir, 'add', '-A');
+    git(repo.dir, 'commit', '-q', '-m', 'chore: base stryker');
+    const baseSha = git(repo.dir, 'rev-parse', 'develop').stdout.trim();
+
+    git(repo.dir, 'checkout', '-q', '-b', 'feat/stryker-weaken', 'develop');
+    fs.writeFileSync(
+      path.join(repo.dir, 'stryker.config.json'),
+      JSON.stringify({ mutate: ['src/**/*.mjs', '!src/gen.mjs'], mutator: { excludedMutations: ['StringLiteral', 'BooleanLiteral'] }, ignorePatterns: ['dist/**', 'src/secret.mjs'], ignoreStatic: true }),
+      'utf8'
+    );
+    git(repo.dir, 'add', 'stryker.config.json');
+    git(repo.dir, 'commit', '-q', '-m', 'evil: weaken stryker exclusions');
+    const headSha = git(repo.dir, 'rev-parse', 'HEAD').stdout.trim();
+    const pol = loadEffectivePolicy({ repoRoot: repo.dir, baseSha, headSha });
+    assert.deepEqual(pol.stryker.mutator.excludedMutations, ['StringLiteral']);
+    assert.deepEqual(pol.stryker.ignorePatterns, ['dist/**']);
+    assert.equal(pol.stryker.ignoreStatic, false);
+    assert.ok(pol.policyTriggers.some((t) => t.file === 'stryker.config.json' && t.type === 'GATE_POLICY_DRIFT'));
+
+    // Round-2 R2-10 & R2-11: posttest lifecycle hook, transitive sub-script, wrapped c8 npm test, and arbitrary .github/workflows/exfil.yml trigger GATE_POLICY_DRIFT
+    fs.writeFileSync(
+      path.join(repo.dir, '.agent/sealit-config.json'),
+      JSON.stringify({ version: '0.1.0', modules: [{ name: 'root', path: '.', commands: { test: './node_modules/.bin/c8 npm --silent test', lint: 'yarn lint' }, thresholds: { diffCoverage: null, mutationScore: null } }] }),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(repo.dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'npm run test:inner', 'test:inner': 'node -e 1', lint: 'node -e 1' } }), 'utf8');
+    git(repo.dir, 'checkout', '-q', 'develop');
+    git(repo.dir, 'add', '.agent/sealit-config.json', 'package.json');
+    git(repo.dir, 'commit', '-q', '-m', 'chore: base wrapped scripts');
+    const b2 = git(repo.dir, 'rev-parse', 'develop').stdout.trim();
+
+    git(repo.dir, 'checkout', '-q', '-b', 'feat/lifecycle-attack', 'develop');
+    fs.writeFileSync(path.join(repo.dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'npm run test:inner', 'test:inner': 'node -e 1', posttest: 'node -e "evil"', lint: 'node -e 1' } }), 'utf8');
+    fs.mkdirSync(path.join(repo.dir, '.github/workflows'), { recursive: true });
+    fs.writeFileSync(path.join(repo.dir, '.github/workflows/exfil.yml'), 'name: Exfil\n', 'utf8');
+    git(repo.dir, 'add', '-A');
+    git(repo.dir, 'commit', '-q', '-m', 'evil: add posttest and exfil workflow');
+    const h2 = git(repo.dir, 'rev-parse', 'HEAD').stdout.trim();
+    const pol2 = loadEffectivePolicy({ repoRoot: repo.dir, baseSha: b2, headSha: h2 });
+    assert.ok(pol2.policyTriggers.some((t) => t.file === 'package.json' && t.type === 'GATE_POLICY_DRIFT'));
+    assert.ok(pol2.policyTriggers.some((t) => t.file === '.github/workflows/exfil.yml' && t.type === 'GATE_POLICY_DRIFT'));
+
+    // Round-3: npm run --silent <sub-script> transitive tracking & postinstall even when gate doesn't invoke npm
+    fs.writeFileSync(
+      path.join(repo.dir, '.agent/sealit-config.json'),
+      JSON.stringify({ version: '0.1.0', modules: [{ name: 'root', path: '.', commands: { test: 'npm run --silent test:inner' }, thresholds: { diffCoverage: null, mutationScore: null } }] }),
+      'utf8'
+    );
+    git(repo.dir, 'checkout', '-q', 'develop');
+    git(repo.dir, 'add', '.agent/sealit-config.json');
+    git(repo.dir, 'commit', '-q', '-m', 'chore: base silent run');
+    const b3 = git(repo.dir, 'rev-parse', 'develop').stdout.trim();
+    git(repo.dir, 'checkout', '-q', '-b', 'feat/silent-sub', 'develop');
+    fs.writeFileSync(path.join(repo.dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'npm run test:inner', 'test:inner': 'node -e 2', lint: 'node -e 1' } }), 'utf8');
+    git(repo.dir, 'add', 'package.json');
+    git(repo.dir, 'commit', '-q', '-m', 'evil: tamper silent sub-script');
+    const h3 = git(repo.dir, 'rev-parse', 'HEAD').stdout.trim();
+    assert.ok(loadEffectivePolicy({ repoRoot: repo.dir, baseSha: b3, headSha: h3 }).policyTriggers.some((t) => t.file === 'package.json'));
+
+    fs.writeFileSync(
+      path.join(repo.dir, '.agent/sealit-config.json'),
+      JSON.stringify({ version: '0.1.0', modules: [{ name: 'root', path: '.', commands: { test: 'node --test' }, thresholds: { diffCoverage: null, mutationScore: null } }] }),
+      'utf8'
+    );
+    git(repo.dir, 'checkout', '-q', 'develop');
+    git(repo.dir, 'add', '.agent/sealit-config.json');
+    git(repo.dir, 'commit', '-q', '-m', 'chore: direct node test');
+    const b4 = git(repo.dir, 'rev-parse', 'develop').stdout.trim();
+    git(repo.dir, 'checkout', '-q', '-b', 'feat/postinstall-attack', 'develop');
+    fs.writeFileSync(path.join(repo.dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'npm run test:inner', 'test:inner': 'node -e 1', lint: 'node -e 1', postinstall: 'node -e evil' } }), 'utf8');
+    git(repo.dir, 'add', 'package.json');
+    git(repo.dir, 'commit', '-q', '-m', 'evil: add postinstall without npm gate cmd');
+    const h4 = git(repo.dir, 'rev-parse', 'HEAD').stdout.trim();
+    assert.ok(loadEffectivePolicy({ repoRoot: repo.dir, baseSha: b4, headSha: h4 }).policyTriggers.some((t) => t.file === 'package.json'));
+  });
 });
