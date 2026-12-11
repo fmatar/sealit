@@ -562,15 +562,20 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
           'src/calc.mjs': {
             mutants: [
               { id: '1', mutatorName: 'ArithmeticOperator', status: 'Ignored', statusReason: 'perf', static: false, location: { start: { line: 2 }, end: { line: 2 } } },
-              { id: '2', mutatorName: 'StringLiteral', status: 'Ignored', statusReason: 'Static mutant (and "ignoreStatic" was enabled)', static: true, location: { start: { line: 1 }, end: { line: 1 } } },
-              { id: '3', mutatorName: 'BooleanLiteral', status: 'Ignored', statusReason: 'Static mutant', static: false, location: { start: { line: 3 }, end: { line: 3 } } }
+              { id: '2', mutatorName: 'StringLiteral', status: 'Ignored', statusReason: 'Static mutant (and "ignoreStatic" was enabled)', static: false, location: { start: { line: 1 }, end: { line: 1 } } },
+              { id: '3', mutatorName: 'StringLiteral', status: 'Ignored', statusReason: 'Ignored because of excluded mutation "StringLiteral"', static: false, location: { start: { line: 2 }, end: { line: 2 } } },
+              { id: '4', mutatorName: 'BooleanLiteral', status: 'Ignored', statusReason: 'Ignored because of excluded mutation "StringLiteral"', static: false, location: { start: { line: 3 }, end: { line: 3 } } },
+              { id: '5', mutatorName: 'BooleanLiteral', status: 'Ignored', statusReason: 'Static mutant', static: false, location: { start: { line: 3 }, end: { line: 3 } } }
             ]
           }
         }
       }),
       'utf8'
     );
-    const customIgn = parseMutationReport(mutDir, { path: '.', thresholds: { mutationScore: 50 } }, { targets: ['src/calc.mjs:1-3'] });
-    assert.equal(customIgn.ignored, 2, 'custom disable reason and spoofed Static mutant (static:false) must count as ignored while real static:true does not');
+    const trustedCfg = { ignoreStatic: true, mutator: { excludedMutations: ['StringLiteral'] } };
+    const customIgn = parseMutationReport(mutDir, { path: '.', thresholds: { mutationScore: 50 } }, { targets: ['src/calc.mjs:1-3'], strykerConfig: trustedCfg });
+    assert.equal(customIgn.ignored, 3, 'trusted ignoreStatic & matching excludedMutations pass while custom/mismatched/spoofed ignored mutants fail closed');
+    const strictIgn = parseMutationReport(mutDir, { path: '.', thresholds: { mutationScore: 50 } }, { targets: ['src/calc.mjs:1-3'], strykerConfig: { ignoreStatic: false } });
+    assert.equal(strictIgn.ignored, 5, 'without base ignoreStatic/excludedMutations all 5 ignored mutants fail closed');
   });
 });

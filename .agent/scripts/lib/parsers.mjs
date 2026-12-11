@@ -655,12 +655,19 @@ function parseGoMutestingText(txt, { absRepo, modCwd, rangeFilter }) {
   return { killed, survived, exempted: 0, unmatchedCount };
 }
 
-export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, exemptions = null } = {}) {
+export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, exemptions = null, strykerConfig = null } = {}) {
   const absRepo = path.resolve(repoRoot);
   const modCwd = mod?.path && mod.path !== '.' ? resolveInsideRepo(absRepo, mod.path) : absRepo;
   const threshold = mod?.thresholds?.mutationScore === null ? null : (mod?.thresholds?.mutationScore ?? 80);
   const { activeSet: exemptSet, warnings } = resolveActiveExemptions(exemptions ?? listExemptions(absRepo));
   const rangeFilter = parseTargetRangeFilter(targets, absRepo, modCwd);
+  let effStryker = strykerConfig;
+  if (!effStryker) {
+    const cfgAbs = path.join(modCwd, 'stryker.config.json');
+    if (fileExists(cfgAbs)) { try { effStryker = JSON.parse(fs.readFileSync(cfgAbs, 'utf8')); } catch {} }
+  }
+  const baseExcludedMutators = new Set(Array.isArray(effStryker?.mutator?.excludedMutations) ? effStryker.mutator.excludedMutations : []);
+  const allowStaticIgnored = effStryker?.ignoreStatic === true;
 
   const [strykerRel, cargoRel, mutmutJsonRel, mutmutTxtRel, goMutRel] = [
     'reports/mutation/mutation.json', 'mutants.out/outcomes.json', '.mutmut-results.json', '.mutmut-results.txt', 'reports/mutation/go-mutesting.txt'
@@ -708,9 +715,12 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
         if (status === 'CompileError') continue;
         if (status === 'Ignored') {
           const mutIdentity = formatMutantIdentity(mut);
-          const isStaticIgnored = mut.static === true && /^Static mutant\b/i.test(String(mut.statusReason || ''));
+          const reason = String(mut.statusReason || '');
+          const exclMatch = /^Ignored because of excluded mutation "([^"]+)"$/.exec(reason);
+          const isTrustedExcl = Boolean(exclMatch && baseExcludedMutators.has(exclMatch[1]) && mut.mutatorName === exclMatch[1]);
+          const isTrustedStatic = allowStaticIgnored && reason === 'Static mutant (and "ignoreStatic" was enabled)';
           if (mutIdentity && exemptSet.has(`${relFile}::${mutIdentity}`)) exempted++;
-          else if (!isStaticIgnored) ignored++;
+          else if (!isTrustedExcl && !isTrustedStatic) ignored++;
           continue;
         }
         const mutIdentity = formatMutantIdentity(mut);

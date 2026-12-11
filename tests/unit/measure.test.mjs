@@ -1127,5 +1127,13 @@ describe('Ring 2: lib/measure.mjs', () => {
     const exit2Res = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} ${exit2Script}` }, thresholds: { mutationScore: 60 } }, { full: true });
     assert.equal(exit2Res.passed, true);
     assert.equal(exit2Res.status, 'measured');
+
+    // Added disable directive comment in changed source fails closed immediately even if attacker spoofs ignoreStatic reason
+    fs.writeFileSync(path.join(dir, 'src/a.mjs'), '// ' + 'Stryker' + ' disable all: Static mutant (and "ignoreStatic" was enabled)\nexport const a = 1;\n', 'utf8');
+    git(dir, 'add', 'src/a.mjs');
+    git(dir, 'commit', '-q', '-m', 'evil: spoofed stryker disable');
+    const dirBlocked = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} ${exit2Script}` }, thresholds: { mutationScore: 50 } }, { baseBranch: 'develop' });
+    assert.equal(dirBlocked.passed, false);
+    assert.equal(dirBlocked.status, 'diff-ignored-mutants');
   });
 });

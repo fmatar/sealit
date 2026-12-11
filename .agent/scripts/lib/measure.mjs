@@ -332,6 +332,28 @@ function checkSafeStrykerIncrementalFiles(absRepo, modCwd, plan, strykerCfg = nu
   return { ok: true };
 }
 
+const MUTATION_DISABLE_DIRECTIVE_RE = new RegExp('(?:^|[^\\w"\'`\\\\])(?://|/\\*)\\s*' + 'Stryker\\s+disable\\b|#\\[\\s*mutants::skip\\s*\\]', 'i');
+
+function findAddedDisableDirectives(cs, absRepo, modCwd) {
+  if (!cs?.patches) return [];
+  const modPrefix = path.relative(absRepo, modCwd).replace(/\\/g, '/');
+  const hits = [];
+  for (const [file, patch] of cs.patches.entries()) {
+    if (!isTrackableSourceFile(file)) continue;
+    if (modPrefix && modPrefix !== '.' && !file.startsWith(`${modPrefix}/`)) continue;
+    let inHunk = false;
+    for (const line of String(patch || '').replace(/\r\n/g, '\n').split('\n')) {
+      if (line.startsWith('diff --git ')) { inHunk = false; continue; }
+      if (line.startsWith('@@ ')) { inHunk = true; continue; }
+      if (inHunk && line.startsWith('+') && MUTATION_DISABLE_DIRECTIVE_RE.test(line.slice(1))) {
+        hits.push(file);
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
 export function measureModuleMutation(repoRoot = '.', mod = {}, { full = false, forceMutation = false, verbose = false, baseBranch = null, changeSet = null, strykerConfig = null, exemptions = null, onProgress = null } = {}) {
   const plan = buildMutationPlan(repoRoot, mod, { full, forceMutation, baseBranch, changeSet, strykerConfig });
   if (plan.status === 'diff-unmutated-sources') {
@@ -348,6 +370,13 @@ export function measureModuleMutation(repoRoot = '.', mod = {}, { full = false, 
   const incSafety = checkSafeStrykerIncrementalFiles(absRepo, modCwd, plan, effStrykerCfg);
   if (!incSafety.ok) {
     return { found: false, passed: false, threshold: mod?.thresholds?.mutationScore ?? 80, reason: incSafety.reason };
+  }
+  if (plan.diffScoped) {
+    const csForDir = changeSet || readChangeSet({ ...resolveRange({ baseBranch, head: 'HEAD', repoRoot: absRepo }), source: 'worktree', repoRoot: absRepo });
+    const disabledFiles = findAddedDisableDirectives(csForDir, absRepo, modCwd);
+    if (disabledFiles.length > 0) {
+      return { found: false, passed: false, skipped: false, status: 'diff-ignored-mutants', threshold: mod?.thresholds?.mutationScore ?? 80, reason: `Added mutation-disable directive in changed source file(s): ${disabledFiles.join(', ')}. Use base-approved exemptions instead.` };
+    }
   }
   const startedAt = Date.now();
   let runnerErr = null;
@@ -379,7 +408,7 @@ export function measureModuleMutation(repoRoot = '.', mod = {}, { full = false, 
     if (onProgress) onProgress(`[gate] Running mutation check (${mod.name})...`);
     try { runConfiguredCommand(plan.commandArgv, { cwd: modCwd, stdio: verbose ? 'inherit' : 'pipe', encoding: 'utf8' }); } catch (err) { runnerErr = err; }
   }
-  const checked = requireFreshReport(parseMutationReport(repoRoot, mod, { targets: plan.diffScoped ? plan.targets : null, exemptions }), mod, repoRoot, startedAt);
+  const checked = requireFreshReport(parseMutationReport(repoRoot, mod, { targets: plan.diffScoped ? plan.targets : null, exemptions, strykerConfig: effStrykerCfg }), mod, repoRoot, startedAt);
   if (checked.found && !checked.stale) {
     if (plan.diffScoped && (checked.ignored || 0) > 0) {
       return { ...checked, passed: false, skipped: false, status: 'diff-ignored-mutants', reason: `${checked.ignored} mutant(s) in changed hunks were disabled/ignored without a base exemption.` };

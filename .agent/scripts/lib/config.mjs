@@ -446,6 +446,7 @@ function mergeStrykerPolicy(baseParsed, headParsed, relPath, addTrigger) {
     }
     if (baseParsed.value.ignorePatterns !== undefined) eff.ignorePatterns = structuredClone(baseParsed.value.ignorePatterns);
     else delete eff.ignorePatterns;
+    if (baseParsed.value.ignoreStatic !== true) eff.ignoreStatic = Boolean(baseParsed.value.ignoreStatic);
   }
   return eff;
 }

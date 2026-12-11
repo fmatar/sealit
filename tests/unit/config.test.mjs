@@ -727,7 +727,7 @@ describe('Ring 0: lib/config.mjs', () => {
     git(repo.dir, 'checkout', '-q', '-b', 'feat/stryker-weaken', 'develop');
     fs.writeFileSync(
       path.join(repo.dir, 'stryker.config.json'),
-      JSON.stringify({ mutate: ['src/**/*.mjs', '!src/gen.mjs'], mutator: { excludedMutations: ['StringLiteral', 'BooleanLiteral'] }, ignorePatterns: ['dist/**', 'src/secret.mjs'] }),
+      JSON.stringify({ mutate: ['src/**/*.mjs', '!src/gen.mjs'], mutator: { excludedMutations: ['StringLiteral', 'BooleanLiteral'] }, ignorePatterns: ['dist/**', 'src/secret.mjs'], ignoreStatic: true }),
       'utf8'
     );
     git(repo.dir, 'add', 'stryker.config.json');
@@ -736,6 +736,7 @@ describe('Ring 0: lib/config.mjs', () => {
     const pol = loadEffectivePolicy({ repoRoot: repo.dir, baseSha, headSha });
     assert.deepEqual(pol.stryker.mutator.excludedMutations, ['StringLiteral']);
     assert.deepEqual(pol.stryker.ignorePatterns, ['dist/**']);
+    assert.equal(pol.stryker.ignoreStatic, false);
     assert.ok(pol.policyTriggers.some((t) => t.file === 'stryker.config.json' && t.type === 'GATE_POLICY_DRIFT'));
 
     // Round-2 R2-10 & R2-11: posttest lifecycle hook, transitive sub-script, wrapped c8 npm test, and arbitrary .github/workflows/exfil.yml trigger GATE_POLICY_DRIFT
