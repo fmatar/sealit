@@ -15,6 +15,7 @@ import {
   withFileLock,
   parseEnvFile,
   resolveGitCommonRepoRoot,
+  resolveGitToplevel,
   resolveGitHooksDir,
   getCurrentGitBranch,
   hasBranch,
@@ -707,5 +708,50 @@ describe('Ring 0: lib/git.mjs', () => {
     assert.equal(wtEdgeCs.paths.includes('src/staged-only.js'), true);
     assert.ok(wtEdgeCs.patches.get('src/staged-only.js').includes('+export const s = 1;'));
     assert.equal(wtEdgeCs.entries.find((e) => e.path === 'src/untracked-exec.sh')?.newMode, '100755');
+  });
+
+  it('v0.0.5: resolveGitToplevel, octal unquoteGitPath, multi-line YAML lists, PURE_DOC_ALLOW_RE extensions, and spaced dirty filenames', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    // resolveGitToplevel from nested subdir
+    const nested = path.join(dir, 'packages/app/src');
+    fs.mkdirSync(nested, { recursive: true });
+    assert.equal(fs.realpathSync(resolveGitToplevel(nested)), fs.realpathSync(dir));
+
+    // parseFrontmatter multi-line YAML block list & inline --- preservation
+    const { frontmatter: fm } = parseFrontmatter('---\nid: ADR-050\ntitle: "foo --- bar"\nstatus: accepted\nfiles:\n  - docs/specs/a.md\n  - "docs/specs/b.md"\n---\n# Body\n---\nmore\n');
+    assert.equal(fm.id, 'ADR-050');
+    assert.equal(fm.title, 'foo --- bar');
+    assert.deepEqual(fm.files, ['docs/specs/a.md', 'docs/specs/b.md']);
+
+    // PURE_DOC_ALLOW_RE permits LICENSE.txt / SECURITY.md but rejects LICENSE.js / SECURITY.mjs / README.mdx
+    assert.equal(isDocsOnlyDiff({ entries: [{ path: 'LICENSE.txt', status: 'M', oldMode: '100644', newMode: '100644' }] }), true);
+    assert.equal(isDocsOnlyDiff({ entries: [{ path: 'SECURITY.md', status: 'M', oldMode: '100644', newMode: '100644' }] }), true);
+    assert.equal(isDocsOnlyDiff({ entries: [{ path: 'LICENSE.js', status: 'A', oldMode: '000000', newMode: '100644' }] }), false);
+    assert.equal(isDocsOnlyDiff({ entries: [{ path: 'SECURITY.mjs', status: 'A', oldMode: '000000', newMode: '100644' }] }), false);
+    assert.equal(isDocsOnlyDiff({ entries: [{ path: 'README.mdx', status: 'A', oldMode: '000000', newMode: '100644' }] }), false);
+
+    // hasDirtyNonGovernanceFiles preserves filenames with spaces (does not trim 'docs/AUDIT_CHAIN.jsonl ' into 'docs/AUDIT_CHAIN.jsonl')
+    fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'docs/AUDIT_CHAIN.jsonl '), 'sneaky\n', 'utf8');
+    assert.equal(hasDirtyNonGovernanceFiles(dir, { allowAuditChain: true }), true);
+    fs.unlinkSync(path.join(dir, 'docs/AUDIT_CHAIN.jsonl '));
+
+    // Octal-escaped UTF-8 path in quoted patch header decodes cleanly
+    git(dir, 'checkout', '-q', '-b', 'feat/octal', 'develop');
+    const baseSha = git(dir, 'rev-parse', 'develop').stdout.trim();
+    fs.writeFileSync(path.join(dir, 'café.mjs'), 'export const x = 1;\n', 'utf8');
+    git(dir, 'add', 'café.mjs');
+    git(dir, 'commit', '-q', '-m', 'feat: utf8 file');
+    const headSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+    const cs = readChangeSet({
+      baseSha,
+      headSha,
+      source: 'commit',
+      repoRoot: dir,
+      _rawPatchOverride: 'diff --git "a/caf\\303\\251.mjs" "b/caf\\303\\251.mjs"\nnew file mode 100644\n--- /dev/null\n+++ "b/caf\\303\\251.mjs"\n@@ -0,0 +1 @@\n+export const x = 1;\n'
+    });
+    assert.ok(cs.patches.has('café.mjs'));
   });
 });

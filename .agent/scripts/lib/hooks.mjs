@@ -28,8 +28,9 @@ export function buildManagedHookBlock(sub) {
   if (sub === 'pre-push') {
     return [
       start,
-      `# sealit v0.0.4 4-Layer Git Guard (${sub})`,
-      '_SEALIT_STDIN_FILE="$(mktemp "${TMPDIR:-/tmp}/sealit-pre-push.XXXXXX")"',
+      `# sealit v0.0.5 4-Layer Git Guard (${sub})`,
+      '_SEALIT_STDIN_FILE="$(mktemp "${TMPDIR:-/tmp}/sealit-pre-push.XXXXXX" 2>/dev/null || printf "%s/sealit-pre-push.%s" "${TMPDIR:-/tmp}" "$$")"',
+      'trap \'rm -f "$_SEALIT_STDIN_FILE"\' EXIT INT TERM',
       'cat > "$_SEALIT_STDIN_FILE"',
       '_sealit_rc=0',
       'if [ -f ".agent/scripts/sealit-engine.mjs" ]; then',
@@ -43,14 +44,13 @@ export function buildManagedHookBlock(sub) {
       '  _sealit_rc=1',
       'fi',
       'exec < "$_SEALIT_STDIN_FILE"',
-      'rm -f "$_SEALIT_STDIN_FILE"',
-      'if [ "$_sealit_rc" -ne 0 ]; then exit "$_sealit_rc"; fi',
+      'if [ "$_sealit_rc" -ne 0 ]; then rm -f "$_SEALIT_STDIN_FILE"; exit "$_sealit_rc"; fi',
       end
     ].join('\n');
   }
   return [
     start,
-    `# sealit v0.0.4 4-Layer Git Guard (${sub})`,
+    `# sealit v0.0.5 4-Layer Git Guard (${sub})`,
     'if [ -f ".agent/scripts/sealit-engine.mjs" ]; then',
     `  node .agent/scripts/sealit-engine.mjs guard ${sub} || exit $?`,
     'elif [ -f "$HOME/.sealit/scripts/sealit-engine.mjs" ]; then',
@@ -116,6 +116,12 @@ function isLegacyStandaloneSealitHook(raw, sub) {
   return nonBoilerplate.length === 0;
 }
 
+function isShellShebang(line = '') {
+  const s = String(line || '').trim();
+  if (!s.startsWith('#!')) return true;
+  return /^#!\s*(?:\/\S*\/)?(?:env\s+(?:-\S+\s+)*)?(?:ba|da|z|k|a)?sh(?:\s|$)/i.test(s);
+}
+
 export function mergeHookContent(existingRaw, sub) {
   const managedBlock = buildManagedHookBlock(sub);
   const standalone = `#!/usr/bin/env bash\n${managedBlock}\n`;
@@ -124,6 +130,12 @@ export function mergeHookContent(existingRaw, sub) {
   }
 
   const normalized = String(existingRaw).replace(/\r\n/g, '\n');
+  const firstLine = normalized.split('\n')[0] || '';
+  if (firstLine.startsWith('#!') && !isShellShebang(firstLine)) {
+    const err = new Error(`Cannot inline shell guard into non-shell hook '${sub}' (${firstLine}). Convert it to a shell wrapper calling your script or set a repo-local core.hooksPath.`);
+    err.code = 'NON_SHELL_HOOK';
+    throw err;
+  }
   const span = findManagedBlockSpan(normalized, sub);
   if (span) {
     const before = normalized.slice(0, span.startIdx);
@@ -140,6 +152,12 @@ export function mergeHookContent(existingRaw, sub) {
     // User commands preceded the managed block: hoist managed block immediately after shebang
     const stripped = `${before.trimEnd()}\n${after.replace(/^\n+/, '')}`.trim();
     return mergeHookContent(stripped, sub);
+  }
+  const { start } = markerTags(sub);
+  if (normalized.includes(start)) {
+    const err = new Error(`Malformed hook '${sub}': found '${start}' without matching end marker.`);
+    err.code = 'MALFORMED_HOOK';
+    throw err;
   }
 
   if (isLegacyStandaloneSealitHook(normalized, sub)) {
@@ -160,6 +178,14 @@ export function mergeHookContent(existingRaw, sub) {
 function assertSafeHooksDir(absRoot, hooksDir, fsImpl = fs) {
   const absHooks = path.resolve(hooksDir);
   const commonRoot = resolveGitCommonRepoRoot(absRoot);
+  const insideKnownRepo = [...new Set([absRoot, commonRoot])].some((base) => absHooks === base || absHooks.startsWith(base + path.sep));
+  if (!insideKnownRepo) {
+    const err = new Error(
+      `Refusing to modify hooks directory '${absHooks}' outside repository root (likely global core.hooksPath). Set a repo-local hooks dir first: git config --local core.hooksPath .git/hooks`
+    );
+    err.code = 'OUTSIDE_REPO_PATH';
+    throw err;
+  }
   for (const base of new Set([absRoot, commonRoot])) {
     if (absHooks === base || absHooks.startsWith(base + path.sep)) {
       assertNoSymlinkAncestors(base, absHooks);
@@ -176,16 +202,26 @@ function assertSafeHooksDir(absRoot, hooksDir, fsImpl = fs) {
   }
 }
 
+function resolveInstallHooksDir(absRoot) {
+  const raw = resolveGitHooksDir(absRoot);
+  // Husky v9 sets core.hooksPath=.husky/_ (regenerated on `npm install`); chain into tracked .husky/ instead.
+  if (path.basename(raw) === '_' && path.basename(path.dirname(raw)) === '.husky') {
+    return path.dirname(raw);
+  }
+  return raw;
+}
+
 export function installHooks({ repoRoot = '.', fsImpl = fs } = {}) {
   const absRoot = path.resolve(repoRoot);
   if (!fileExists(path.join(absRoot, '.git'))) {
     throw new Error('Not a git repository. Cannot install git hooks.');
   }
-  const hooksDir = resolveGitHooksDir(absRoot);
+  const hooksDir = resolveInstallHooksDir(absRoot);
   assertSafeHooksDir(absRoot, hooksDir, fsImpl);
   fsImpl.mkdirSync(hooksDir, { recursive: true });
   const installed = [];
   const chained = [];
+  const warnings = [];
 
   for (const [name, sub] of Object.entries(HOOK_SUBCOMMANDS)) {
     const hookPath = path.join(hooksDir, name);
@@ -194,6 +230,7 @@ export function installHooks({ repoRoot = '.', fsImpl = fs } = {}) {
       if (fsImpl.lstatSync && fsImpl.lstatSync(hookPath).isSymbolicLink()) {
         fsImpl.unlinkSync(hookPath);
         wasSymlink = true;
+        warnings.push(`Replaced symlinked hook '${name}' with a regular file without modifying its target.`);
       }
     } catch {}
 
@@ -214,11 +251,12 @@ export function installHooks({ repoRoot = '.', fsImpl = fs } = {}) {
     installed.push(name);
     if (merged.chained) chained.push(name);
   }
-  return { success: true, installed, chained, hooksDir };
+  return { success: true, installed, chained, warnings, hooksDir };
 }
 
 export function inspectHooks(repoRoot = '.') {
-  const hooksDir = resolveGitHooksDir(repoRoot);
+  const absRoot = path.resolve(repoRoot);
+  const hooksDir = resolveInstallHooksDir(absRoot);
   const missingHooks = [];
   const outdatedHooks = [];
   const chainedHooks = [];

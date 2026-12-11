@@ -142,6 +142,7 @@ export function validateConfigFile(repoRoot = '.', customConfigPath = null) {
   if (!Array.isArray(parsed.modules) || parsed.modules.length < 1) {
     errors.push('Configuration "modules" must be an array containing at least one module.');
   } else {
+    const seenModNames = new Set();
     parsed.modules.forEach((mod, idx) => {
       const label = `modules[${idx}]`;
       if (!mod || typeof mod !== 'object' || Array.isArray(mod)) {
@@ -151,6 +152,13 @@ export function validateConfigFile(repoRoot = '.', customConfigPath = null) {
       pushUnknownKeys(mod, CONFIG_SCHEMA_KEYS.module, label, errors);
       if (typeof mod.name !== 'string' || !mod.name.trim()) {
         errors.push(`${label}.name must be a non-empty string.`);
+      } else if (seenModNames.has(mod.name.trim())) {
+        errors.push(`Duplicate module name '${mod.name.trim()}' at ${label}.name.`);
+      } else {
+        seenModNames.add(mod.name.trim());
+      }
+      if (mod.language !== undefined && (typeof mod.language !== 'string' || !mod.language.trim())) {
+        errors.push(`${label}.language must be a non-empty string.`);
       }
       if (typeof mod.path !== 'string' || !mod.path.trim()) {
         errors.push(`${label}.path must be a non-empty string.`);
@@ -179,7 +187,8 @@ export function validateConfigFile(repoRoot = '.', customConfigPath = null) {
             errors.push(`${label}.commands.coverageFile must be a non-empty string or null.`);
           } else {
             try {
-              resolveInsideRepo(repoRoot, path.join(mod.path || '.', mod.commands.coverageFile));
+              const absMod = mod.path && mod.path !== '.' ? resolveInsideRepo(repoRoot, mod.path) : path.resolve(repoRoot);
+              resolveInsideRepo(absMod, mod.commands.coverageFile);
             } catch (err) {
               errors.push(`${label}.commands.coverageFile invalid: ${err.message}`);
             }
@@ -287,17 +296,22 @@ export function matchesMutatePatterns(relFile, patterns) {
   for (const raw of patterns) {
     const neg = raw.startsWith('!');
     const clean = (neg ? raw.slice(1) : raw).replace(/\\/g, '/').replace(/^\.\//, '').replace(/:\d+(?:-\d+)?$/, '');
+    const braces = [];
+    const withPlaceholders = clean.replace(/\{([^{}]+)\}/g, (_, g) => {
+      const idx = braces.push(g.split(',').map((s) => s.replace(/[.+^${}()|[\]\\]/g, '\\$&')).join('|')) - 1;
+      return `\0B${idx}\0`;
+    });
     const re = new RegExp(
       '^' +
-        clean
+        withPlaceholders
           .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-          .replace(/\\\{([^{}\\]+)\\\}/g, (_, g) => `(?:${g.split(',').join('|')})`)
           .replace(/\*\*\//g, '\0D\0')
           .replace(/\*\*/g, '\0G\0')
           .replace(/\*/g, '[^/]*')
           .replace(/\?/g, '[^/]')
           .replace(/\0D\0/g, '(?:.+/)?')
-          .replace(/\0G\0/g, '.*') +
+          .replace(/\0G\0/g, '.*')
+          .replace(/\0B(\d+)\0/g, (_, idx) => `(?:${braces[Number(idx)]})`) +
         '$'
     );
     if (re.test(relFile)) matched = !neg;
@@ -416,9 +430,23 @@ function mergeStrykerPolicy(baseParsed, headParsed, relPath, addTrigger) {
     const bNegSet = new Set(bMut.filter((p) => String(p).startsWith('!')).map(normNeg));
     const hNeg = [...new Set(hMut.filter((p) => String(p).startsWith('!')).map(normNeg))];
     if (!hHasMut || bPos.some((p) => !hPos.includes(p)) || hNeg.some((n) => !bNegSet.has(n))) addTrigger(relPath);
-    eff.mutate = [...new Set([...bPos, ...hPos]), ...hNeg.filter((n) => bNegSet.has(n))];
+    const hNegSet = new Set(hNeg);
+    const bNorm = bMut.map((p) => (String(p).startsWith('!') ? normNeg(p) : normPos(p))).filter((p) => !p.startsWith('!') || hNegSet.has(p));
+    const bPosSet = new Set(bPos);
+    eff.mutate = [...bNorm, ...hPos.filter((p) => !bPosSet.has(p))];
   }
-  if (stableJson(stripMut(baseParsed.value)) !== stableJson(stripMut(headParsed.value))) addTrigger(relPath);
+  if (stableJson(stripMut(baseParsed.value)) !== stableJson(stripMut(headParsed.value))) {
+    addTrigger(relPath);
+    if (baseParsed.value.mutator?.excludedMutations !== undefined) {
+      const bExcl = new Set(Array.isArray(baseParsed.value.mutator.excludedMutations) ? baseParsed.value.mutator.excludedMutations : []);
+      const hExcl = Array.isArray(eff.mutator?.excludedMutations) ? eff.mutator.excludedMutations : [];
+      eff.mutator = { ...(eff.mutator || {}), excludedMutations: hExcl.filter((x) => bExcl.has(x)) };
+    } else if (eff.mutator?.excludedMutations) {
+      eff.mutator = { ...eff.mutator, excludedMutations: [] };
+    }
+    if (baseParsed.value.ignorePatterns !== undefined) eff.ignorePatterns = structuredClone(baseParsed.value.ignorePatterns);
+    else delete eff.ignorePatterns;
+  }
   return eff;
 }
 
@@ -555,6 +583,7 @@ export function loadEffectivePolicy({ repoRoot = '.', baseSha = null, headSha = 
     if (covM.loosened || mutM.loosened) addTrigger(headCfgLabel);
     effModules.push({
       ...structuredClone(hMod),
+      path: bMod.path,
       thresholds: { diffCoverage: covM.value, mutationScore: mutM.value }
     });
   }
@@ -594,9 +623,52 @@ export function loadEffectivePolicy({ repoRoot = '.', baseSha = null, headSha = 
     ? changedPaths
     : readChangeSet({ baseSha, headSha, source: headSha ? 'commit' : 'worktree', repoRoot }).paths;
   const isOwner = isEngineOwnerRepo({ repoRoot, baseSha });
+  const WORKFLOW_GOV_RE = /^\.github\/workflows\/(?:sealit-quality-gate|sdlc-quality-gate|release)\.ya?ml$/i;
   for (const p of diffPaths) {
     const normP = String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
-    if (normP === '.agent/allowed_signers' || (!isOwner && isVendoredEnginePath(normP))) addTrigger(normP);
+    if (normP === '.agent/allowed_signers' || WORKFLOW_GOV_RE.test(normP) || (!isOwner && isVendoredEnginePath(normP))) addTrigger(normP);
+  }
+
+  // Flag GATE_POLICY_DRIFT when any package.json script invoked by configured gate commands is mutated
+  const refsByPkg = new Map();
+  for (const mod of [...baseModList, ...headModList]) {
+    const dir = normModDir(mod.path);
+    const pkgRel = dir === '.' ? 'package.json' : `${dir}/package.json`;
+    for (const ck of COMMAND_KEYS) {
+      const cmdSpec = mod.commands?.[ck];
+      if (!cmdSpec) continue;
+      let parsedCmd;
+      try { parsedCmd = parseCommandArgv(cmdSpec); } catch { continue; }
+      const pm = path.basename(parsedCmd.file).toLowerCase();
+      if (!['npm', 'pnpm', 'yarn', 'bun'].includes(pm)) continue;
+      const args = parsedCmd.args;
+      let scriptName = null;
+      if (args[0] === 'test' && pm !== 'bun') scriptName = 'test';
+      else if (args[0] === 'run' || args[0] === 'run-script') scriptName = args.slice(1).find((a) => a && !a.startsWith('-')) || null;
+      if (scriptName) {
+        if (!refsByPkg.has(pkgRel)) refsByPkg.set(pkgRel, new Set());
+        refsByPkg.get(pkgRel).add(scriptName);
+      }
+    }
+  }
+  const changedSet = new Set(diffPaths.map((p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '')));
+  const checkPkgs = [...refsByPkg.keys()].filter((p) => changedSet.has(p));
+  if (checkPkgs.length > 0) {
+    const pkgBlobs = readBlobs(
+      [...checkPkgs.map((p) => `${baseSha}:${p}`), ...(headSha ? checkPkgs.map((p) => `${headSha}:${p}`) : [])],
+      repoRoot
+    );
+    for (const pkgRel of checkPkgs) {
+      const bPkg = parseJsonSafe(pkgBlobs.get(`${baseSha}:${pkgRel}`) ?? null);
+      const hPkg = parseJsonSafe(headSha ? pkgBlobs.get(`${headSha}:${pkgRel}`) ?? null : safeReadWorktree(pkgRel));
+      if (!bPkg.ok || !hPkg.ok) { addTrigger(pkgRel); continue; }
+      for (const sName of refsByPkg.get(pkgRel)) {
+        if ((bPkg.value.scripts?.[sName] ?? null) !== (hPkg.value.scripts?.[sName] ?? null)) {
+          addTrigger(pkgRel);
+          break;
+        }
+      }
+    }
   }
 
   return {

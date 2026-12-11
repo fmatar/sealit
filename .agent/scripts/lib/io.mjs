@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -135,33 +136,55 @@ function isPidAlive(pid) {
 
 const LOCK_WAIT_I32 = new Int32Array(new SharedArrayBuffer(4));
 
+function isLockStale(absLock, staleMs) {
+  const st = fs.lstatSync(absLock);
+  if (st.isSymbolicLink()) return true;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(absLock, 'utf8'));
+    return !isPidAlive(parsed?.pid) || Date.now() - Number(parsed?.createdAt || 0) > staleMs;
+  } catch {
+    return Date.now() - st.mtimeMs > staleMs;
+  }
+}
+
 export function withFileLock(lockPath, fn, { timeoutMs = 5000, staleMs = 30000 } = {}) {
   const absLock = path.resolve(lockPath);
   fs.mkdirSync(path.dirname(absLock), { recursive: true });
+  const token = crypto.randomBytes(8).toString('hex');
+  const reclaimLock = `${absLock}.reclaim`;
   const deadline = Date.now() + timeoutMs;
   let acquired = false;
 
   while (Date.now() <= deadline) {
     try {
-      const payload = JSON.stringify({ pid: process.pid, createdAt: Date.now() });
+      const payload = JSON.stringify({ pid: process.pid, token, createdAt: Date.now() });
       fs.writeFileSync(absLock, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
       acquired = true;
       break;
     } catch (err) {
       if (!err || err.code !== 'EEXIST') throw err;
       try {
-        let stale = false;
-        try {
-          const parsed = JSON.parse(fs.readFileSync(absLock, 'utf8'));
-          stale = !isPidAlive(parsed?.pid) || Date.now() - Number(parsed?.createdAt || 0) > staleMs;
-        } catch {
-          stale = Date.now() - fs.statSync(absLock).mtimeMs > staleMs;
-        }
-        if (stale) {
-          const reclaimPath = `${absLock}.reclaim.${process.pid}.${Date.now()}`;
-          fs.renameSync(absLock, reclaimPath);
-          fs.unlinkSync(reclaimPath);
-          continue;
+        if (isLockStale(absLock, staleMs)) {
+          let gotReclaim = false;
+          try {
+            fs.writeFileSync(reclaimLock, String(process.pid), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+            gotReclaim = true;
+          } catch (rErr) {
+            if (rErr?.code === 'EEXIST') {
+              try {
+                const rst = fs.lstatSync(reclaimLock);
+                if (rst.isSymbolicLink() || Date.now() - rst.mtimeMs > 5000) fs.unlinkSync(reclaimLock);
+              } catch {}
+            }
+          }
+          if (gotReclaim) {
+            try {
+              if (isLockStale(absLock, staleMs)) fs.unlinkSync(absLock);
+            } catch {} finally {
+              try { fs.unlinkSync(reclaimLock); } catch {}
+            }
+            continue;
+          }
         }
       } catch {}
       Atomics.wait(LOCK_WAIT_I32, 0, 0, 15);
@@ -178,7 +201,11 @@ export function withFileLock(lockPath, fn, { timeoutMs = 5000, staleMs = 30000 }
     return fn();
   } finally {
     try {
-      fs.unlinkSync(absLock);
+      const st = fs.lstatSync(absLock);
+      if (!st.isSymbolicLink()) {
+        const parsed = JSON.parse(fs.readFileSync(absLock, 'utf8'));
+        if (parsed?.token === token) fs.unlinkSync(absLock);
+      }
     } catch {}
   }
 }
@@ -209,17 +236,38 @@ export function parseEnvFile(repoRoot = '.') {
   return out;
 }
 
+const SHELL_EXECUTABLES = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish', 'cmd', 'cmd.exe', 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe']);
+
+function assertNotShellInvocation(file, args, rawSpec) {
+  const base = path.basename(String(file || '')).toLowerCase();
+  if (SHELL_EXECUTABLES.has(base)) {
+    throw new Error(`Refusing shell interpreter '${file}' in configuration ('${rawSpec}'): invoke the target binary directly without a shell (INV-04).`);
+  }
+  if (base === 'env' && args.length > 0) {
+    const firstCmd = args.find((a) => a && !a.startsWith('-') && !a.includes('='));
+    if (firstCmd && SHELL_EXECUTABLES.has(path.basename(firstCmd).toLowerCase())) {
+      throw new Error(`Refusing shell interpreter '${firstCmd}' via env in configuration ('${rawSpec}'): invoke the target binary directly (INV-04).`);
+    }
+  }
+}
+
 export function parseCommandArgv(cmdSpec) {
   if (Array.isArray(cmdSpec)) {
-    const cleaned = cmdSpec.map((item) => String(item));
-    if (cleaned.length === 0 || !cleaned[0].trim()) {
-      throw new Error('Configured command argv array must contain at least an executable name.');
+    if (cmdSpec.length === 0 || !cmdSpec.every((item) => typeof item === 'string')) {
+      throw new Error('Configured command argv array must contain only strings with at least an executable name.');
     }
-    return { file: cleaned[0], args: cleaned.slice(1) };
+    if (!cmdSpec[0].trim() || cmdSpec.some((s) => /[\r\n\0]/.test(s))) {
+      throw new Error('Configured command argv array contains an empty executable or forbidden control characters.');
+    }
+    assertNotShellInvocation(cmdSpec[0], cmdSpec.slice(1), cmdSpec.join(' '));
+    return { file: cmdSpec[0], args: cmdSpec.slice(1) };
   }
 
   if (typeof cmdSpec !== 'string' || !cmdSpec.trim()) {
     throw new Error('Configured command must be a non-empty string or argv array.');
+  }
+  if (/[\r\n\0]/.test(cmdSpec)) {
+    throw new Error(`Refusing shell compound command in configuration ('${cmdSpec}'): control characters are not allowed.`);
   }
 
   const tokens = [];
@@ -277,11 +325,33 @@ export function parseCommandArgv(cmdSpec) {
   if (inSingle || inDouble) throw new Error(`Unterminated quote in configured command ('${cmdSpec}').`);
   if (hasToken) tokens.push(current);
   if (tokens.length === 0 || !tokens[0]) throw new Error('Configured command resolved to empty executable.');
+  assertNotShellInvocation(tokens[0], tokens.slice(1), cmdSpec);
   return { file: tokens[0], args: tokens.slice(1) };
 }
 
+export function resolveWindowsNodeBin(file, args, cwd, platform = process.platform) {
+  if (platform !== 'win32') return { file, args };
+  const norm = file.replace(/\\/g, '/');
+  if (norm === 'npm' && process.env.npm_execpath && fileExists(process.env.npm_execpath)) {
+    return { file: process.execPath, args: [process.env.npm_execpath, ...args] };
+  }
+  if (norm.startsWith('./node_modules/.bin/') || norm.startsWith('node_modules/.bin/')) {
+    const absBin = path.resolve(cwd || process.cwd(), norm);
+    const cmdShim = `${absBin}.cmd`;
+    if (fileExists(cmdShim)) {
+      const m = (readFileSafe(cmdShim) || '').match(/"%dp0%\\([^"]+\.[cm]?js)"/i);
+      if (m) {
+        const jsEntry = path.resolve(path.dirname(cmdShim), m[1].replace(/\\/g, path.sep));
+        if (fileExists(jsEntry)) return { file: process.execPath, args: [jsEntry, ...args] };
+      }
+    }
+  }
+  return { file, args };
+}
+
 export function runConfiguredCommand(cmdSpec, options = {}) {
-  const { file, args } = parseCommandArgv(cmdSpec);
+  const parsed = parseCommandArgv(cmdSpec);
+  const { file, args } = resolveWindowsNodeBin(parsed.file, parsed.args, options.cwd);
   const childEnv = { ...(options.env || process.env) };
   if (!options.env) { delete childEnv.NODE_TEST_CONTEXT; delete childEnv.NODE_V8_COVERAGE; }
   return execFileSync(file, args, { maxBuffer: GIT_MAX_BUFFER, ...options, env: childEnv, shell: false });

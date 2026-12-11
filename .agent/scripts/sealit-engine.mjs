@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fileExists, resolveInsideRepo, runConfiguredCommand } from './lib/git.mjs';
+import { fileExists, resolveGitToplevel, resolveInsideRepo, runConfiguredCommand } from './lib/git.mjs';
 import { ENGINE_OWNER_NAMES, addExemption, listExemptions, loadConfig, validateConfigFile } from './lib/config.mjs';
 import {
   issueGateReceipt,
@@ -37,7 +37,7 @@ import {
 import { auditSkills, installCIWorkflow, installFramework, runDoctor } from './lib/install.mjs';
 
 const ENGINE_FILE = fileURLToPath(import.meta.url);
-const ENGINE_VERSION = '0.0.4';
+const ENGINE_VERSION = '0.0.5';
 const ENGINE_DIR = path.dirname(ENGINE_FILE);
 
 export function readPackageVersion(engineDir = ENGINE_DIR) {
@@ -60,12 +60,15 @@ Onboarding & Health:
   init [--agents antigravity,claude,cursor,codex,copilot] [--global] [--yes] [--force]
   doctor [--fix]                                        Verify Node >=22, config, hooks, key & skills
   config check                                          Validate .agent/sealit-config.json
+  hooks install                                         Install/chain 4-layer Git hooks
+  protect [branches...] [--approvals <n>] [--no-admins] Configure GitHub branch protection & hooks
+  ci-workflow [--force]                                 Generate/upgrade GitHub Actions quality gate
   skill-audit                                           Audit canonical skills in .agent/skills/
 
 Branch & Alignment:
-  begin [--issue <id>] [--title "<desc>"] [--type <feat|fix|chore>] [--base <branch>] [--checkout] [--worktree <dir>]
+  begin [--issue <id>] [--title "<desc>"] [--type <feat|fix|hotfix|chore|docs|refactor>] [--branch <name>] [--base <branch>] [--checkout] [--worktree <dir>]
   status                                                Show active session, diff mode & gate readiness
-  drift [--base <branch>]                               Verify spec, dependency, contract & ring alignment
+  drift [--base <branch>] [--ticket <id>]               Verify spec, dependency, contract & ring alignment
   adr <create|list|decide> [flags]                      Manage Architecture Decision Records in docs/adr/
 
 Verification & Cryptographic Receipt:
@@ -74,13 +77,20 @@ Verification & Cryptographic Receipt:
   mutation [--full] [--force] [--no-cache]              Run diff-scoped or full mutation check
   exemption <add|list> [--mutant <id> --file <p> --reason "<why>"]
   gate [--no-cache] [--force-mutation] [--online]       Single verification path -> writes lastGate record
-  review <plan|record|pr-body> [--verdict <approve|request-changes>] [--reviewer <id>] [--commit] [--pr <n>]
+  review <plan|record|pr-body> [--verdict <approve|request-changes>] [--reviewer <id>] [--notes "<txt>"] [--commit] [--pr <n>]
   pr-body [--base <branch>]                             Generate PR summary, measured proof & merge danger
   receipt [--docs-only] [--commit]                      Sign HEAD + treeSha + specHash Stage 7 receipt
   verify [--sha <sha>] [--branch <name>] [--chain-only] Verify AUDIT_CHAIN.jsonl & signed merge receipt
-  audit <verify|reindex|merge-driver> [flags]           Verify, reindex onto base, or 3-way merge ledger
+  audit <verify|reindex|merge-driver> [--base <branch>] [--write]  Verify, reindex onto base, or 3-way merge ledger
   end [--issue <id>]                                    Close active session after merge`;
 }
+
+const VALUE_TAKING_FLAGS = new Set([
+  '--agents', '--agent', '--target', '--home', '--issue', '--title', '--type', '--branch', '--base', '--worktree',
+  '--ticket', '--scope', '--supersedes', '--files', '--context', '--decision', '--consequences', '--id', '--status',
+  '--by', '--reviewer', '--reason', '--mutant', '--file', '--verdict', '--pr', '--notes', '--peer-review',
+  '--arch-review', '--sha', '--approvals'
+]);
 
 function extractGlobalFlags(rawArgs = []) {
   const rest = [];
@@ -89,12 +99,16 @@ function extractGlobalFlags(rawArgs = []) {
   let help = false;
   let version = false;
 
-  for (const arg of rawArgs) {
+  for (let i = 0; i < rawArgs.length; i++) {
+    const arg = rawArgs[i];
     if (arg === '--json') jsonMode = true;
     else if (arg === '--verbose') verbose = true;
     else if (arg === '--help' || arg === '-h') help = true;
     else if (arg === '--version' || arg === '-v') version = true;
-    else rest.push(arg);
+    else {
+      rest.push(arg);
+      if (VALUE_TAKING_FLAGS.has(arg) && i + 1 < rawArgs.length) rest.push(rawArgs[++i]);
+    }
   }
   return { rest, jsonMode, verbose, help, version };
 }
@@ -161,7 +175,7 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
 
   if (rest.length === 0) {
     const cfgExists = fileExists(path.resolve(repoRoot, '.agent/sealit-config.json')) || fileExists(path.resolve(repoRoot, '.agent/sdlc-config.json'));
-    if (!cfgExists && isTTY) {
+    if (!cfgExists && isTTY && !jsonMode) {
       const initRes = await installFramework({ targetDir: repoRoot, yes: false });
       return { command: 'init', success: initRes.success, init: initRes, warnings: initRes.warnings };
     }
@@ -192,7 +206,7 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
         globalMode: Boolean(p.flags['--global']),
         homeDir: p.flags['--home'] || null,
         force: Boolean(p.flags['--force']),
-        yes: Boolean(p.flags['--yes'] || p.flags['-y'] || p.flags['--non-interactive'] || !isTTY)
+        yes: Boolean(p.flags['--yes'] || p.flags['-y'] || p.flags['--non-interactive'] || jsonMode || !isTTY)
       });
       result.init = initRes;
       result.warnings.push(...(initRes.warnings || []));
@@ -212,6 +226,8 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
     case 'config': {
       const sub = (cmdArgs[0] || 'check').toLowerCase();
       if (sub !== 'check') return failInvalid(result, `Unknown config subcommand '${sub}'. Expected 'check'.`);
+      const p = parseFlags(cmdArgs[0] ? cmdArgs.slice(1) : [], {});
+      if (p.error) return failInvalid(result, p.error, p.exitCode);
       const cfg = validateConfigFile(repoRoot, customConfigPath);
       result.config = cfg;
       result.warnings.push(...(cfg.warnings || []));
@@ -429,14 +445,13 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
       if (sub === 'add') {
         const p = parseFlags(subArgs, { values: ['--mutant', '--id', '--file', '--reason'] });
         if (p.error) return failInvalid(result, p.error, p.exitCode);
-        const added = addExemption({
-          id: p.flags['--mutant'] || p.flags['--id'],
-          file: p.flags['--file'],
-          reason: p.flags['--reason'],
-          repoRoot
-        });
-        result.exemption = added.exemption;
-        return result;
+        try {
+          const added = addExemption({ id: p.flags['--mutant'] || p.flags['--id'], file: p.flags['--file'], reason: p.flags['--reason'], repoRoot });
+          result.exemption = added.exemption;
+          return result;
+        } catch (err) {
+          return failInvalid(result, err.message, 2);
+        }
       }
       return failInvalid(result, `Unknown exemption subcommand '${sub}'. Expected 'list' or 'add'.`);
     }
@@ -560,7 +575,7 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
       const p = parseFlags(subArgs, { bools: ['--chain-only'], values: ['--sha', '--branch'] });
       if (p.error) return failInvalid(result, p.error, p.exitCode);
       result.command = 'verify';
-      if (rawCmd === 'audit' || p.flags['--chain-only']) {
+      if ((rawCmd === 'audit' && !p.flags['--sha'] && !p.flags['--branch'] && !p.positionals.length) || p.flags['--chain-only']) {
         const chain = verifyAuditChain(repoRoot);
         result.verify = chain;
         result.success = chain.valid;
@@ -641,6 +656,9 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
     case 'protect': {
       const p = parseFlags(cmdArgs, { bools: ['--no-admins'], values: ['--approvals'] });
       if (p.error) return failInvalid(result, p.error, p.exitCode);
+      if (p.flags['--approvals'] !== undefined && !/^\d+$/.test(String(p.flags['--approvals']).trim())) {
+        return failInvalid(result, `Invalid --approvals '${p.flags['--approvals']}': expected non-negative integer.`, 2);
+      }
       const branches = p.positionals.length > 0 ? p.positionals : ['main', 'develop'];
       const prot = applyBranchProtection({
         branches,
@@ -679,7 +697,17 @@ export function formatCLIResult(cmd, res = {}) {
   switch (res.command || cmd) {
     case 'init':
     case 'install':
+      if (res.init?.errors?.length) return `Init failed: ${res.init.errors.join('; ')}`;
       return `Initialized sealit (${(res.init?.agents || []).join(', ')})${res.init?.receiptKeyCreated ? '; created .agent/.receipt-key (gitignored). Store it as CI secret SEALIT_RECEIPT_KEY.' : ''}`;
+    case 'config':
+      return res.config ? (res.config.valid ? 'OK' : `Config invalid:\n${(res.config.errors || ['Unknown error']).map((e) => `  - ${e}`).join('\n')}`) : (res.success ? 'OK' : 'Failed');
+    case 'skill-audit':
+      return res.skillAudit ? (res.skillAudit.passed ? 'OK' : `Skill audit failed (${res.skillAudit.findings?.length || 0} finding(s)):\n${(res.skillAudit.findings || []).map((f) => `  - [${f.rule}] ${f.skill}: ${f.message}`).join('\n')}`) : (res.success ? 'OK' : 'Failed');
+    case 'exemption':
+      if (Array.isArray(res.exemptions)) return res.exemptions.length ? res.exemptions.map((e) => `${e.file}::${e.id} — ${e.reason}`).join('\n') : 'No mutant exemptions configured.';
+      return res.exemption ? `Added exemption ${res.exemption.file}::${res.exemption.id}` : (res.success ? 'OK' : 'Failed');
+    case 'protect':
+      return res.protect ? (res.protect.success ? `Protected ${(res.protect.protectedBranches || []).map((b) => b.branch).join(', ')}` : `Protect failed:\n${(res.protect.errors || ['Unknown error']).map((e) => `  - ${e}`).join('\n')}`) : (res.success ? 'OK' : 'Failed');
     case 'doctor': {
       const d = res.doctor;
       return [
@@ -700,7 +728,7 @@ export function formatCLIResult(cmd, res = {}) {
     case 'begin':
       return `Session started: #${res.begin?.session?.issueId} on branch '${res.begin?.branch}'`;
     case 'end':
-      return `Session #${res.end?.issueId} closed.`;
+      return `Session #${res.end?.issueId} closed.${res.end?.worktreePreservedReason ? ` Worktree preserved: ${res.end.worktreePreservedReason}` : ''}`;
     case 'status': {
       const s = res.status;
       return `Branch: ${s.branch || 'detached'} | Session: ${s.active ? `#${s.session.issueId}` : 'none'} | Mode: ${s.mode} | Drift: ${s.drift.passed ? 'clean' : 'drift'} | Receipt ready: ${s.readyForReceipt ? 'yes' : 'no'} (advisory: includes uncommitted changes)`;
@@ -746,9 +774,13 @@ export function formatCLIResult(cmd, res = {}) {
     case 'pr-body':
       return res.prBody?.markdown || '';
     case 'review':
+      if (res.reviewPlan) {
+        const rp = res.reviewPlan;
+        return [`Review plan (${rp.mode}, ${rp.changedLines} lines across ${rp.modifiedFiles.length} file(s)):`, ...(rp.reviewers || []).map((r) => `  - ${r.role} (${r.axis}): ${r.focus}`)].join('\n');
+      }
       return res.review?.committed
         ? `Sealed and verified Stage 7 receipt ${res.review.receipt?.receiptId} at ${res.review.commitSha?.slice(0, 8)}${res.review.prBody?.markdown ? `\n\n${res.review.prBody.markdown}` : ''}`
-        : res.success ? 'OK' : 'Failed';
+        : res.review?.receipt?.receiptId ? `Recorded review (${res.review.review?.verdict}) and issued Stage 7 receipt ${res.review.receipt.receiptId}` : res.success ? 'OK' : 'Failed';
     case 'receipt':
       return res.receipt?.committed
         ? `Sealed and verified Stage 7 receipt ${res.receipt.receipt?.receiptId} at ${res.receipt.commitSha?.slice(0, 8)}${res.receipt.prBody?.markdown ? `\n\n${res.receipt.prBody.markdown}` : ''}`
@@ -770,14 +802,15 @@ export async function runCliEntrypoint({
   argv = null,
   stdout = process.stdout,
   stderr = process.stderr,
-  exit = (c) => process.exit(c),
+  exit = (c) => { process.exitCode = c; },
   runner = runCLI
 } = {}) {
   const effectiveArgv = Array.isArray(argv) ? argv : process.argv.slice(2);
-  const jsonMode = effectiveArgv.includes('--json');
+  const { jsonMode } = extractGlobalFlags(effectiveArgv);
   const onProgress = jsonMode ? null : (msg) => stderr.write(`${msg}\n`);
+  const resolvedRoot = resolveGitToplevel('.');
   try {
-    const res = await runner(argv, null, '.', { onProgress });
+    const res = await runner(argv, null, resolvedRoot, { onProgress });
     const code = cliExitCode(res);
     if (jsonMode) {
       stdout.write(`${JSON.stringify(res, null, 2)}\n`);

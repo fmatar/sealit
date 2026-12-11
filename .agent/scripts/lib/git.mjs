@@ -85,6 +85,12 @@ export function gitOutput(args, repoRoot = '.') {
   return res.stdout;
 }
 
+export function resolveGitToplevel(cwd = '.') {
+  const absCwd = path.resolve(cwd);
+  const top = (gitOutput(['rev-parse', '--show-toplevel'], absCwd) || '').trim();
+  return top ? path.resolve(top) : absCwd;
+}
+
 export function resolveGitCommonRepoRoot(repoRoot = '.') {
   const absRoot = path.resolve(repoRoot);
   try {
@@ -243,9 +249,24 @@ export function resolveRange({ baseBranch = null, head = 'HEAD', branchHint = nu
 export function unquoteGitPath(raw) {
   const trimmed = String(raw || '').trim();
   if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-    return trimmed
-      .slice(1, -1)
-      .replace(/\\(["\\tnr])/g, (_, ch) => (ch === 't' ? '\t' : ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch));
+    const inner = trimmed.slice(1, -1);
+    const bytes = [];
+    for (let i = 0; i < inner.length; i++) {
+      if (inner[i] === '\\' && i + 1 < inner.length) {
+        const oct = inner.slice(i + 1).match(/^[0-7]{3}/);
+        if (oct) {
+          bytes.push(parseInt(oct[0], 8));
+          i += 3;
+          continue;
+        }
+        const ch = inner[++i];
+        const mapped = ch === 't' ? '\t' : ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 'b' ? '\b' : ch === 'f' ? '\f' : ch;
+        bytes.push(...Buffer.from(mapped, 'utf8'));
+      } else {
+        bytes.push(...Buffer.from(inner[i], 'utf8'));
+      }
+    }
+    return Buffer.from(bytes).toString('utf8');
   }
   return trimmed;
 }
@@ -291,13 +312,15 @@ export function listTree(sha, prefix = '', repoRoot = '.') {
 
 function parsePatchSections(rawDiff, knownPaths) {
   const patches = new Map();
-  if (!rawDiff) return patches;
+  const renames = new Map();
+  if (!rawDiff) return { patches, renames };
   for (const section of String(rawDiff).replace(/\r\n/g, '\n').split(/(?=^diff --git )/m)) {
     if (!section.startsWith('diff --git ')) continue;
     const nl = section.indexOf('\n');
     const hdr = nl === -1 ? section : section.slice(0, nl);
     const plusMatch = section.match(/^\+\+\+ (?:"b\/(.+?)"|b\/(.+))$/m);
-    const renMatch = !plusMatch ? section.match(/^rename to (.+)$/m) : null;
+    const renFromMatch = section.match(/^rename from (.+)$/m);
+    const renMatch = section.match(/^rename to (.+)$/m);
     let cleanPath = null;
     if (plusMatch) cleanPath = plusMatch[1] ? unquoteGitPath(`"${plusMatch[1]}"`) : plusMatch[2].trim();
     else if (renMatch) cleanPath = unquoteGitPath(renMatch[1]);
@@ -312,10 +335,13 @@ function parsePatchSections(rawDiff, knownPaths) {
     }
     if (!cleanPath) continue;
     cleanPath = cleanPath.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (renFromMatch && renMatch) {
+      renames.set(cleanPath, unquoteGitPath(renFromMatch[1]).replace(/\\/g, '/').replace(/^\.\//, ''));
+    }
     const prev = patches.get(cleanPath);
     patches.set(cleanPath, prev ? `${prev}\n${section}` : section);
   }
-  return patches;
+  return { patches, renames };
 }
 
 function synthesizeUntrackedPatch(relFile, absFile) {
@@ -335,7 +361,7 @@ export function readChangeSet({ baseSha, headSha = null, source = 'commit', repo
   if (source !== 'commit' && source !== 'worktree') throw new ChangeSetParseError(`Invalid ChangeSet source '${source}'.`);
   if (source === 'commit') {
     const effHead = String(headSha || '').trim();
-    if (!effHead || effBase === effHead) return { source, baseSha: effBase, headSha: effHead || null, paths: [], entries: [], patches: new Map() };
+    if (!effHead || effBase === effHead) return { source, baseSha: effBase, headSha: effHead || null, paths: [], entries: [], patches: new Map(), renames: new Map() };
     const rawRes = gitExecBuffer(['diff-tree', '-r', '-z', '--raw', '--no-renames', '--end-of-options', effBase, effHead], repoRoot);
     if (rawRes.error || rawRes.status !== 0) throw new ChangeSetParseError(`diff-tree --raw failed: ${rawRes.stderr}`);
     const patchRes = _rawPatchOverride !== undefined ? { status: 0, stdout: Buffer.from(_rawPatchOverride, 'utf8'), stderr: '', error: null } : gitExecBuffer(['diff-tree', '-r', '-p', '-U0', '-M', '--no-ext-diff', '--no-textconv', '--end-of-options', effBase, effHead], repoRoot);
@@ -358,13 +384,14 @@ function buildChangeSetFromPlumbing(source, baseSha, headSha, rawText, patchText
     if (!m) throw new ChangeSetParseError(`Malformed raw diff header: ${tokens[i]}`);
     entries.push({ path: tokens[i + 1].replace(/\\/g, '/'), status: m[5].toUpperCase(), oldMode: m[1], newMode: m[2], oldOid: m[3], newOid: m[4] });
   }
-  const patches = parsePatchSections(patchText, new Set(entries.map((e) => e.path)));
+  const { patches, renames } = parsePatchSections(patchText, new Set(entries.map((e) => e.path)));
   if (source === 'worktree') {
     entries = entries.filter((e) => {
       if (e.status !== 'M' || !/^0+$/.test(e.newOid) || e.oldMode !== e.newMode || patches.has(e.path)) return true;
       try {
         const buf = fs.readFileSync(path.resolve(repoRoot, e.path));
-        return crypto.createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex') !== e.oldOid;
+        const alg = e.oldOid.length === 64 ? 'sha256' : 'sha1';
+        return crypto.createHash(alg).update(`blob ${buf.length}\0`).update(buf).digest('hex') !== e.oldOid;
       } catch {
         return true;
       }
@@ -381,11 +408,12 @@ function buildChangeSetFromPlumbing(source, baseSha, headSha, rawText, patchText
       }
       if (cachedMissing.length > 0) {
         const cachedPatch = gitExecBuffer(['diff-index', '--cached', '-p', '-U0', '-M', '--no-ext-diff', '--no-textconv', '--end-of-options', baseSha], repoRoot);
-        const cPatches = parsePatchSections(cachedPatch.stdout.toString('utf8'), new Set(cachedMissing.map((e) => e.path)));
+        const { patches: cPatches, renames: cRenames } = parsePatchSections(cachedPatch.stdout.toString('utf8'), new Set(cachedMissing.map((e) => e.path)));
         for (const ce of cachedMissing) {
           seen.add(ce.path);
           entries.push(ce);
           if (cPatches.has(ce.path)) patches.set(ce.path, cPatches.get(ce.path));
+          if (cRenames.has(ce.path)) renames.set(ce.path, cRenames.get(ce.path));
         }
       }
     }
@@ -394,8 +422,8 @@ function buildChangeSetFromPlumbing(source, baseSha, headSha, rawText, patchText
       const norm = uf.replace(/\\/g, '/');
       if (seen.has(norm)) continue;
       const abs = path.resolve(repoRoot, norm);
-      if (!fileExists(abs)) continue;
-      const st = fs.lstatSync(abs);
+      const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+      if (!st) continue;
       const newMode = st.isSymbolicLink() ? '120000' : st.mode & 0o111 ? '100755' : '100644';
       entries.push({ path: norm, status: 'A', oldMode: '000000', newMode, oldOid: '0'.repeat(40), newOid: '0'.repeat(40) });
       patches.set(norm, synthesizeUntrackedPatch(norm, abs));
@@ -408,7 +436,7 @@ function buildChangeSetFromPlumbing(source, baseSha, headSha, rawText, patchText
   }
   entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const paths = [...new Set(entries.map((e) => e.path))].sort();
-  return { source, baseSha, headSha, paths, entries, patches };
+  return { source, baseSha, headSha, paths, entries, patches, renames };
 }
 
 export function computeContentTreeSha(commitRef = 'HEAD', repoRoot = '.') {
@@ -437,7 +465,7 @@ const CONTRACT_OR_MANIFEST_RE =
   /(?:^|\/)(?:requirements[^/]*\.txt|constraints[^/]*\.txt|CMakeLists\.txt|package(?:-lock)?\.json|Cargo\.(?:toml|lock)|pyproject\.toml|go\.(?:mod|sum)|pom\.xml|build\.gradle(?:\.kts)?|[^/]*(?:openapi|swagger)[^/]*\.(?:ya?ml|json))$/i;
 
 const PURE_DOC_ALLOW_RE =
-  /(?:\.(?:md|mdx|rst|adoc)$|^(?:LICENSE|NOTICE|AUTHORS|CHANGELOG|CONTRIBUTING|SECURITY|CODE_OF_CONDUCT)(?:\.[A-Za-z0-9]+)?$|^(?:docs|media)\/.*\.(?:svg|png|jpe?g|webp|gif)$)/i;
+  /(?:\.(?:md|rst|adoc)$|^(?:LICENSE|NOTICE|AUTHORS|CHANGELOG|CONTRIBUTING|SECURITY|CODE_OF_CONDUCT)(?:\.(?:txt|md|rst|adoc))?$|^(?:docs|media)\/.*\.(?:svg|png|jpe?g|webp|gif)$)/i;
 
 export function isDocsOnlyFile(relPath = '') {
   const norm = String(relPath || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
@@ -512,7 +540,7 @@ export function hasDirtyNonGovernanceFiles(repoRoot = '.', { allowAuditChain = f
   if (out === null) return true;
   for (const line of out.replace(/\r\n/g, '\n').split('\n')) {
     if (!line.trim()) continue;
-    const rawRel = line.slice(3).trim();
+    const rawRel = line.slice(3);
     const arrowIdx = rawRel.indexOf(' -> ');
     const targetRel = unquoteGitPath(arrowIdx !== -1 ? rawRel.slice(arrowIdx + 4) : rawRel).replace(/\\/g, '/');
     if (allowAuditChain && arrowIdx === -1 && targetRel === 'docs/AUDIT_CHAIN.jsonl') continue;
@@ -526,21 +554,38 @@ export function parseFrontmatter(markdown = '') {
   if (!normalized.startsWith('---\n') && normalized !== '---') {
     return { frontmatter: {}, body: normalized };
   }
-  const endIdx = normalized.indexOf('\n---', 3);
-  if (endIdx === -1) return { frontmatter: {}, body: normalized };
-  const rawYaml = normalized.slice(4, endIdx).trim();
-  const body = normalized.slice(endIdx + 4).replace(/^\n/, '').trim();
+  const endMatch = /\n---(?:\n|$)/.exec(normalized.slice(3));
+  if (!endMatch) return { frontmatter: {}, body: normalized };
+  const endIdx = 3 + endMatch.index;
+  const rawYaml = normalized.slice(4, endIdx);
+  const body = normalized.slice(endIdx + endMatch[0].length).trim();
   const frontmatter = {};
+  const listKey = new Set();
+  let curKey = null;
   for (const line of rawYaml.split('\n')) {
+    const itemMatch = curKey && /^\s+-\s+(.+)$/.exec(line);
+    if (itemMatch) {
+      let itemVal = itemMatch[1].trim();
+      if ((itemVal.startsWith("'") && itemVal.endsWith("'") && itemVal.length >= 2) || (itemVal.startsWith('"') && itemVal.endsWith('"') && itemVal.length >= 2)) {
+        itemVal = itemVal.slice(1, -1);
+      }
+      if (!listKey.has(curKey)) {
+        frontmatter[curKey] = [];
+        listKey.add(curKey);
+      }
+      frontmatter[curKey].push(itemVal);
+      continue;
+    }
     const colonIdx = line.indexOf(':');
-    if (colonIdx === -1) continue;
+    if (colonIdx === -1) { curKey = null; continue; }
     const key = line.slice(0, colonIdx).trim();
-    if (!key) continue;
+    if (!key) { curKey = null; continue; }
     let val = line.slice(colonIdx + 1).trim();
     if ((val.startsWith("'") && val.endsWith("'") && val.length >= 2) || (val.startsWith('"') && val.endsWith('"') && val.length >= 2)) {
       val = val.slice(1, -1);
     }
-    if (!Object.prototype.hasOwnProperty.call(frontmatter, key)) frontmatter[key] = val; // first key wins (as decideADR rewrites the first)
+    curKey = !Object.prototype.hasOwnProperty.call(frontmatter, key) ? key : null;
+    if (curKey) frontmatter[key] = val; // first key wins (as decideADR rewrites the first)
   }
   return { frontmatter, body };
 }
@@ -572,7 +617,7 @@ export function computeAlignmentHashes(arg = '.') {
 
   const specFiles = [
     'PRODUCT.md', 'docs/PRD.md', 'docs/SRS.md', '.archlens/policy.json',
-    ...listTree(commitSha, 'docs/specs', repoRoot).filter((f) => /^docs\/specs\/[^/]+\.md$/.test(f))
+    ...listTree(commitSha, 'docs/specs', repoRoot).filter((f) => /^docs\/specs\/.+\.md$/.test(f))
   ];
   const adrFiles = listTree(commitSha, 'docs/adr', repoRoot).filter((f) => ADR_PATH_RE.test(f));
   const blobs = readBlobs([...specFiles, ...adrFiles].map((f) => `${commitSha}:${f}`), repoRoot);

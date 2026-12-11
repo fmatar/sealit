@@ -331,7 +331,7 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
 
     const verRes = await capture(['--version']);
     assert.equal(verRes.code, 0);
-    assert.equal(verRes.out.trim(), '0.0.4');
+    assert.equal(verRes.out.trim(), '0.0.5');
     assert.equal(verRes.err, '');
 
     const jsonRes = await capture(['config', 'check', '--json'], async (_argv, _cfg, _root, opts) => {
@@ -434,6 +434,22 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       });
       assert.match(docSshUnconf, /set SEALIT_SIGNING_KEY or git user\.signingkey/);
       assert.equal(formatCLIResult('audit', { command: 'audit', success: true, audit: { message: 'Reindexed cleanly.' } }), 'Reindexed cleanly.');
+
+      // v0.0.5: extractGlobalFlags value preservation, audit verify --sha, config check extra-flag validation, --approvals integer validation, and formatCLIResult diagnostics
+      assert.equal((await runCLI(['config', 'check', '--bogus'], null, dir)).exitCode, 2);
+      assert.equal((await runCLI(['protect', '--approvals', 'abc'], null, dir)).exitCode, 2);
+      assert.equal((await runCLI(['exemption', 'add', '--id', 'bad'], null, dir)).exitCode, 2);
+      const auditSha = await runCLI(['audit', 'verify', '--sha', 'deadbeef'], null, dir);
+      assert.equal(auditSha.success, false);
+      assert.match(auditSha.error || '', /Cannot resolve commit|No valid/i);
+
+      assert.match(formatCLIResult('config', { command: 'config', success: false, config: { valid: false, errors: ['bad field'], warnings: ['warn1'] } }), /bad field/);
+      assert.match(formatCLIResult('skill-audit', { command: 'skill-audit', success: false, skillAudit: { passed: false, skillsCount: 6, findings: [{ skill: 'sealit', rule: 'L1', message: 'too long' }] } }), /too long/);
+      assert.match(formatCLIResult('exemption', { command: 'exemption', success: true, exemptions: [{ id: 'EX-1', file: 'src/a.mjs', reason: 'equiv' }] }), /EX-1/);
+      assert.match(formatCLIResult('exemption', { command: 'exemption', success: true, exemption: { id: 'EX-2', file: 'src/b.mjs' } }), /EX-2/);
+      assert.match(formatCLIResult('protect', { command: 'protect', success: true, protect: { success: true, protectedBranches: [{ branch: 'develop' }], errors: [] } }), /develop/);
+      assert.match(formatCLIResult('review', { command: 'review', success: true, reviewPlan: { mode: 'code', changedLines: 5, modifiedFiles: ['a.mjs'], reviewers: [{ role: 'Spec Fidelity', axis: 'spec', focus: 'spec' }] } }), /Spec Fidelity/);
+      assert.match(formatCLIResult('end', { command: 'end', success: true, end: { closed: true, branch: 'feat/x', worktreePreservedReason: 'unmerged commits' } }), /unmerged commits/);
     });
   });
 });

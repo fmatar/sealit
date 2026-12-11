@@ -28,7 +28,7 @@
         "checkName": {
           "type": "string",
           "minLength": 1,
-          "pattern": "\\S"
+          "pattern": "^[^\\r\\n]*\\S[^\\r\\n]*$"
         }
       },
       "additionalProperties": false
@@ -80,11 +80,11 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["id", "file", "reason", "addedAt"],
+        "required": ["id", "file", "reason"],
         "properties": {
           "id": { "type": "string", "minLength": 1 },
           "file": { "type": "string", "minLength": 1 },
-          "reason": { "type": "string", "minLength": 5 },
+          "reason": { "type": "string", "minLength": 5, "pattern": "\\S" },
           "addedAt": { "type": "string" }
         },
         "additionalProperties": false

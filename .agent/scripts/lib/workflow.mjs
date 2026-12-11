@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertNoSymlinkAncestors, fileExists, readFileSafe, writeFileAtomic } from './git.mjs';
+import { assertNoSymlinkAncestors, fileExists, hasBranch, readFileSafe, writeFileAtomic } from './git.mjs';
 import { DEFAULT_CI_RUNS_ON, DEFAULT_QUALITY_GATE_CHECK, detectStack, isEngineOwnerRepo, loadConfig } from './config.mjs';
 
 // The generated workflow only installs with npm. A pnpm/yarn cache would need extra tooling, and yarn-berry's
@@ -30,18 +30,46 @@ function detectWorkflowLanguages(repoRoot = null, explicitLanguages = null) {
   return detected ? [detected] : ['javascript'];
 }
 
+function detectJsPackageManager(repoRoot = null) {
+  if (!repoRoot) return 'npm';
+  if (fileExists(path.resolve(repoRoot, 'pnpm-lock.yaml'))) return 'pnpm';
+  if (fileExists(path.resolve(repoRoot, 'yarn.lock'))) return 'yarn';
+  if (fileExists(path.resolve(repoRoot, 'bun.lock')) || fileExists(path.resolve(repoRoot, 'bun.lockb'))) return 'bun';
+  return 'npm';
+}
+
 function buildPolyglotInstallSteps(languages, repoRoot) {
   const langSet = new Set(languages);
   const steps = [];
   const hasJs = langSet.has('javascript') || langSet.has('typescript') || langSet.has('generic') || (repoRoot && fileExists(path.resolve(repoRoot, 'package.json')));
   if (hasJs || languages.length === 0) {
-    steps.push(`      - name: Install Dependencies
+    const pm = detectJsPackageManager(repoRoot);
+    if (pm === 'pnpm') {
+      steps.push(`      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile`);
+    } else if (pm === 'yarn') {
+      steps.push(`      - name: Install Dependencies
+        run: |
+          corepack enable
+          yarn install --immutable || yarn install --frozen-lockfile`);
+    } else if (pm === 'bun') {
+      steps.push(`      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile`);
+    } else {
+      steps.push(`      - name: Install Dependencies
         run: |
           if [ -f "package-lock.json" ]; then
             npm ci --no-audit --no-fund
           elif [ -f "package.json" ]; then
             npm install --no-audit --no-fund
           fi`);
+    }
   }
   if (langSet.has('python')) {
     steps.push(`      - name: Setup Python Runtime
@@ -54,7 +82,8 @@ function buildPolyglotInstallSteps(languages, repoRoot) {
           python -m pip install --upgrade pip
           if [ -f "requirements.txt" ]; then
             pip install -r requirements.txt
-          elif [ -f "pyproject.toml" ]; then
+          fi
+          if [ -f "pyproject.toml" ]; then
             pip install -e ".[dev]" || pip install -e .
           fi`);
   }
@@ -71,7 +100,7 @@ function buildPolyglotInstallSteps(languages, repoRoot) {
     steps.push(`      - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, llvm-tools-preview
 
       - name: Install Rust Coverage Tool
         uses: taiki-e/install-action@cargo-llvm-cov
@@ -95,7 +124,10 @@ function sanitizeRunsOn(runsOn) {
     const cleaned = runsOn.map(cleanStr).filter(Boolean);
     return cleaned.length > 0 ? JSON.stringify(cleaned) : DEFAULT_CI_RUNS_ON;
   }
-  return cleanStr(runsOn) || DEFAULT_CI_RUNS_ON;
+  const s = cleanStr(runsOn);
+  if (!s) return DEFAULT_CI_RUNS_ON;
+  if (/^\$\{\{[\s\S]*\}\}$/.test(s)) return s;
+  return /[:#[\]{}&*!|>'"%@`]/.test(s) ? JSON.stringify(s) : s;
 }
 
 function hasStrykerMutation(repoRoot = null) {
@@ -122,6 +154,9 @@ export function buildQualityGateWorkflow({
   const ownerRepo = Boolean(repoRoot && isEngineOwnerRepo({ repoRoot }));
   const detectedLangs = detectWorkflowLanguages(repoRoot, languages);
   const useStrykerCache = hasStrykerMutation(repoRoot);
+  const usesMasterOnly = Boolean(repoRoot && fileExists(path.join(path.resolve(repoRoot), '.git')) && !hasBranch('main', repoRoot) && hasBranch('master', repoRoot));
+  const triggerBranches = usesMasterOnly ? '[master, develop]' : '[main, develop]';
+  const primaryBranch = usesMasterOnly ? 'master' : 'main';
   // No npm lockfile: also disable setup-node's packageManager-driven auto caching (package.json is PR-controlled).
   const cacheLine = nodeCache ? `\n          cache: '${nodeCache}'` : '\n          package-manager-cache: false';
   const ownerGuardStep = ownerRepo
@@ -146,11 +181,11 @@ export function buildQualityGateWorkflow({
           restore-keys: |
             sealit-stryker-\${{ runner.os }}-\${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}-
             sealit-stryker-\${{ runner.os }}-develop-
-            sealit-stryker-\${{ runner.os }}-main-`
+            sealit-stryker-\${{ runner.os }}-${primaryBranch}-`
     : '';
   const strykerSaveStep = useStrykerCache
     ? `\n\n      - name: Save Stryker Incremental Cache
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/${primaryBranch}')
         uses: actions/cache/save@v4
         with:
           path: reports/stryker*-incremental.json
@@ -203,9 +238,9 @@ export function buildQualityGateWorkflow({
 
 on:
   push:
-    branches: [main, develop]
+    branches: ${triggerBranches}
   pull_request:
-    branches: [main, develop]
+    branches: ${triggerBranches}
 
 permissions:
   contents: read
@@ -235,14 +270,14 @@ ${ownerGuardStep}      - name: Block Unverified Fork Pull Requests
           persist-credentials: false
 
       - name: Enforce Branch Flow Policy
-        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        if: github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'master')
         env:
           HEAD_REF: \${{ github.head_ref }}
           PR_HEAD_REPO: \${{ github.event.pull_request.head.repo.full_name }}
           BASE_REPO: \${{ github.repository }}
         run: |
-          if [ "$PR_HEAD_REPO" != "$BASE_REPO" ] || [ "$HEAD_REF" != "develop" ]; then
-            echo "::error::Pull requests targeting 'main' must originate exclusively from same-repo 'develop' (got '$PR_HEAD_REPO:$HEAD_REF')."
+          if git show-ref --verify --quiet refs/remotes/origin/develop && { [ "$PR_HEAD_REPO" != "$BASE_REPO" ] || [ "$HEAD_REF" != "develop" ]; }; then
+            echo "::error::Pull requests targeting '${primaryBranch}' must originate exclusively from same-repo 'develop' (got '$PR_HEAD_REPO:$HEAD_REF')."
             exit 1
           fi
 
@@ -278,7 +313,7 @@ ${ownerGuardStep}      - name: Block Unverified Fork Pull Requests
             echo "::error::Missing .agent/scripts/sealit-engine.mjs; refusing unverified pull request."
             exit 1
           fi
-          if [ "$BASE_REF" = "main" ]; then
+          if { [ "$BASE_REF" = "main" ] || [ "$BASE_REF" = "master" ]; } && [ "$GITHUB_HEAD_REF" = "develop" ]; then
             node "$ENGINE_BIN" guard verify --sha "$PR_HEAD_SHA"
           else
             node "$ENGINE_BIN" guard verify --sha "$PR_HEAD_SHA" --branch "$GITHUB_HEAD_REF"

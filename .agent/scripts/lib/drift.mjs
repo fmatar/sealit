@@ -10,10 +10,11 @@ import {
 import { loadEffectivePolicy } from './config.mjs';
 import { appendAuditRecord } from './ledger.mjs';
 import { checkArchRings, patternMatchesPath } from './arch.mjs';
+import { isTestFilePath } from './parsers.mjs';
 
 export { checkArchRings, computeAlignmentHashes };
 
-const STRUCTURAL_PKG_KEYS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies', 'overrides', 'workspaces'];
+const STRUCTURAL_PKG_KEYS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies', 'overrides', 'resolutions', 'pnpm', 'workspaces'];
 const VALID_ADR_SCOPES = new Set(['technical', 'architectural', 'product', 'contract']);
 
 function parseListField(raw) {
@@ -29,7 +30,9 @@ function slugifyTitle(title) {
 
 function isBlanketFilePattern(rawPat = '') {
   const norm = String(rawPat || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
-  return !norm || !/[A-Za-z0-9_-]/.test(norm);
+  if (!norm || !/[A-Za-z0-9_-]/.test(norm)) return true;
+  if (/^\*+(?:\.[A-Za-z0-9_-]+)?$/.test(norm)) return true;
+  return false;
 }
 
 function validateAdrFiles(rawFiles) {
@@ -306,15 +309,24 @@ function validateOpenApiContract(raw, relFile) {
   const stack = [];
   let inSingle = false;
   let inDouble = false;
+  const canOpenQuote = (idx) => idx === 0 || /[\s:\-[{,]/.test(normalized[idx - 1]);
   for (let i = 0; i < normalized.length; i++) {
     const ch = normalized[i];
     if (ch === '\\' && inDouble) {
       i++;
       continue;
     }
-    if (ch === "'" && !inDouble) inSingle = !inSingle;
-    else if (ch === '"' && !inSingle) inDouble = !inDouble;
-    else if (!inSingle && !inDouble) {
+    if (ch === "'" && !inDouble) {
+      if (inSingle) {
+        if (normalized[i + 1] === "'") { i++; continue; }
+        inSingle = false;
+      } else if (canOpenQuote(i)) {
+        inSingle = true;
+      }
+    } else if (ch === '"' && !inSingle) {
+      if (inDouble) inDouble = false;
+      else if (canOpenQuote(i)) inDouble = true;
+    } else if (!inSingle && !inDouble) {
       if (ch === '#') {
         const nl = normalized.indexOf('\n', i);
         if (nl === -1) break;
@@ -340,12 +352,12 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
   const mergeBase = cs.baseSha && cs.baseSha !== EMPTY_TREE_SHA ? cs.baseSha : null;
   const fromCommit = cs.source === 'commit' && Boolean(cs.headSha);
 
-  const triggers = [
-    ...(policyTriggers ?? loadEffectivePolicy({ repoRoot, baseSha: mergeBase, headSha: fromCommit ? cs.headSha : null, changedPaths: cs.paths }).policyTriggers)
-  ];
+  const effPolicy = loadEffectivePolicy({ repoRoot, baseSha: mergeBase, headSha: fromCommit ? cs.headSha : null, changedPaths: cs.paths });
+  const triggers = [...(policyTriggers ?? effPolicy.policyTriggers)];
+  const archPolicyRel = String(effPolicy.config?.archlens?.policyPath || '.archlens/policy.json').replace(/\\/g, '/').replace(/^\.\//, '');
   const contractErrors = [];
   const DELETED_GOVERNANCE_RE =
-    /^(?:PRODUCT\.md|docs\/PRD\.md|docs\/SRS\.md|docs\/specs\/.+\.md|docs\/adr\/(?:ADR-\d+[^/]*|\d+-[^/]+)\.md|docs\/AUDIT_CHAIN\.jsonl|\.archlens\/policy\.json|\.agent\/allowed_signers)$|(?:^|\/)(?:package\.json|Cargo\.toml|pyproject\.toml|requirements[^/]*\.txt|go\.mod|pom\.xml|build\.gradle(?:\.kts)?|prisma\/schema\.prisma)$|\.(?:sql|graphql|proto)$|(?:openapi|swagger).*\.(?:json|ya?ml)$/i;
+    /^(?:PRODUCT\.md|docs\/PRD\.md|docs\/SRS\.md|docs\/specs\/.+\.md|docs\/adr\/(?:ADR-\d+[^/]*|\d+-[^/]+)\.md|docs\/AUDIT_CHAIN\.jsonl|\.archlens\/policy\.json|\.agent\/allowed_signers|\.github\/workflows\/(?:sealit-quality-gate|sdlc-quality-gate|release)\.ya?ml)$|(?:^|\/)(?:package\.json|Cargo\.toml|pyproject\.toml|requirements[^/]*\.txt|go\.mod|pom\.xml|build\.gradle(?:\.kts)?|prisma\/schema\.prisma)$|\.(?:sql|graphql|proto)$|(?:openapi|swagger).*\.(?:json|ya?ml)$/i;
 
   const activeEntries = cs.entries.filter((e) => e.status !== 'D' && e.newMode !== '160000');
   const needsCurBlob = (p) => p === 'PRODUCT.md' || /(?:^|\/)package\.json$/.test(p) || /(?:openapi|swagger).*\.(?:json|ya?ml)$/i.test(p);
@@ -372,7 +384,7 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
   for (const entry of cs.entries) {
     const rel = entry.path;
     if (entry.status === 'D' || entry.newMode === '160000') {
-      if (DELETED_GOVERNANCE_RE.test(rel)) {
+      if (rel === archPolicyRel || (DELETED_GOVERNANCE_RE.test(rel) && !isTestFilePath(rel))) {
         triggers.push({ file: rel, type: 'SPEC_DELETED', scope: 'architectural' });
         if (rel === 'docs/AUDIT_CHAIN.jsonl') contractErrors.push("Audit ledger 'docs/AUDIT_CHAIN.jsonl' cannot be deleted.");
       }
@@ -390,7 +402,7 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
       continue;
     }
 
-    if (rel === '.archlens/policy.json') {
+    if (rel === '.archlens/policy.json' || rel === archPolicyRel) {
       triggers.push({ file: rel, type: 'ARCHITECTURE_POLICY_DRIFT', scope: 'architectural' });
       continue;
     }
@@ -407,12 +419,12 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
       continue;
     }
 
-    if (/\.(?:sql|graphql|proto)$/i.test(rel) || /(?:^|\/)prisma\/schema\.prisma$/.test(rel)) {
+    if (!isTestFilePath(rel) && (/\.(?:sql|graphql|proto)$/i.test(rel) || /(?:^|\/)prisma\/schema\.prisma$/.test(rel))) {
       triggers.push({ file: rel, type: 'SCHEMA_OR_CONTRACT_DRIFT', scope: 'contract' });
       continue;
     }
 
-    if (/(?:openapi|swagger).*\.(?:json|ya?ml)$/i.test(rel)) {
+    if (!isTestFilePath(rel) && /(?:openapi|swagger).*\.(?:json|ya?ml)$/i.test(rel)) {
       const parseErr = validateOpenApiContract(readCur(rel), rel);
       if (parseErr) {
         contractErrors.push(parseErr);
@@ -523,20 +535,24 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
   }
 
   const isTriggerCovered = (t) => {
-    const needsArch = t.type === 'GATE_POLICY_DRIFT' || t.type === 'SPEC_DELETED' || t.type === 'ADR_MUTATION';
+    const needsArch = t.type === 'GATE_POLICY_DRIFT' || t.type === 'ARCHITECTURE_POLICY_DRIFT' || t.type === 'SPEC_DELETED' || t.type === 'ADR_MUTATION';
     const supMeta = t.type === 'ADR_MUTATION' ? supersededBaseAdrMeta.get(t.file) || null : null;
     return acceptedAdrs.some((a) => {
       if (supMeta && a.supersedes.some((s) => normalizeCanonicalAdrId(s) === supMeta.id)) {
         return supMeta.scope !== 'architectural' || a.scope === 'architectural';
       }
       if (needsArch && a.scope !== 'architectural') return false;
-      return Array.isArray(a.files) && a.files.some((pat) => !isBlanketFilePattern(pat) && patternMatchesPath(pat, t.file));
+      return Array.isArray(a.files) && a.files.some((pat) => {
+        if (isBlanketFilePattern(pat)) return false;
+        if (t.type === 'GATE_POLICY_DRIFT' && !pat.includes('/') && !pat.includes('.') && pat !== t.file) return false;
+        return patternMatchesPath(pat, t.file);
+      });
     });
   };
   const uncoveredTriggers = triggers.filter((t) => !isTriggerCovered(t));
   const passed = blockingAdrs.length === 0 && uncoveredTriggers.length === 0;
   const uncoveredFiles = [...new Set(uncoveredTriggers.map((t) => t.file))];
-  const reqScope = uncoveredTriggers.some((t) => t.type === 'GATE_POLICY_DRIFT' || t.type === 'SPEC_DELETED' || t.type === 'ADR_MUTATION')
+  const reqScope = uncoveredTriggers.some((t) => t.type === 'GATE_POLICY_DRIFT' || t.type === 'ARCHITECTURE_POLICY_DRIFT' || t.type === 'SPEC_DELETED' || t.type === 'ADR_MUTATION')
     ? 'architectural'
     : uncoveredTriggers[0]?.scope || triggers[0].scope || 'technical';
   return {

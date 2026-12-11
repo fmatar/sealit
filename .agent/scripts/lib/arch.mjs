@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileExists, listTree, readBlobs, readFileSafe, resolveInsideRepo } from './git.mjs';
 
-const SOURCE_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs', '.js'];
+const SOURCE_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs', '.js', '.jsx'];
+const SOURCE_EXT_SET = new Set(SOURCE_EXTS);
 
 export function patternMatchesPath(pattern, relPath) {
   const normPat = String(pattern || '').replace(/\\/g, '/').replace(/^\.\//, '');
@@ -15,91 +16,156 @@ export function patternMatchesPath(pattern, relPath) {
     '^' +
     normPat
       .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-      .replace(/\*{2,}/g, '__GLOBSTAR__')
+      .replace(/\*\*\//g, '\0D\0')
+      .replace(/\*{2,}/g, '\0G\0')
       .replace(/\*/g, '[^/]*')
-      .replace(/__GLOBSTAR__/g, '.*') +
+      .replace(/\0D\0/g, '(?:.+/)?')
+      .replace(/\0G\0/g, '.*') +
     '$';
   return new RegExp(regexStr).test(normRel);
 }
 
-function stripJsComments(source) {
+const REGEX_PRECEDING_KEYWORDS = new Set(['return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'else', 'do']);
+
+function tokenizeJsForImports(source) {
   const s = String(source || '');
-  let out = '';
+  const tokens = [];
   let i = 0;
-  let mode = 'code';
+  const canStartRegex = () => {
+    if (tokens.length === 0) return true;
+    const prev = tokens[tokens.length - 1];
+    if (prev.type === 'id') return REGEX_PRECEDING_KEYWORDS.has(prev.value);
+    if (prev.type === 'punct') return !')]}'.includes(prev.value);
+    return false;
+  };
   while (i < s.length) {
     const ch = s[i];
     const next = s[i + 1];
-    if (mode === 'code') {
-      if (ch === '/' && next === '/') {
-        mode = 'line';
-        i += 2;
-        continue;
-      }
-      if (ch === '/' && next === '*') {
-        mode = 'block';
-        i += 2;
-        continue;
-      }
-      if (ch === "'" || ch === '"' || ch === '`') {
-        mode = ch;
-      }
-      out += ch;
-      i++;
-    } else if (mode === 'line') {
-      if (ch === '\n') {
-        mode = 'code';
-        out += '\n';
-      }
-      i++;
-    } else if (mode === 'block') {
-      if (ch === '*' && next === '/') {
-        mode = 'code';
-        out += ' ';
-        i += 2;
-        continue;
-      }
-      if (ch === '\n') out += '\n';
-      i++;
-    } else {
-      if (ch === '\\') {
-        out += ch + (next || '');
-        i += 2;
-        continue;
-      }
-      if (ch === mode) mode = 'code';
-      out += ch;
-      i++;
+    if (/\s/.test(ch)) { i++; continue; }
+    if (ch === '/' && next === '/') {
+      const nl = s.indexOf('\n', i + 2);
+      i = nl === -1 ? s.length : nl + 1;
+      continue;
     }
+    if (ch === '/' && next === '*') {
+      const end = s.indexOf('*/', i + 2);
+      i = end === -1 ? s.length : end + 2;
+      continue;
+    }
+    if (ch === '/' && canStartRegex()) {
+      i++;
+      let inClass = false;
+      while (i < s.length) {
+        if (s[i] === '\\') { i += 2; continue; }
+        if (s[i] === '[') inClass = true;
+        else if (s[i] === ']') inClass = false;
+        else if (s[i] === '/' && !inClass) { i++; break; }
+        else if (s[i] === '\n') break;
+        i++;
+      }
+      while (i < s.length && /[a-z]/i.test(s[i])) i++;
+      tokens.push({ type: 'regex', value: '' });
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      let val = '';
+      let dynamic = false;
+      i++;
+      while (i < s.length) {
+        if (s[i] === '\\') { val += s[i + 1] || ''; i += 2; continue; }
+        if (quote === '`' && s[i] === '$' && s[i + 1] === '{') {
+          dynamic = true;
+          i += 2;
+          let depth = 1;
+          while (i < s.length && depth > 0) {
+            if (s[i] === '{') depth++;
+            else if (s[i] === '}') depth--;
+            i++;
+          }
+          continue;
+        }
+        if (s[i] === quote) { i++; break; }
+        val += s[i++];
+      }
+      tokens.push({ type: dynamic ? 'tpl' : 'str', value: val });
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < s.length && /[A-Za-z0-9_$]/.test(s[j])) j++;
+      tokens.push({ type: 'id', value: s.slice(i, j) });
+      i = j;
+      continue;
+    }
+    tokens.push({ type: 'punct', value: ch });
+    i++;
   }
-  return out;
+  return tokens;
+}
+
+function isRelativeSpec(spec) {
+  return spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../');
 }
 
 function extractRelativeSpecifiers(source) {
-  const cleaned = stripJsComments(source);
+  const tokens = tokenizeJsForImports(source);
   const specs = new Set();
-  const patterns = [
-    /\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.\.?\/[^'"]+)['"]/g,
-    /\b(?:import|require)\s*\(\s*['"](\.\.?\/[^'"]+)['"]\s*\)/g
-  ];
-  for (const re of patterns) {
-    for (const m of cleaned.matchAll(re)) {
-      if (m[1]) specs.add(m[1]);
+  const isMemberAccess = (idx) => idx > 0 && tokens[idx - 1].type === 'punct' && tokens[idx - 1].value === '.';
+
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.type !== 'id' || isMemberAccess(i)) continue;
+    if (t.value === 'import' || t.value === 'require') {
+      if (tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '(') {
+        if (tokens[i + 2]?.type === 'str' && tokens[i + 3]?.type === 'punct' && (tokens[i + 3].value === ')' || tokens[i + 3].value === ',')) {
+          if (isRelativeSpec(tokens[i + 2].value)) specs.add(tokens[i + 2].value);
+        }
+        continue;
+      }
+    }
+    if (t.value === 'import' || t.value === 'export') {
+      if (t.value === 'import' && tokens[i + 1]?.type === 'str') {
+        if (isRelativeSpec(tokens[i + 1].value)) specs.add(tokens[i + 1].value);
+        continue;
+      }
+      let braceDepth = 0;
+      for (let j = i + 1; j < tokens.length; j++) {
+        const tj = tokens[j];
+        if (tj.type === 'punct' && tj.value === '{') braceDepth++;
+        else if (tj.type === 'punct' && tj.value === '}') braceDepth = Math.max(0, braceDepth - 1);
+        else if (tj.type === 'punct' && tj.value === ';' && braceDepth === 0) break;
+        else if (tj.type === 'id' && tj.value === 'from' && braceDepth === 0) {
+          if (tokens[j + 1]?.type === 'str' && isRelativeSpec(tokens[j + 1].value)) {
+            specs.add(tokens[j + 1].value);
+          }
+          break;
+        } else if (tj.type === 'id' && braceDepth === 0 && ['function', 'class', 'const', 'let', 'var', 'default', 'interface', 'enum'].includes(tj.value)) {
+          break;
+        }
+      }
     }
   }
   return [...specs];
 }
 
-function resolveImportTarget(fromAbs, specifier, repoRoot) {
-  const baseTarget = path.resolve(path.dirname(fromAbs), specifier);
+function buildImportCandidates(baseTarget, joinIndex) {
   const candidates = [baseTarget];
+  const ext = path.posix.extname(baseTarget).toLowerCase();
   if (/\.[cm]?js$/i.test(baseTarget)) {
     const stem = baseTarget.replace(/\.[cm]?js$/i, '');
     candidates.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, `${stem}.cts`);
-  } else if (!path.extname(baseTarget)) {
-    for (const ext of SOURCE_EXTS) candidates.push(`${baseTarget}${ext}`);
-    for (const ext of SOURCE_EXTS) candidates.push(path.join(baseTarget, `index${ext}`));
   }
+  if (!SOURCE_EXT_SET.has(ext)) {
+    for (const sExt of SOURCE_EXTS) candidates.push(`${baseTarget}${sExt}`);
+    for (const sExt of SOURCE_EXTS) candidates.push(joinIndex(baseTarget, `index${sExt}`));
+  }
+  return candidates;
+}
+
+function resolveImportTarget(fromAbs, specifier, repoRoot) {
+  const baseTarget = path.resolve(path.dirname(fromAbs), specifier);
+  const candidates = buildImportCandidates(baseTarget, (d, f) => path.join(d, f));
   for (const cand of candidates) {
     if (fileExists(cand) && fs.statSync(cand).isFile()) {
       return path.relative(repoRoot, cand).replace(/\\/g, '/');
@@ -110,14 +176,7 @@ function resolveImportTarget(fromAbs, specifier, repoRoot) {
 
 function resolveImportTargetInSet(fromRel, specifier, knownSet) {
   const baseTarget = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), specifier));
-  const candidates = [baseTarget];
-  if (/\.[cm]?js$/i.test(baseTarget)) {
-    const stem = baseTarget.replace(/\.[cm]?js$/i, '');
-    candidates.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, `${stem}.cts`);
-  } else if (!path.posix.extname(baseTarget)) {
-    for (const ext of SOURCE_EXTS) candidates.push(`${baseTarget}${ext}`);
-    for (const ext of SOURCE_EXTS) candidates.push(`${baseTarget}/index${ext}`);
-  }
+  const candidates = buildImportCandidates(baseTarget, (d, f) => `${d}/${f}`);
   return candidates.find((c) => knownSet.has(c)) || null;
 }
 
@@ -157,8 +216,11 @@ export function checkArchRings({ repoRoot = '.', policyPath = '.archlens/policy.
 
   const sourceFiles = [];
   let sourceBlobs = null;
+  let allRepoFilesSet = null;
   if (sha) {
-    const allTree = listTree(sha, srcRel === '.' ? '' : srcRel, absRoot);
+    const fullRepoTree = listTree(sha, '', absRoot);
+    allRepoFilesSet = new Set(fullRepoTree);
+    const allTree = srcRel === '.' ? fullRepoTree : fullRepoTree.filter((p) => p === srcRel || p.startsWith(`${srcRel}/`));
     if (srcRel !== '.' && allTree.length === 0) {
       return { passed: true, violations: [], message: `Source root '${srcRel}' not present.` };
     }
@@ -193,7 +255,7 @@ export function checkArchRings({ repoRoot = '.', policyPath = '.archlens/policy.
     return -1;
   };
 
-  const knownSourceSet = new Set(sourceFiles);
+  const knownSourceSet = allRepoFilesSet || new Set(sourceFiles);
   const violations = [];
   const graph = new Map();
   const ringByFile = new Map();

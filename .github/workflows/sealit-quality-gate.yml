@@ -40,13 +40,13 @@ jobs:
           persist-credentials: false
 
       - name: Enforce Branch Flow Policy
-        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        if: github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'master')
         env:
           HEAD_REF: ${{ github.head_ref }}
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           BASE_REPO: ${{ github.repository }}
         run: |
-          if [ "$PR_HEAD_REPO" != "$BASE_REPO" ] || [ "$HEAD_REF" != "develop" ]; then
+          if git show-ref --verify --quiet refs/remotes/origin/develop && { [ "$PR_HEAD_REPO" != "$BASE_REPO" ] || [ "$HEAD_REF" != "develop" ]; }; then
             echo "::error::Pull requests targeting 'main' must originate exclusively from same-repo 'develop' (got '$PR_HEAD_REPO:$HEAD_REF')."
             exit 1
           fi
@@ -84,7 +84,7 @@ jobs:
             echo "::error::Missing .agent/scripts/sealit-engine.mjs; refusing unverified pull request."
             exit 1
           fi
-          if [ "$BASE_REF" = "main" ]; then
+          if { [ "$BASE_REF" = "main" ] || [ "$BASE_REF" = "master" ]; } && [ "$GITHUB_HEAD_REF" = "develop" ]; then
             node "$ENGINE_BIN" guard verify --sha "$PR_HEAD_SHA"
           else
             node "$ENGINE_BIN" guard verify --sha "$PR_HEAD_SHA" --branch "$GITHUB_HEAD_REF"

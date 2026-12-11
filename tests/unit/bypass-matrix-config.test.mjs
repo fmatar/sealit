@@ -11,9 +11,9 @@ const ALL_CASES = buildBypassCases(createSeedBaselineRepo(cleanups));
 const CASES = ALL_CASES.slice(19);
 const HOSTILE_OVERRIDES = HOSTILE_MATRIX.slice(1);
 
-describe('Adversarial Gate Bypass Matrix — Config & ADR Cases 20–23 (hostile configs)', () => {
-  it('matrix covers all 23 adversarial cases across all 8 hostile overrides', () => {
-    assert.equal(ALL_CASES.length, 23);
+describe('Adversarial Gate Bypass Matrix — Config & ADR Cases 20–30 (hostile configs)', () => {
+  it('matrix covers all 30 adversarial cases across all 8 hostile overrides', () => {
+    assert.equal(ALL_CASES.length, 30);
     assert.equal(HOSTILE_OVERRIDES.length, 8);
   });
 

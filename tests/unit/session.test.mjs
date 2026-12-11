@@ -151,5 +151,15 @@ describe('Ring 1: lib/session.mjs', () => {
     assert.equal(readGateCache(dir, 'root', h1.hash), null);
     writeGateCache(dir, 'root', hRaised.hash, { passed: true, diffCoveragePct: 95 });
     assert.equal(readGateCache(dir, 'root', hRaised.hash)?.diffCoveragePct, 95);
+
+    // Gate cache evicts oldest entries beyond 200-entry cap
+    const bigCache = {};
+    for (let i = 0; i < 205; i++) bigCache[`root:h${i}`] = { passed: true, cachedAt: new Date(1700000000000 + i * 1000).toISOString() };
+    fs.writeFileSync(cacheFile, JSON.stringify({ entries: bigCache }), 'utf8');
+    writeGateCache(dir, 'root', 'newest-hash', { passed: true });
+    const pruned = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    assert.equal(Object.keys(pruned.entries).length, 200);
+    assert.equal(Boolean(pruned.entries['root:newest-hash']), true);
+    assert.equal(Boolean(pruned.entries['root:h0']), false);
   });
 });

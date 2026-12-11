@@ -463,4 +463,73 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
     assert.equal(sqJac.passed, true);
     assert.equal(sqJac.repoLineCoverage, 75);
   });
+
+  it('v0.0.5: preserves src/spec/ files, excludes .d.ts & TS interfaces, handles comment-only diffs, self-closing XML, BOM, ignored/multi-line mutants, mutmut emoji, and real go-mutesting paths', () => {
+    // src/spec/ and src/test/ are NOT misclassified as test files
+    assert.equal(isTestFilePath('src/spec/parser.ts'), false);
+    assert.equal(isTestFilePath('src/test/runner.ts'), false);
+    assert.equal(isTestFilePath('tests/unit/a.test.mjs'), true);
+    assert.equal(isTrackableSourceFile('src/types.d.ts'), false);
+
+    // Comment-only & TS interface-only diff returns 100% diff coverage (BOM stripped cleanly)
+    const tsDir = setupBranchWithFile('src/model.ts', 'export interface User {\n  readonly id: string;\n}\n// comment only\n');
+    fs.mkdirSync(path.join(tsDir, 'coverage'), { recursive: true });
+    fs.writeFileSync(path.join(tsDir, 'coverage/lcov.info'), '\uFEFFSF:src/model.ts\nLF:0\nLH:0\nend_of_record\n', 'utf8');
+    const tsCov = parseCoverageReport(tsDir, { name: 'ts', path: '.', commands: { coverageFile: 'coverage/lcov.info' }, thresholds: { diffCoverage: 85 } });
+    assert.equal(tsCov.passed, true);
+    assert.equal(tsCov.diffLineCoverage, 100);
+
+    // Self-closing Cobertura <class/> + XML comments + JaCoCo <sourcefile/> do not swallow subsequent elements
+    const cobDir = setupBranchWithFile('src/b.py', 'def b():\n    return 2\n');
+    fs.mkdirSync(path.join(cobDir, 'coverage'), { recursive: true });
+    fs.writeFileSync(
+      path.join(cobDir, 'coverage/coverage.xml'),
+      `<!-- <class filename="fake.py"><line number="1" hits="9"/></class> --><coverage line-rate="1.0"><packages><package name="p"><classes><class filename="src/empty.py"/><class filename="src/b.py"><lines><line number="1" hits="1"/><line number="2" hits="1"/></lines></class></classes></package></packages></coverage>`,
+      'utf8'
+    );
+    const cobRes = parseCoverageReport(cobDir, { name: 'py', path: '.', commands: { coverageFile: 'coverage/coverage.xml' }, thresholds: { diffCoverage: 85 } });
+    assert.equal(cobRes.passed, true);
+    assert.equal(cobRes.diffLineCoverage, 100);
+
+    // Multi-line mutant span, ignored count, real go-mutesting file:line format, and mutmut emoji text format
+    const mutDir = setupBranchWithFile('src/calc.mjs', 'export const calc = (a, b) => {\n  return a + b;\n};\n');
+    fs.mkdirSync(path.join(mutDir, 'reports/mutation'), { recursive: true });
+    fs.writeFileSync(
+      path.join(mutDir, 'reports/mutation/mutation.json'),
+      JSON.stringify({
+        files: {
+          'src/calc.mjs': {
+            mutants: [
+              { id: '1', mutatorName: 'BlockStatement', status: 'Killed', location: { start: { line: 1 }, end: { line: 3 } } },
+              { id: '2', mutatorName: 'ArithmeticOperator', status: 'Ignored', location: { start: { line: 2 }, end: { line: 2 } } }
+            ]
+          }
+        }
+      }),
+      'utf8'
+    );
+    const mlMut = parseMutationReport(mutDir, { path: '.', thresholds: { mutationScore: 50 } }, { targets: ['src/calc.mjs:2-2'] });
+    assert.equal(mlMut.killed, 1);
+    assert.equal(mlMut.ignored, 1);
+
+    const goDir = setupBranchWithFile('pkg/math.go', 'package pkg\nfunc Add(a, b int) int { return a + b }\n');
+    fs.writeFileSync(path.join(goDir, 'go.mod'), 'module "example.com/quoted"\n', 'utf8');
+    fs.mkdirSync(path.join(goDir, 'reports/mutation'), { recursive: true });
+    fs.writeFileSync(
+      path.join(goDir, 'reports/mutation/go-mutesting.txt'),
+      'PASS "pkg/math.go.0" with checksum abc (pkg/math.go:2:33)\nFAIL "pkg/math.go.1" with checksum def (pkg/math.go:2:35)\n',
+      'utf8'
+    );
+    const goRes = parseMutationReport(goDir, { path: '.', thresholds: { mutationScore: 50 } }, { targets: ['pkg/math.go:2-2'] });
+    assert.equal(goRes.killed, 1);
+    assert.equal(goRes.survived, 1);
+    assert.equal(goRes.score, 50);
+
+    const pyDir = setupBranchWithFile('src/m.py', 'def f(): return 1\n');
+    fs.writeFileSync(pyDir + '/.mutmut-results.txt', '🎉 8 ⏰ 1 🙁 1\nKilled 🎉 (8)\nTimeout ⏰ (1)\nSurvived 🙁 (1)\n', 'utf8');
+    const pyMut = parseMutationReport(pyDir, { path: '.', thresholds: { mutationScore: 80 } });
+    assert.equal(pyMut.killed, 9); // 8 killed + 1 timeout
+    assert.equal(pyMut.survived, 1);
+    assert.equal(pyMut.score, 90);
+  });
 });

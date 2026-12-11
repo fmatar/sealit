@@ -25,7 +25,8 @@ import {
   readGateCache,
   writeGateCache,
   issueGateReceipt,
-  verifyGateReceipt
+  verifyGateReceipt,
+  verifyStagedMergeAuditChain
 } from '../../.agent/scripts/lib/receipt.mjs';
 
 const cleanups = [];
@@ -1043,6 +1044,80 @@ describe('Ring 1: lib/receipt.mjs', () => {
         if (prevKeyEnv === undefined) delete process.env.SEALIT_SIGNING_KEY;
         else process.env.SEALIT_SIGNING_KEY = prevKeyEnv;
       }
+    });
+  });
+
+  it('v0.0.5: blocks keyless historical treeSha replay, orphan ledger truncation, raw tree OIDs, and tampered staged merge-index AUDIT_CHAIN', () => {
+    withoutReceiptEnv(() => {
+      const { dir, cleanup } = createTempGitRepo();
+      cleanups.push(cleanup);
+      const key = loadReceiptKey(dir, { create: true });
+      process.env.SEALIT_RECEIPT_KEY = key.toString('utf8');
+
+      // Base commit with a valid receipt on develop
+      git(dir, 'checkout', '-q', '-b', 'feat/orig', 'develop');
+      fs.writeFileSync(path.join(dir, 'src.mjs'), 'export const v = 1;\n', 'utf8');
+      git(dir, 'add', 'src.mjs');
+      git(dir, 'commit', '-q', '-m', 'feat: orig');
+      const origSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      seedPassingSession(dir, 'feat/orig', origSha, 'code');
+      const rec = issueGateReceipt({ repoRoot: dir });
+      assert.equal(rec.success, true, rec.reason);
+      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+      git(dir, 'commit', '-q', '-m', 'chore(audit): orig receipt');
+      git(dir, 'checkout', '-q', 'develop');
+      git(dir, 'merge', '-q', '--no-ff', 'feat/orig', '-m', 'merge orig');
+
+      // Attack C1: new feature branch modifies src.mjs then reverts content back to historical treeSha without signing a fresh receipt
+      git(dir, 'checkout', '-q', '-b', 'feat/replay', 'develop');
+      fs.writeFileSync(path.join(dir, 'src.mjs'), 'export const v = 2;\n', 'utf8');
+      git(dir, 'add', 'src.mjs');
+      git(dir, 'commit', '-q', '-m', 'feat: temp');
+      fs.writeFileSync(path.join(dir, 'src.mjs'), 'export const v = 1;\n', 'utf8');
+      git(dir, 'add', 'src.mjs');
+      git(dir, 'commit', '-q', '-m', 'feat: revert to old tree');
+      const replaySha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      const replayVer = verifyGateReceipt({ headSha: replaySha, branch: 'feat/replay', repoRoot: dir });
+      assert.equal(replayVer.valid, false, 'keyless replay of historical base receipt must be rejected');
+
+      // Attack C9a: raw tree OID passed as headSha is rejected (commit-only canonicalization)
+      const rawTree = git(dir, 'rev-parse', 'HEAD^{tree}').stdout.trim();
+      const treeVer = verifyGateReceipt({ headSha: rawTree, repoRoot: dir });
+      assert.equal(treeVer.valid, false);
+      assert.match(treeVer.reason, /Cannot resolve commit/i);
+
+      // Attack C9b: orphan branch truncating established anchor ledger is rejected
+      git(dir, 'checkout', '--orphan', 'feat/orphan-wipe');
+      git(dir, 'rm', '-rf', '-q', '.');
+      fs.writeFileSync(path.join(dir, 'x.mjs'), 'export const x = 1;\n', 'utf8');
+      git(dir, 'add', 'x.mjs');
+      git(dir, 'commit', '-q', '-m', 'orphan');
+      const orphanSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      const orphanVer = verifyGateReceipt({ headSha: orphanSha, repoRoot: dir });
+      assert.equal(orphanVer.valid, false);
+      assert.match(orphanVer.reason, /disjoint|orphan|history/i);
+
+      // Attack C8: verifyStagedMergeAuditChain passes clean staged ledger and rejects tampered/truncated staged ledger
+      git(dir, 'checkout', '-q', 'develop');
+      const cleanTree = git(dir, 'write-tree').stdout.trim();
+      assert.equal(verifyStagedMergeAuditChain({ indexTree: cleanTree, headRef: 'HEAD', p2Ref: 'HEAD', receiptSig: rec.receipt.signature.value, repoRoot: dir }).valid, true);
+      assert.equal(verifyStagedMergeAuditChain({ indexTree: cleanTree, headRef: 'HEAD', p2Ref: 'HEAD', receiptSig: 'nonexistent-sig', repoRoot: dir }).valid, false);
+      const ledgerPath = path.join(dir, 'docs/AUDIT_CHAIN.jsonl');
+      const origLedger = fs.readFileSync(ledgerPath, 'utf8');
+      fs.writeFileSync(ledgerPath, '{"index":0,"previousHash":"bad","currentHash":"bad"}\n', 'utf8');
+      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+      const badTree = git(dir, 'write-tree').stdout.trim();
+      const badStaged = verifyStagedMergeAuditChain({ indexTree: badTree, headRef: 'HEAD', p2Ref: 'HEAD', repoRoot: dir });
+      assert.equal(badStaged.valid, false);
+      assert.match(badStaged.reason, /missing or corrupted/i);
+      fs.writeFileSync(ledgerPath, '', 'utf8');
+      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+      const truncTree = git(dir, 'write-tree').stdout.trim();
+      const truncStaged = verifyStagedMergeAuditChain({ indexTree: truncTree, headRef: 'HEAD', p2Ref: 'HEAD', repoRoot: dir });
+      assert.equal(truncStaged.valid, false);
+      assert.match(truncStaged.reason, /truncates or rewrites/i);
+      fs.writeFileSync(ledgerPath, origLedger, 'utf8');
+      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
     });
   });
 });

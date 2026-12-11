@@ -1053,4 +1053,40 @@ describe('Ring 2: lib/install.mjs', () => {
     assert.equal(oracleRes.warnings.some((w) => /npx skills/.test(w)), false);
     assert.ok(fs.existsSync(path.join(rOracle.dir, '.claude/skills/sealit/SKILL.md')));
   });
+
+  it('v0.0.5: bundles skills & templates on --global install, warns on unknown agents/missing deny rules, scopes PLG1 to Sealit, and fails doctor on unsafe receipt-key permissions', async () => {
+    const src = createSourceBundleFixture();
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    // Global install copies skills/ and templates/ into $HOME/.sealit/
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-global-bundle-'));
+    cleanups.push(() => fs.rmSync(fakeHome, { recursive: true, force: true }));
+    const gRes = await installFramework({ targetDir: dir, sourceRoot: src.srcDir, agents: ['claude', 'unknown-agent'], globalMode: true, homeDir: fakeHome, yes: true });
+    assert.equal(gRes.success, true);
+    assert.ok(fs.existsSync(path.join(fakeHome, '.sealit/skills/sealit/SKILL.md')));
+    assert.ok(gRes.warnings.some((w) => /unknown-agent/.test(w)));
+
+    // Local install includes .worktrees/ in .gitignore and .env in Claude deny rules
+    const locRes = await installFramework({ targetDir: dir, sourceRoot: src.srcDir, agents: ['claude'], yes: true });
+    assert.equal(locRes.success, true);
+    assert.match(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), /\.worktrees\//);
+    const settings = JSON.parse(fs.readFileSync(path.join(dir, '.claude/settings.json'), 'utf8'));
+    assert.ok(settings.permissions.deny.includes('Read(.env)'));
+
+    // PLG1 ignores unrelated third-party .claude-plugin/plugin.json
+    fs.mkdirSync(path.join(dir, '.claude-plugin'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'other-plugin', version: '9.9.9', skills: [] }), 'utf8');
+    const skillAudit = auditSkills(dir);
+    assert.equal(skillAudit.findings.some((f) => f.rule === 'PLG1'), false);
+
+    // runDoctor fails when .agent/.receipt-key has unsafe group/world permissions (0o644)
+    if (process.platform !== 'win32') {
+      fs.chmodSync(path.join(dir, '.agent/.receipt-key'), 0o644);
+      const doc = runDoctor({ repoRoot: dir });
+      assert.equal(doc.receiptKey.mode & 0o077, 0o044);
+      assert.equal(doc.passed, false);
+      fs.chmodSync(path.join(dir, '.agent/.receipt-key'), 0o600);
+    }
+  });
 });

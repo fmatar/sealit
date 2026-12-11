@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   EMPTY_TREE_SHA, TRUE_BINARY_EXT_RE, assertNoSymlinkAncestors, computeContentTreeSha, fileExists, getCurrentGitBranch, gitExecBuffer, gitOutput,
-  hasDirtyNonGovernanceFiles, isDocsOnlyDiff, parseCommandArgv, readBlobs, readChangeSet,
+  hasDirtyNonGovernanceFiles, isDocsOnlyDiff, parseCommandArgv, readBlobs, readChangeSet, readCiTargetBranch,
   readFileSafe, resolveInsideRepo, resolveRange, runConfiguredCommand, writeFileAtomic
 } from './git.mjs';
 import {
@@ -26,14 +26,17 @@ const SECRET_PATTERNS = [
   { name: 'Private Key / PGP Block', regex: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----/ },
   { name: 'AWS Access Key ID', regex: /(?:A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}/ },
   { name: 'GitHub Personal Access Token', regex: /(?:gh[pousr]_[A-Za-z0-9_]{36,255}|github_pat_[A-Za-z0-9_]{22,255})/ },
-  { name: 'OpenAI / Anthropic Secret Key', regex: /sk-(?:proj|svcacct|ant)-[A-Za-z0-9_-]{20,}/ },
+  { name: 'OpenAI / Anthropic Secret Key', regex: /sk-(?:(?:proj|svcacct|ant)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{48}\b)/ },
   { name: 'Stripe Live Key', regex: /[sr]k_live_[A-Za-z0-9]{20,}/ },
   { name: 'Slack Token', regex: /xox[baprs]-[A-Za-z0-9-]{10,}/ },
   { name: 'npm Automation Token', regex: /npm_[A-Za-z0-9]{36}/ },
   { name: 'Google Cloud API Key', regex: /AIza[0-9A-Za-z-_]{35}/ },
   { name: 'Credentialed Database URL', regex: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^:\s'"`]+:[^@\s'"`]{6,}@/i },
-  { name: 'Hardcoded Secret Assignment', regex: /(?:api_?key|secret_?key|private_?key|access_?token|auth_?token|client_?secret|bearer_?token)\s*[:=]\s*['"`][A-Za-z0-9+/=._-]{20,}['"`]/i, skipInTests: true }
+  { name: 'Sealit Receipt Secret', regex: /\b(?:SEALIT|SDLC)_RECEIPT_KEY\s*=\s*['"]?[A-Za-z0-9+/=._-]{16,}['"]?/ },
+  { name: 'Hardcoded Secret Assignment', regex: /(?:api_?key|secret_?key|private_?key|receipt_?key|access_?token|auth_?token|client_?secret|bearer_?token)\s*[:=]\s*['"`][A-Za-z0-9+/=._-]{20,}['"`]/i, skipInTests: true }
 ];
+
+const FORBIDDEN_SECRET_FILES_RE = /(?:^|\/)(?:\.agent\/\.receipt-key|\.env(?:\.local)?)$/;
 
 export function scanDiffSecrets(repoRoot = '.', { baseBranch = null, changeSet = null, runNpmAudit = false } = {}) {
   const secretViolations = [];
@@ -53,10 +56,14 @@ export function scanDiffSecrets(repoRoot = '.', { baseBranch = null, changeSet =
       const file = entry.path;
       try {
         if (entry.status === 'D' || (!/^0+$/.test(entry.oldOid) && entry.oldOid === entry.newOid && entry.oldMode !== entry.newMode)) continue;
+        if (FORBIDDEN_SECRET_FILES_RE.test(file)) {
+          secretViolations.push({ file, type: 'SECRET_LEAK', pattern: 'Committed Secret File (.env / .receipt-key)', addedLineIndex: 1 });
+          continue;
+        }
         if (entry.newMode === '160000' || TRUE_BINARY_EXT_RE.test(file) || entry.newOid === 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391') continue;
         const diffOutput = cs.patches.get(file) || '';
         if (!diffOutput) { secretViolations.push({ file, type: 'SCAN_ERROR', error: 'Modified file missing from ChangeSet patches.' }); continue; }
-        let lines = diffOutput.replace(/\r\n/g, '\n').split('\n');
+        let addedLines = [];
         if (/^Binary files .* differ$/m.test(diffOutput)) {
           let rawText = null;
           if (cs.source === 'commit' && cs.headSha) rawText = binBlobs.get(`${cs.headSha}:${file}`) ?? null;
@@ -71,16 +78,21 @@ export function scanDiffSecrets(repoRoot = '.', { baseBranch = null, changeSet =
             }
           }
           if (rawText === null) { secretViolations.push({ file, type: 'SCAN_ERROR', error: 'Unexpanded binary text diff.' }); continue; }
-          lines = rawText.replace(/\0/g, '').replace(/\r\n/g, '\n').split('\n').map((l) => `+${l}`);
+          addedLines = rawText.replace(/\0/g, '').replace(/\r\n/g, '\n').split('\n');
+        } else {
+          let inHunk = false;
+          for (const line of diffOutput.replace(/\r\n/g, '\n').split('\n')) {
+            if (line.startsWith('diff --git ')) { inHunk = false; continue; }
+            if (line.startsWith('@@ ')) { inHunk = true; continue; }
+            if (inHunk && line.startsWith('+')) addedLines.push(line.slice(1));
+          }
         }
         const isTest = isTestFilePath(file);
-        let addedIdx = 0;
-        for (const line of lines) {
-          if (!line.startsWith('+') || line.startsWith('+++')) continue;
-          addedIdx++;
+        for (let idx = 0; idx < addedLines.length; idx++) {
+          const line = addedLines[idx];
           for (const sp of SECRET_PATTERNS) {
             if (sp.skipInTests && isTest) continue;
-            if (sp.regex.test(line)) secretViolations.push({ file, type: 'SECRET_LEAK', pattern: sp.name, addedLineIndex: addedIdx });
+            if (sp.regex.test(line)) secretViolations.push({ file, type: 'SECRET_LEAK', pattern: sp.name, addedLineIndex: idx + 1 });
           }
         }
       } catch (err) {
@@ -157,7 +169,13 @@ export function buildMutationPlan(repoRoot = '.', mod = {}, { full = false, forc
     }
     const targets = [];
     for (const src of directSources) {
-      const ranges = extractChangedHunkRanges(cs.patches.get(modPrefix ? `${modPrefix}/${src}` : src) || cs.patches.get(src) || '');
+      const fullRel = modPrefix ? `${modPrefix}/${src}` : src;
+      const renamedFrom = cs.renames?.get(fullRel) || cs.renames?.get(src) || null;
+      if (renamedFrom && !isTrackableSourceFile(renamedFrom)) {
+        targets.push(src);
+        continue;
+      }
+      const ranges = extractChangedHunkRanges(cs.patches.get(fullRel) || cs.patches.get(src) || '');
       targets.push(...(ranges.length > 0 ? ranges.map((r) => `${src}:${r.start}-${r.end}`) : [src]));
     }
     return { skip: false, diffScoped: true, full: false, commandArgv: baseTokens, targets, matchedSources: directSources };
@@ -229,7 +247,11 @@ export function buildMutationPlan(repoRoot = '.', mod = {}, { full = false, forc
   const targets = [];
   const targetsBySource = new Map();
   for (const src of directSources) {
-    const ranges = extractChangedHunkRanges(cs.patches.get(modPrefix ? `${modPrefix}/${src}` : src) || cs.patches.get(src) || '');
+    const fullRel = modPrefix ? `${modPrefix}/${src}` : src;
+    const renamedFrom = cs.renames?.get(fullRel) || cs.renames?.get(src) || null;
+    const ranges = renamedFrom && !isTrackableSourceFile(renamedFrom)
+      ? []
+      : extractChangedHunkRanges(cs.patches.get(fullRel) || cs.patches.get(src) || '');
     const srcTargets = ranges.length > 0 ? ranges.map((r) => `${src}:${r.start}-${r.end}`) : [src];
     targets.push(...srcTargets);
     targetsBySource.set(src, srcTargets);
@@ -271,18 +293,21 @@ export function measureModuleCoverage(repoRoot = '.', mod = {}, { verbose = fals
   return requireFreshReport(parseCoverageReport(repoRoot, mod, { baseBranch, changeSet }), mod, repoRoot, startedAt);
 }
 
-function checkSafeStrykerIncrementalFiles(absRepo, modCwd, plan) {
+function checkSafeStrykerIncrementalFiles(absRepo, modCwd, plan, strykerCfg = null) {
   const incPaths = new Set();
   const extractInc = (argv) => {
     if (!Array.isArray(argv)) return;
-    for (let i = 0; i < argv.length - 1; i++) {
-      if (argv[i] === '--incrementalFile' && argv[i + 1]) incPaths.add(argv[i + 1]);
+    for (let i = 0; i < argv.length; i++) {
+      const tok = String(argv[i] || '');
+      if (tok === '--incrementalFile' && argv[i + 1]) incPaths.add(argv[++i]);
+      else if (tok.startsWith('--incrementalFile=') && tok.length > '--incrementalFile='.length) incPaths.add(tok.slice('--incrementalFile='.length));
     }
   };
   extractInc(plan.commandArgv);
   for (const s of plan.shards || []) extractInc(s.commandArgv);
   const usesStryker = incPaths.size > 0 || (Array.isArray(plan.commandArgv) && plan.commandArgv.some((t) => /stryker/i.test(String(t))));
   if (!usesStryker) return { ok: true };
+  if (strykerCfg?.incrementalFile) incPaths.add(String(strykerCfg.incrementalFile));
   if (incPaths.size === 0) incPaths.add('reports/stryker-incremental.json');
 
   const trackedCandidates = new Set();
@@ -318,7 +343,9 @@ export function measureModuleMutation(repoRoot = '.', mod = {}, { full = false, 
   }
   const absRepo = path.resolve(repoRoot);
   const modCwd = mod.path && mod.path !== '.' ? resolveInsideRepo(repoRoot, mod.path) : absRepo;
-  const incSafety = checkSafeStrykerIncrementalFiles(absRepo, modCwd, plan);
+  const strykerCfgFile = path.join(modCwd, 'stryker.config.json');
+  const effStrykerCfg = strykerConfig || (fileExists(strykerCfgFile) ? (() => { try { return JSON.parse(readFileSafe(strykerCfgFile) || '{}'); } catch { return {}; } })() : null);
+  const incSafety = checkSafeStrykerIncrementalFiles(absRepo, modCwd, plan, effStrykerCfg);
   if (!incSafety.ok) {
     return { found: false, passed: false, threshold: mod?.thresholds?.mutationScore ?? 80, reason: incSafety.reason };
   }
@@ -355,9 +382,16 @@ export function measureModuleMutation(repoRoot = '.', mod = {}, { full = false, 
   const checked = requireFreshReport(parseMutationReport(repoRoot, mod, { targets: plan.diffScoped ? plan.targets : null, exemptions }), mod, repoRoot, startedAt);
   if (checked.found && !checked.stale) {
     if (checked.zeroMutants && plan.diffScoped && !runnerErr) {
+      if ((checked.ignored || 0) > 0) {
+        return { ...checked, passed: false, skipped: false, status: 'diff-ignored-mutants', reason: `${checked.ignored} mutant(s) in changed hunks were disabled/ignored without a base exemption.` };
+      }
+      if ((checked.unmatchedCount || 0) > 0) {
+        return { ...checked, passed: false, skipped: false, status: 'diff-unmatched-mutants', reason: `${checked.unmatchedCount} mutant(s) lacked resolvable source coordinates for diff-scoped verification.` };
+      }
       return { ...checked, passed: true, skipped: true, score: null, status: 'diff-zero-mutants', formatted: 'skipped (diff-zero-mutants)' };
     }
-    if (!runnerErr || !checked.zeroMutants) return { ...checked, status: 'measured' };
+    const isThresholdExit = Boolean(runnerErr && runnerErr.status === 1 && ((checked.survived || 0) > 0 || (checked.exempted || 0) > 0));
+    if (!runnerErr || (!checked.zeroMutants && isThresholdExit)) return { ...checked, status: 'measured' };
   }
   if (runnerErr) throw runnerErr;
   return checked;
@@ -371,8 +405,11 @@ export function runGate(repoRoot = '.', { noCache = false, forceMutation = false
   if (hasDirtyNonGovernanceFiles(repoRoot, { allowAuditChain: true })) {
     return { passed: false, stage: 'dirty', dirty: true, reason: 'DIRTY_WORKING_TREE: commit or stash before gating.' };
   }
-  const activeSession = readActiveSession(repoRoot);
-  const effectiveBase = baseBranch || activeSession?.baseBranch || null;
+  const curBranch = getCurrentGitBranch(repoRoot);
+  const activeSession = readActiveSession(repoRoot, curBranch);
+  const ciTarget = readCiTargetBranch();
+  const sessBase = activeSession?.baseBranch && activeSession.baseBranch !== curBranch ? activeSession.baseBranch : null;
+  const effectiveBase = baseBranch || ciTarget || sessBase || null;
   const range = resolveRange({ baseBranch: effectiveBase, head: 'HEAD', repoRoot });
   const cs = readChangeSet({ ...range, source: 'commit', repoRoot });
   const policy = loadEffectivePolicy({ repoRoot, baseSha: range.baseSha, headSha: range.headSha, changedPaths: cs.paths });
@@ -392,7 +429,12 @@ export function runGate(repoRoot = '.', { noCache = false, forceMutation = false
 
   const moduleResults = [];
   let [lintPassed, buildPassed, testsPassed, minDiffCov, minMutation] = [true, true, true, null, null];
+  const MUT_RANK = { 'not-configured': 0, 'diff-no-mutated-sources': 1, 'diff-zero-mutants': 2, measured: 3 };
   let mutationStatus = mode === 'docs-only' ? 'docs-only' : 'not-configured';
+  const mergeMutStatus = (next) => {
+    if (!next || mode === 'docs-only') return;
+    if ((MUT_RANK[next] ?? 3) >= (MUT_RANK[mutationStatus] ?? 0)) mutationStatus = next;
+  };
 
   if (mode === 'code' && drift.passed && arch.passed && secrets.passed) {
     for (const mod of config.modules) {
@@ -410,7 +452,7 @@ export function runGate(repoRoot = '.', { noCache = false, forceMutation = false
       if (cached && cached.passed === true) {
         if (typeof cached.diffCoveragePct === 'number') minDiffCov = minDiffCov === null ? cached.diffCoveragePct : Math.min(minDiffCov, cached.diffCoveragePct);
         if (typeof cached.mutationPct === 'number') minMutation = minMutation === null ? cached.mutationPct : Math.min(minMutation, cached.mutationPct);
-        if (cached.mutationStatus) mutationStatus = cached.mutationStatus;
+        if (cached.mutationStatus) mergeMutStatus(cached.mutationStatus);
         moduleResults.push({ module: mod.name, cached: true, ...cached });
         continue;
       }
@@ -476,7 +518,7 @@ export function runGate(repoRoot = '.', { noCache = false, forceMutation = false
 
       if (modCovPct !== null) minDiffCov = minDiffCov === null ? modCovPct : Math.min(minDiffCov, modCovPct);
       if (modMutPct !== null) minMutation = minMutation === null ? modMutPct : Math.min(minMutation, modMutPct);
-      mutationStatus = modMutStatus;
+      mergeMutStatus(modMutStatus);
       const entrySummary = { passed: true, diffCoveragePct: modCovPct, mutationPct: modMutPct, mutationStatus: modMutStatus };
       if (tree.cacheable) writeGateCache(repoRoot, mod.name, tree.hash, entrySummary);
       moduleResults.push({ module: mod.name, cached: false, ...entrySummary });
@@ -500,9 +542,10 @@ export function runGate(repoRoot = '.', { noCache = false, forceMutation = false
 
   const persistFn = writeSessionFn || writeActiveSession;
   if (activeSession || writeSessionFn) {
-    const curBranch = getCurrentGitBranch(repoRoot);
     persistFn(repoRoot, (store) => {
-      const targetKey = Object.keys(store.sessions || {}).find((k) => store.sessions[k]?.branch === curBranch) || store.activeSessionId;
+      const targetKey =
+        Object.keys(store.sessions || {}).find((k) => store.sessions[k]?.active !== false && store.sessions[k]?.branch === curBranch) ||
+        (writeSessionFn && !curBranch ? store.activeSessionId : null);
       if (targetKey && store.sessions[targetKey]) store.sessions[targetKey].lastGate = lastGate;
       return store;
     });

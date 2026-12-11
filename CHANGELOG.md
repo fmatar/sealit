@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.5] - 2026-12-11
+
+### Security
+- **Receipt Replay, Orphan Continuity, Staged Merge Index & First-PR SSHSIG Hardening (`receipt.mjs`, `guard.mjs`, `ledger.mjs`, `ADR-033`)**: Blocked keyless historical `treeSha` replay of receipts already present in `baseChain`; rejected orphan branches truncating base audit history; verified staged merge index `docs/AUDIT_CHAIN.jsonl` during `pre-merge-commit`; stopped trusting untrusted PR `.agent/allowed_signers` on verification against an existing base; canonicalized `targetSha` strictly as `^{commit}` (blocking raw tree OIDs); added `-O verify-time` for `SSHSIG` key rotation; hardened `verifyAuditChain` against symlinks and JSON `null` lines.
+- **Gate, Drift, Secret Scan, `INV-04` & `arch.mjs` Bypass Closures (`config.mjs`, `drift.mjs`, `arch.mjs`, `measure.mjs`, `parsers.mjs`, `io.mjs`, `git.mjs`)**: Added `GATE_POLICY_DRIFT` for mutated `package.json` gate scripts and CI workflows; required `scope: architectural` for `ARCHITECTURE_POLICY_DRIFT` and custom `archlens.policyPath`; blocked `// Stryker disable all` and unmatched polyglot mutants from skipping via `diff-zero-mutants`; expanded test/doc-to-src `git mv` promotions to full-file coverage/mutation scope; fixed `scanDiffSecrets` skipping `++`-prefixed lines and force-added `.agent/.receipt-key`/`.env`; restricted `PURE_DOC_ALLOW_RE` so root `SECURITY.mjs`/`LICENSE.js` cannot classify as `docs-only`; rejected self-referential `begin --base` and case-insensitive `Develop`/`Main` bypasses; rejected shell interpreters (`sh`/`bash`/`cmd`/`powershell`) in `parseCommandArgv`; replaced `arch.mjs` regex comment-stripper with a lexical JS/TS scanner fixing `/[/*]/`, dotted filenames, `.jsx`, string-literal false positives, and ES2022 exports; fixed `withFileLock` TOCTOU races and dangling-symlink DoS.
+
+### Fixed
+- **Real-World Adoption & Polyglot Reliability (`hooks.mjs`, `workflow.mjs`, `stack.mjs`, `install.mjs`, `parsers.mjs`, `sealit-engine.mjs`)**: Refused mutating global `core.hooksPath` outside the repo or inlining bash into non-shell hooks; chained Husky v9 into tracked `.husky/`; gated CI `Enforce Branch Flow Policy` on `origin/develop` (unblocking trunk-only `main`/`master` repos) and added `pnpm`/`yarn`/`bun`/`llvm-tools-preview`/`jacoco:prepare-agent` CI & stack support; fixed `--global` install `PACKAGE_ROOT` and bundled `skills/` + `templates/`; added `.worktrees/` to `.gitignore`; scoped `PLG1` plugin audit strictly to Sealit; fixed JaCoCo/Cobertura self-closing XML tags, TypeScript `.d.ts`/`export interface` & comment-only diff coverage fairness, `go-mutesting`/`mutmut` parsing, OpenAPI YAML apostrophes, multi-line ADR YAML lists, `origin/develop -> main` merge guard, `--show-toplevel` subdir resolution, TTY `--json` prompts, flag value preservation, `formatCLIResult` diagnostics, and non-truncating `process.exitCode`.
+
 ## [0.0.4] - 2026-12-11
 
 ### Fixed

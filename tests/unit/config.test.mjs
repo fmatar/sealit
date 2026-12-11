@@ -678,4 +678,64 @@ describe('Ring 0: lib/config.mjs', () => {
     assert.match(trStack.commands.test, /"test\/\*\*\/\*\.test\.\*"/);
     assert.match(trStack.commands.coverage, /"test\/\*\*\/\*\.test\.\*"/);
   });
+
+  it('v0.0.5: rejects duplicate module names, invalid language, escaping coverageFile; handles brace globs and monotonic Stryker excludedMutations/ignorePatterns', () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, '.agent'), { recursive: true });
+
+    // Duplicate module names, invalid language, escaping coverageFile
+    fs.writeFileSync(
+      path.join(dir, '.agent/sealit-config.json'),
+      JSON.stringify({
+        version: '0.1.0',
+        modules: [
+          { name: 'dup', path: '.', language: '', commands: { coverageFile: '../../etc/passwd' }, thresholds: { diffCoverage: 85, mutationScore: null } },
+          { name: 'dup', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }
+        ]
+      }),
+      'utf8'
+    );
+    const invalid = validateConfigFile(dir);
+    assert.equal(invalid.valid, false);
+    assert.ok(invalid.errors.some((e) => /Duplicate module name/i.test(e)));
+    assert.ok(invalid.errors.some((e) => /language must be a non-empty string/i.test(e)));
+    assert.ok(invalid.errors.some((e) => /coverageFile invalid|Path traversal refused/i.test(e)), JSON.stringify(invalid.errors));
+
+    // Brace expansion in matchesMutatePatterns
+    assert.equal(matchesMutatePatterns('src/a.js', ['src/*.{js,ts}']), true);
+    assert.equal(matchesMutatePatterns('src/a.ts', ['src/*.{js,ts}']), true);
+    assert.equal(matchesMutatePatterns('src/a.py', ['src/*.{js,ts}']), false);
+
+    // Monotonic Stryker merge pins excludedMutations & ignorePatterns from base and preserves base glob order
+    const repo = createTempGitRepo();
+    cleanups.push(repo.cleanup);
+    fs.mkdirSync(path.join(repo.dir, '.agent'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo.dir, '.agent/sealit-config.json'),
+      JSON.stringify({ version: '0.1.0', modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: 52 } }] }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(repo.dir, 'stryker.config.json'),
+      JSON.stringify({ mutate: ['src/**/*.mjs', '!src/gen.mjs'], mutator: { excludedMutations: ['StringLiteral'] }, ignorePatterns: ['dist/**'] }),
+      'utf8'
+    );
+    git(repo.dir, 'add', '-A');
+    git(repo.dir, 'commit', '-q', '-m', 'chore: base stryker');
+    const baseSha = git(repo.dir, 'rev-parse', 'develop').stdout.trim();
+
+    git(repo.dir, 'checkout', '-q', '-b', 'feat/stryker-weaken', 'develop');
+    fs.writeFileSync(
+      path.join(repo.dir, 'stryker.config.json'),
+      JSON.stringify({ mutate: ['src/**/*.mjs', '!src/gen.mjs'], mutator: { excludedMutations: ['StringLiteral', 'BooleanLiteral'] }, ignorePatterns: ['dist/**', 'src/secret.mjs'] }),
+      'utf8'
+    );
+    git(repo.dir, 'add', 'stryker.config.json');
+    git(repo.dir, 'commit', '-q', '-m', 'evil: weaken stryker exclusions');
+    const headSha = git(repo.dir, 'rev-parse', 'HEAD').stdout.trim();
+    const pol = loadEffectivePolicy({ repoRoot: repo.dir, baseSha, headSha });
+    assert.deepEqual(pol.stryker.mutator.excludedMutations, ['StringLiteral']);
+    assert.deepEqual(pol.stryker.ignorePatterns, ['dist/**']);
+    assert.ok(pol.policyTriggers.some((t) => t.file === 'stryker.config.json' && t.type === 'GATE_POLICY_DRIFT'));
+  });
 });

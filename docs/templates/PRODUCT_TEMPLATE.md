@@ -12,7 +12,7 @@
 ---
 
 ## 2. Hard Domain & System Invariants (`INV-XX`)
-- **INV-01**: Zero direct commits, merges, or pushes to `main` or `develop` (enforced by 4-Layer Git Guard and Stage 7 HMAC-SHA256 Gate Receipts).
+- **INV-01**: Zero direct commits, merges, or pushes to `main` or `develop` (enforced by 4-Layer Git Guard and Stage 7 `SSHSIG` / `HMAC-SHA256` Gate Receipts).
 - **INV-02**: Code changes require an active Sealit session and single-path measured verification (`sealit gate`) meeting `.agent/sealit-config.json` diff coverage and mutation thresholds.
 - **INV-03**: Spec, architecture policy, dependency, schema, and contract changes require an accepted ADR synchronized with `PRODUCT.md`.
 - **INV-04**: Configured verification commands execute via `execFileSync` argument arrays without shell string interpolation.
@@ -30,7 +30,7 @@
 ---
 
 ## 4. Merge & Verification Rules
-- **Zero-Bypass Merge Rule**: Pull requests into `develop` or `main` require a signed Stage 7 HMAC-SHA256 Hash-Chain Gate Receipt in `docs/AUDIT_CHAIN.jsonl`.
+- **Zero-Bypass Merge Rule**: Pull requests into `develop` or `main` require a signed Stage 7 `SSHSIG` or `HMAC-SHA256` Hash-Chain Gate Receipt in `docs/AUDIT_CHAIN.jsonl`.
 - **Alignment Binding**: Every Stage 7 receipt cryptographically binds `headSha`, `treeSha`, `specHash`, and `adrHashes`.
 
 ---

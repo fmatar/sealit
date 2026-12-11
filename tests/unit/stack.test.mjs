@@ -57,8 +57,8 @@ describe('Ring 0: lib/stack.mjs — Polyglot Stack Detection & Config Migration'
     fs.writeFileSync(path.join(c8Dir, 'bun.lock'), '', 'utf8');
     fs.writeFileSync(path.join(c8Dir, 'package.json'), JSON.stringify({ scripts: { test: 'node test.js' }, devDependencies: { c8: '^10.0.0' } }), 'utf8');
     const cStack = detectStack(c8Dir);
-    assert.equal(cStack.commands.test, 'bun test');
-    assert.match(cStack.commands.coverage, /c8 --reporter=lcov --reports-dir=coverage bun test/);
+    assert.equal(cStack.commands.test, 'bun run test');
+    assert.match(cStack.commands.coverage, /c8 --reporter=lcov --reports-dir=coverage bun run test/);
 
     const nodeDir = makeTmpDir();
     fs.mkdirSync(path.join(nodeDir, 'test'), { recursive: true });
