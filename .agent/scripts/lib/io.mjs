@@ -257,10 +257,10 @@ function assertNotShellInvocation(file, args, rawSpec) {
       while (i < curArgs.length) {
         const a = curArgs[i];
         if (a === '--') { i++; break; }
-        if (a === '-S' || a.startsWith('-S') || a === '--split-string' || a.startsWith('--split-string=')) {
+        if (/^-[A-Za-z]*S/.test(a) || a === '--split-string' || a.startsWith('--split-string=')) {
           throw new Error(`Refusing 'env -S' split-string invocation in configuration ('${rawSpec}'): invoke the target binary directly (INV-04).`);
         }
-        if (ENV_VALUE_FLAGS.has(a)) { i += 2; continue; }
+        if (ENV_VALUE_FLAGS.has(a) || /^-[A-Za-z]*[uCPa]$/.test(a)) { i += 2; continue; }
         if (a.startsWith('-') || a.includes('=')) { i++; continue; }
         break;
       }
@@ -277,9 +277,9 @@ function assertNotShellInvocation(file, args, rawSpec) {
         if (base === 'nice' && (a === '-n' || a === '--adjustment')) { i += 2; continue; }
         if (base === 'timeout' && (a === '-k' || a === '-s' || a === '--kill-after' || a === '--signal')) { i += 2; continue; }
         if (a.startsWith('-')) { i++; continue; }
-        if (base === 'timeout') { i++; break; } // skip duration positional
         break;
       }
+      if (base === 'timeout') i++; // always skip duration positional even after --
       if (i >= curArgs.length) return;
       curFile = curArgs[i];
       curArgs = curArgs.slice(i + 1);
@@ -287,6 +287,7 @@ function assertNotShellInvocation(file, args, rawSpec) {
     }
     return;
   }
+  throw new Error(`Refusing deeply nested wrapper invocation in configuration ('${rawSpec}'): invoke the target binary directly (INV-04).`);
 }
 
 export function parseCommandArgv(cmdSpec) {

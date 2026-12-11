@@ -532,10 +532,14 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
     assert.equal(pyMut.survived, 1);
     assert.equal(pyMut.score, 90);
 
-    // Round-2 R2-5..R2-8: JVM/monorepo test paths, ++ line shift, /* */ unimported bypass, Stryker custom disable reason vs Static mutant
+    // Round-2/3: JVM/monorepo test paths (case-sensitive suffix so Audit.java / Credit.java / Commit.java stay tracked!)
     assert.equal(isTestFilePath('src/test/java/com/acme/BillingTest.java'), true);
     assert.equal(isTestFilePath('src/test/kotlin/com/acme/BillingTest.kt'), true);
     assert.equal(isTestFilePath('packages/api/test/helper.ts'), true);
+    assert.equal(isTestFilePath('src/main/java/com/acme/Audit.java'), false);
+    assert.equal(isTestFilePath('src/main/java/com/acme/Credit.java'), false);
+    assert.equal(isTestFilePath('src/main/java/com/acme/Contest.java'), false);
+    assert.equal(isTestFilePath('src/main/kotlin/com/acme/Commit.kt'), false);
 
     const ppDir = setupBranchWithFile('src/inc.mjs', 'let c = 0;\n++c;\nexport const u = 1;\n');
     fs.mkdirSync(path.join(ppDir, 'coverage'), { recursive: true });
@@ -557,8 +561,9 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
         files: {
           'src/calc.mjs': {
             mutants: [
-              { id: '1', mutatorName: 'ArithmeticOperator', status: 'Ignored', statusReason: 'perf', location: { start: { line: 2 }, end: { line: 2 } } },
-              { id: '2', mutatorName: 'StringLiteral', status: 'Ignored', statusReason: 'Static mutant (and "ignoreStatic" was enabled)', location: { start: { line: 1 }, end: { line: 1 } } }
+              { id: '1', mutatorName: 'ArithmeticOperator', status: 'Ignored', statusReason: 'perf', static: false, location: { start: { line: 2 }, end: { line: 2 } } },
+              { id: '2', mutatorName: 'StringLiteral', status: 'Ignored', statusReason: 'Static mutant (and "ignoreStatic" was enabled)', static: true, location: { start: { line: 1 }, end: { line: 1 } } },
+              { id: '3', mutatorName: 'BooleanLiteral', status: 'Ignored', statusReason: 'Static mutant', static: false, location: { start: { line: 3 }, end: { line: 3 } } }
             ]
           }
         }
@@ -566,6 +571,6 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
       'utf8'
     );
     const customIgn = parseMutationReport(mutDir, { path: '.', thresholds: { mutationScore: 50 } }, { targets: ['src/calc.mjs:1-3'] });
-    assert.equal(customIgn.ignored, 1, 'custom disable reason must count as ignored while Static mutant must not');
+    assert.equal(customIgn.ignored, 2, 'custom disable reason and spoofed Static mutant (static:false) must count as ignored while real static:true does not');
   });
 });

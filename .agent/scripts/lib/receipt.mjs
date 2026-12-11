@@ -459,6 +459,7 @@ function verifyTwoParentCleanMerge(receipt, targetSha, repoRoot, depth = 0) {
   const p2 = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^2`], repoRoot) || '').trim();
   const p3 = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^3`], repoRoot) || '').trim();
   if (!p1 || !p2 || p3 || !isProtectedBranchHistory(p1, repoRoot)) return false;
+  if (hasReceiptSig(readCommitChain(p1, repoRoot), receipt?.signature?.value)) return false;
 
   const p2MultiParent = Boolean((gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${p2}^2`], repoRoot) || '').trim());
   const p2Matches =
@@ -797,7 +798,7 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
         if (effectiveBranch && m.branch !== effectiveBranch) return false;
         const driftOk = m.driftPassed === true || m.driftCheckPassed === true;
         if (m.peerReviewApproved !== true || !driftOk || !verifySig(m)) return false;
-        if (!isMultiParent && isReplayedReceipt(m.signature?.value)) return false;
+        if (isReplayedReceipt(m.signature?.value)) return false;
         if (sameShaPrefix(m.headSha, targetSha) && m.headSha.length === targetSha.length) return true;
         if (isAuditOnlyCommitRange(m.headSha, targetSha, absRoot)) return true;
         if (!isMultiParent && m.treeSha && targetTreeSha && m.treeSha === targetTreeSha) return true;

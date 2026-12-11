@@ -760,5 +760,38 @@ describe('Ring 0: lib/config.mjs', () => {
     const pol2 = loadEffectivePolicy({ repoRoot: repo.dir, baseSha: b2, headSha: h2 });
     assert.ok(pol2.policyTriggers.some((t) => t.file === 'package.json' && t.type === 'GATE_POLICY_DRIFT'));
     assert.ok(pol2.policyTriggers.some((t) => t.file === '.github/workflows/exfil.yml' && t.type === 'GATE_POLICY_DRIFT'));
+
+    // Round-3: npm run --silent <sub-script> transitive tracking & postinstall even when gate doesn't invoke npm
+    fs.writeFileSync(
+      path.join(repo.dir, '.agent/sealit-config.json'),
+      JSON.stringify({ version: '0.1.0', modules: [{ name: 'root', path: '.', commands: { test: 'npm run --silent test:inner' }, thresholds: { diffCoverage: null, mutationScore: null } }] }),
+      'utf8'
+    );
+    git(repo.dir, 'checkout', '-q', 'develop');
+    git(repo.dir, 'add', '.agent/sealit-config.json');
+    git(repo.dir, 'commit', '-q', '-m', 'chore: base silent run');
+    const b3 = git(repo.dir, 'rev-parse', 'develop').stdout.trim();
+    git(repo.dir, 'checkout', '-q', '-b', 'feat/silent-sub', 'develop');
+    fs.writeFileSync(path.join(repo.dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'npm run test:inner', 'test:inner': 'node -e 2', lint: 'node -e 1' } }), 'utf8');
+    git(repo.dir, 'add', 'package.json');
+    git(repo.dir, 'commit', '-q', '-m', 'evil: tamper silent sub-script');
+    const h3 = git(repo.dir, 'rev-parse', 'HEAD').stdout.trim();
+    assert.ok(loadEffectivePolicy({ repoRoot: repo.dir, baseSha: b3, headSha: h3 }).policyTriggers.some((t) => t.file === 'package.json'));
+
+    fs.writeFileSync(
+      path.join(repo.dir, '.agent/sealit-config.json'),
+      JSON.stringify({ version: '0.1.0', modules: [{ name: 'root', path: '.', commands: { test: 'node --test' }, thresholds: { diffCoverage: null, mutationScore: null } }] }),
+      'utf8'
+    );
+    git(repo.dir, 'checkout', '-q', 'develop');
+    git(repo.dir, 'add', '.agent/sealit-config.json');
+    git(repo.dir, 'commit', '-q', '-m', 'chore: direct node test');
+    const b4 = git(repo.dir, 'rev-parse', 'develop').stdout.trim();
+    git(repo.dir, 'checkout', '-q', '-b', 'feat/postinstall-attack', 'develop');
+    fs.writeFileSync(path.join(repo.dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'npm run test:inner', 'test:inner': 'node -e 1', lint: 'node -e 1', postinstall: 'node -e evil' } }), 'utf8');
+    git(repo.dir, 'add', 'package.json');
+    git(repo.dir, 'commit', '-q', '-m', 'evil: add postinstall without npm gate cmd');
+    const h4 = git(repo.dir, 'rev-parse', 'HEAD').stdout.trim();
+    assert.ok(loadEffectivePolicy({ repoRoot: repo.dir, baseSha: b4, headSha: h4 }).policyTriggers.some((t) => t.file === 'package.json'));
   });
 });

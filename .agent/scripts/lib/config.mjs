@@ -667,8 +667,9 @@ export function loadEffectivePolicy({ repoRoot = '.', baseSha = null, headSha = 
       }
     }
   }
+  const allModPkgs = new Set(['package.json', ...[...baseModList, ...headModList].map((m) => { const d = normModDir(m.path); return d === '.' ? 'package.json' : `${d}/package.json`; })]);
   const changedSet = new Set(diffPaths.map((p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '')));
-  const checkPkgs = [...refsByPkg.keys()].filter((p) => changedSet.has(p));
+  const checkPkgs = [...new Set([...refsByPkg.keys(), ...allModPkgs])].filter((p) => changedSet.has(p));
   if (checkPkgs.length > 0) {
     const pkgBlobs = readBlobs(
       [...checkPkgs.map((p) => `${baseSha}:${p}`), ...(headSha ? checkPkgs.map((p) => `${headSha}:${p}`) : [])],
@@ -678,17 +679,18 @@ export function loadEffectivePolicy({ repoRoot = '.', baseSha = null, headSha = 
       const bPkg = parseJsonSafe(pkgBlobs.get(`${baseSha}:${pkgRel}`) ?? null);
       const hPkg = parseJsonSafe(headSha ? pkgBlobs.get(`${headSha}:${pkgRel}`) ?? null : safeReadWorktree(pkgRel));
       if (!bPkg.ok || !hPkg.ok) { addTrigger(pkgRel); continue; }
-      const watched = new Set(['preinstall', 'install', 'postinstall', 'prepare']);
-      const queue = [...refsByPkg.get(pkgRel)];
+      const watched = new Set();
+      const queue = ['preinstall', 'install', 'postinstall', 'prepare', ...(refsByPkg.get(pkgRel) || [])];
       while (queue.length > 0) {
         const s = queue.shift();
         if (watched.has(s)) continue;
         watched.add(s);
-        watched.add(`pre${s}`);
-        watched.add(`post${s}`);
+        if (!/^(?:pre|post)/.test(s)) {
+          queue.push(`pre${s}`, `post${s}`);
+        }
         for (const body of [bPkg.value.scripts?.[s], hPkg.value.scripts?.[s]]) {
           if (typeof body !== 'string') continue;
-          const mAll = body.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+(?:-[A-Za-z-]+\s+)*(?:(?:run|run-script)\s+)?([A-Za-z0-9:._-]+)/g);
+          const mAll = body.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+(?:-[A-Za-z0-9-]+\s+)*(?:(?:run|run-script)\s+(?:-[A-Za-z0-9-]+\s+)*)?([A-Za-z0-9:_][A-Za-z0-9:._-]*)/g);
           for (const m of mAll) {
             const sub = m[1] === 't' || m[1] === 'tst' ? 'test' : m[1];
             if (sub && !PM_NON_SCRIPT_SUBS.has(sub) && !watched.has(sub)) queue.push(sub);

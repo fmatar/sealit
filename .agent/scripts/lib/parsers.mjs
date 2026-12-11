@@ -18,7 +18,7 @@ import {
 
 export function isTestFilePath(relPath = '') {
   const norm = String(relPath || '').replace(/\\/g, '/');
-  return /(?:^|\/)(?:tests|__tests__)\/|^(?:test|spec)\/|(?:^|\/)src\/test\/(?:java|kotlin)\/|(?:^|\/)(?:packages|apps|services|modules)\/[^/]+\/(?:test|spec)\/|\.(?:test|spec)\.[A-Za-z0-9]+$|(?:Test|Tests|IT)\.(?:java|kt)$|_test\.(?:go|py|rs)$/i.test(norm);
+  return /(?:^|\/)(?:tests|__tests__)\/|^(?:test|spec)\/|(?:^|\/)src\/test\/(?:java|kotlin)\/|(?:^|\/)(?:packages|apps|services|modules)\/[^/]+\/(?:test|spec)\/|\.(?:test|spec)\.[A-Za-z0-9]+$|_test\.(?:go|py|rs)$/i.test(norm) || /(?:Test|Tests|IT)\.(?:java|kt)$/.test(norm);
 }
 
 export function isTrackableSourceFile(relPath = '') {
@@ -708,7 +708,7 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
         if (status === 'CompileError') continue;
         if (status === 'Ignored') {
           const mutIdentity = formatMutantIdentity(mut);
-          const isStaticIgnored = mut.static === true || /^Static mutant\b/i.test(String(mut.statusReason || ''));
+          const isStaticIgnored = mut.static === true && /^Static mutant\b/i.test(String(mut.statusReason || ''));
           if (mutIdentity && exemptSet.has(`${relFile}::${mutIdentity}`)) exempted++;
           else if (!isStaticIgnored) ignored++;
           continue;

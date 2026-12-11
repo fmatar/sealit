@@ -35,6 +35,7 @@ function tokenizeJsForImports(source) {
   const canStartRegex = () => {
     if (tokens.length === 0) return true;
     const prev = tokens[tokens.length - 1];
+    if (prev.type === 'tpl_open') return true;
     if (prev.type === 'id') return REGEX_PRECEDING_KEYWORDS.has(prev.value);
     if (prev.type === 'punct') return !')]}'.includes(prev.value);
     return false;
@@ -46,7 +47,7 @@ function tokenizeJsForImports(source) {
       if (s[i] === '$' && s[i + 1] === '{') {
         i += 2;
         tplBraceStack.push(0);
-        tokens.push({ type: 'tpl', value: val });
+        tokens.push({ type: 'tpl_open', value: val });
         return;
       }
       if (s[i] === '`') {

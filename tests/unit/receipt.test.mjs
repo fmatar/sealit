@@ -1139,6 +1139,17 @@ describe('Ring 1: lib/receipt.mjs', () => {
       git(dir, 'commit', '-q', '-m', 'replay: branch from C0 with old treeSha and S2 ledger');
       const c0ReplaySha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
       assert.equal(verifyGateReceipt({ headSha: c0ReplaySha, branch: 'feat/orig', baseBranch: 'develop', repoRoot: dir }).valid, false);
+
+      // Round-3: 2-parent merge commit replaying a receipt already in p1 (S2) is also rejected
+      git(dir, 'checkout', '-q', '-b', 'feat/evil-merge', 'develop');
+      const mRes = git(dir, 'merge', '--no-ff', '--no-commit', 'feat/orig');
+      if (mRes.status === 0) {
+        fs.writeFileSync(ledgerPath, s2Ledger, 'utf8');
+        git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+        git(dir, 'commit', '-q', '-m', 'evil: 2-parent replay merge');
+        const mEvilSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+        assert.equal(verifyGateReceipt({ headSha: mEvilSha, baseBranch: 'develop', repoRoot: dir }).valid, false);
+      }
     });
   });
 

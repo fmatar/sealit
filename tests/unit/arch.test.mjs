@@ -167,7 +167,7 @@ describe('Ring 1: lib/arch.mjs — Glob Matching & Concentric Clean Architecture
     );
     fs.writeFileSync(
       path.join(dir, 'src/core/tpl.ts'),
-      'const x = `${"{"}`;\nimport { svc } from "../adapters/user.service";\nconst dyn = `${await import("../adapters/view.jsx")}`;\nexport const y = x + svc + dyn;\n',
+      'const x = `${"{"}`;\nconst rx = `${/\'/.test("a")}`;\nimport { svc } from "../adapters/user.service";\nconst dyn = `${await import("../adapters/view.jsx")}`;\nexport const y = x + rx + svc + dyn;\n',
       'utf8'
     );
     const r2 = checkArchRings({ repoRoot: dir });
