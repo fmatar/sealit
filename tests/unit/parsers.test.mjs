@@ -313,4 +313,154 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
     assert.equal(mutRes.found, false);
     assert.equal(mutRes.passed, false);
   });
+
+  it('supports quote/order-agnostic XML attributes and diff-scoped mutation filtering + exemptions for PITest, cargo-mutants, and go-mutesting', async () => {
+    const { formatMutantIdentity } = await import('../../.agent/scripts/lib/config.mjs');
+    const { buildMutationPlan } = await import('../../.agent/scripts/lib/measure.mjs');
+
+    // 1. PITest: single quotes, status before detected, hunk range filtering, and stable mutant exemption
+    const javaDir = setupBranchWithFile(
+      'src/main/java/com/acme/Calc.java',
+      'package com.acme;\nclass Calc {\n  int add(int a, int b) {\n    return a + b;\n  }\n}\n'
+    );
+    fs.mkdirSync(path.join(javaDir, 'target/pit-reports'), { recursive: true });
+    const pitExId = formatMutantIdentity({
+      mutatorName: 'MathMutator',
+      location: { start: { line: 4, column: 0 } },
+      replacement: 'com.acme.Calc#add'
+    });
+    fs.writeFileSync(
+      path.join(javaDir, 'target/pit-reports/mutations.xml'),
+      `<mutations>
+        <mutation status='SURVIVED' detected='false'>
+          <sourceFile>Old.java</sourceFile>
+          <mutatedClass>com.acme.Old</mutatedClass>
+          <mutatedMethod>legacy</mutatedMethod>
+          <lineNumber>99</lineNumber>
+          <mutator>org.pitest.mutationtest.engine.gregor.mutators.MathMutator</mutator>
+        </mutation>
+        <mutation status='KILLED' detected='true'>
+          <sourceFile>Calc.java</sourceFile>
+          <mutatedClass>com.acme.Calc</mutatedClass>
+          <mutatedMethod>add</mutatedMethod>
+          <lineNumber>3</lineNumber>
+          <mutator>org.pitest.mutationtest.engine.gregor.mutators.ReturnValsMutator</mutator>
+        </mutation>
+        <mutation status='SURVIVED' detected='false'>
+          <sourceFile>Calc.java</sourceFile>
+          <mutatedClass>com.acme.Calc</mutatedClass>
+          <mutatedMethod>add</mutatedMethod>
+          <lineNumber>4</lineNumber>
+          <mutator>org.pitest.mutationtest.engine.gregor.mutators.MathMutator</mutator>
+        </mutation>
+      </mutations>`,
+      'utf8'
+    );
+    const pitPlan = buildMutationPlan(javaDir, { name: 'jvm', path: '.', commands: { mutation: 'mvn pitest:mutationCoverage' } });
+    assert.equal(pitPlan.diffScoped, true);
+    assert.deepEqual(pitPlan.targets, ['src/main/java/com/acme/Calc.java:1-6']);
+
+    const pitScoped = parseMutationReport(javaDir, { path: '.', thresholds: { mutationScore: 60 } }, { targets: pitPlan.targets });
+    assert.equal(pitScoped.killed, 1);
+    assert.equal(pitScoped.survived, 1);
+    assert.equal(pitScoped.score, 50);
+    assert.equal(pitScoped.passed, false);
+
+    const pitExempted = parseMutationReport(
+      javaDir,
+      { path: '.', thresholds: { mutationScore: 80 } },
+      { targets: pitPlan.targets, exemptions: [{ id: pitExId, file: 'src/main/java/com/acme/Calc.java', reason: 'Equivalent boundary mutant' }] }
+    );
+    assert.equal(pitExempted.exempted, 1);
+    assert.equal(pitExempted.score, 100);
+    assert.equal(pitExempted.passed, true);
+
+    // 2. cargo-mutants diff-scoped filtering + exemption
+    const rsDir = setupBranchWithFile('src/lib.rs', 'pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n');
+    fs.mkdirSync(path.join(rsDir, 'mutants.out'), { recursive: true });
+    const rsExId = formatMutantIdentity({
+      mutatorName: 'CargoMutant',
+      location: { start: { line: 2, column: 6 } },
+      replacement: '-'
+    });
+    fs.writeFileSync(
+      path.join(rsDir, 'mutants.out/outcomes.json'),
+      JSON.stringify({
+        outcomes: [
+          { scenario: { Mutant: { file: 'src/other.rs', span: { start: { line: 50, column: 1 } }, replacement: '*' } }, summary: 'MissedMutant' },
+          { scenario: { Mutant: { file: 'src/lib.rs', span: { start: { line: 1, column: 1 } }, replacement: '0' } }, summary: 'CaughtMutant' },
+          { scenario: { Mutant: { file: 'src/lib.rs', span: { start: { line: 2, column: 6 } }, replacement: '-' } }, summary: 'MissedMutant' }
+        ]
+      }),
+      'utf8'
+    );
+    const rsScoped = parseMutationReport(rsDir, { path: '.', thresholds: { mutationScore: 80 } }, { targets: ['src/lib.rs:1-3'] });
+    assert.equal(rsScoped.killed, 1);
+    assert.equal(rsScoped.survived, 1);
+    assert.equal(rsScoped.passed, false);
+
+    const rsExempt = parseMutationReport(
+      rsDir,
+      { path: '.', thresholds: { mutationScore: 80 } },
+      { targets: ['src/lib.rs:1-3'], exemptions: [{ id: rsExId, file: 'src/lib.rs', reason: 'Equivalent rust mutant' }] }
+    );
+    assert.equal(rsExempt.exempted, 1);
+    assert.equal(rsExempt.score, 100);
+    assert.equal(rsExempt.passed, true);
+
+    // 3. go-mutesting diff-scoped filtering
+    const goDir = setupBranchWithFile('pkg/calc.go', 'package pkg\nfunc Add(a, b int) int {\n\treturn a + b\n}\n');
+    fs.mkdirSync(path.join(goDir, 'reports/mutation'), { recursive: true });
+    fs.writeFileSync(
+      path.join(goDir, 'reports/mutation/go-mutesting.txt'),
+      'FAIL "pkg/legacy.go:88:1" survived\nPASS "pkg/calc.go:3:9" killed\n',
+      'utf8'
+    );
+    const goScoped = parseMutationReport(goDir, { path: '.', thresholds: { mutationScore: 80 } }, { targets: ['pkg/calc.go:1-4'] });
+    assert.equal(goScoped.killed, 1);
+    assert.equal(goScoped.survived, 0);
+    assert.equal(goScoped.score, 100);
+    assert.equal(goScoped.passed, true);
+
+    // 4. Non-Stryker buildMutationPlan skips cleanly when no trackable source files changed
+    const docsDir = setupBranchWithFile('README.md', '# Hello\n');
+    const skipPlan = buildMutationPlan(docsDir, { name: 'py', path: '.', commands: { mutation: 'mutmut run' } });
+    assert.equal(skipPlan.skip, true);
+    assert.equal(skipPlan.reason, 'diff-no-mutated-sources');
+
+    // 5. Coordinate-less mutants fail closed (0 counted) when rangeFilter is active
+    const coordlessJava = setupBranchWithFile('src/main/java/A.java', 'class A {}\n');
+    fs.mkdirSync(path.join(coordlessJava, 'target/pit-reports'), { recursive: true });
+    fs.writeFileSync(path.join(coordlessJava, 'target/pit-reports/mutations.xml'), '<mutations><mutation detected="true" status="KILLED"/></mutations>', 'utf8');
+    assert.equal(parseMutationReport(coordlessJava, { path: '.' }, { targets: ['src/main/java/A.java:1-1'] }).zeroMutants, true);
+
+    const coordlessGo = setupBranchWithFile('pkg/a.go', 'package pkg\n');
+    fs.mkdirSync(path.join(coordlessGo, 'reports/mutation'), { recursive: true });
+    fs.writeFileSync(path.join(coordlessGo, 'reports/mutation/go-mutesting.txt'), 'PASS: no-coords\n', 'utf8');
+    assert.equal(parseMutationReport(coordlessGo, { path: '.' }, { targets: ['pkg/a.go:1-1'] }).zeroMutants, true);
+
+    // 6. Single-quoted & reordered attributes work in Cobertura & JaCoCo coverage XML
+    const singleQPy = setupBranchWithFile('src/mod.py', 'def f():\n    return 1\n');
+    fs.mkdirSync(path.join(singleQPy, 'coverage'), { recursive: true });
+    fs.writeFileSync(
+      path.join(singleQPy, 'coverage/coverage.xml'),
+      `<coverage line-rate='0.50'><packages><package name='p'><classes><class filename='src/mod.py'><lines><line hits='2' number='1'/><line hits='2' number='2'/></lines></class></classes></package></packages></coverage>`,
+      'utf8'
+    );
+    const sqCob = parseCoverageReport(singleQPy, { name: 'py', path: '.', commands: { coverageFile: 'coverage/coverage.xml' }, thresholds: { diffCoverage: 85 } });
+    assert.equal(sqCob.passed, true);
+    assert.equal(sqCob.repoLineCoverage, 50);
+    assert.equal(sqCob.diffLineCoverage, 100);
+
+    const singleQJava = setupBranchWithFile('src/main/java/com/acme/B.java', 'package com.acme;\nclass B {\n  int x() { return 1; }\n}\n');
+    fs.mkdirSync(path.join(singleQJava, 'target/site/jacoco'), { recursive: true });
+    fs.writeFileSync(
+      path.join(singleQJava, 'target/site/jacoco/jacoco.xml'),
+      `<report name='d'><package name='com/acme'><sourcefile name='B.java'><line ci='2' mi='0' nr='3'/></sourcefile></package><counter covered='75' missed='25' type='LINE'/></report>`,
+      'utf8'
+    );
+    const sqJac = parseCoverageReport(singleQJava, { name: 'jvm', path: '.', commands: { coverageFile: 'target/site/jacoco/jacoco.xml' }, thresholds: { diffCoverage: 85 } });
+    assert.equal(sqJac.passed, true);
+    assert.equal(sqJac.repoLineCoverage, 75);
+  });
 });

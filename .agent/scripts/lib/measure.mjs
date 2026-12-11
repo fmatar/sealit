@@ -140,13 +140,28 @@ export function buildMutationPlan(repoRoot = '.', mod = {}, { full = false, forc
   if (!baseCmd) return { skip: true, reason: 'not-configured', commandArgv: null, targets: [] };
   const parsed = parseCommandArgv(baseCmd);
   const baseTokens = [parsed.file, ...parsed.args];
-  if (!baseTokens.some((t) => /stryker/i.test(t))) {
-    return { skip: false, diffScoped: false, full: Boolean(full), commandArgv: baseTokens, targets: [] };
-  }
-
   const absRepo = path.resolve(repoRoot);
   const modCwd = mod?.path && mod.path !== '.' ? resolveInsideRepo(absRepo, mod.path) : absRepo;
   const modPrefix = path.relative(absRepo, modCwd).replace(/\\/g, '/');
+
+  if (!baseTokens.some((t) => /stryker/i.test(t))) {
+    if (full) return { skip: false, diffScoped: false, full: true, commandArgv: baseTokens, targets: [] };
+    const cs = changeSet || readChangeSet({ ...resolveRange({ baseBranch, repoRoot: absRepo }), source: 'worktree', repoRoot: absRepo });
+    const isCopiedEngine = isEngineOwnerRepo({ repoRoot: absRepo, baseSha: cs.baseSha ?? EMPTY_TREE_SHA }) ? () => false : (f) => isVendoredEnginePath(modPrefix ? `${modPrefix}/${f}` : f);
+    const modified = cs.entries.filter((e) => e.status !== 'D' && e.newMode !== '160000').map((e) => e.path)
+      .filter((f) => (!modPrefix ? true : f === modPrefix || f.startsWith(`${modPrefix}/`)))
+      .map((f) => (!modPrefix ? f : f.slice(modPrefix.length + 1)));
+    const directSources = modified.filter((f) => isTrackableSourceFile(f) && !isCopiedEngine(f));
+    if (directSources.length === 0) {
+      return { skip: true, diffScoped: true, reason: 'diff-no-mutated-sources', commandArgv: null, targets: [] };
+    }
+    const targets = [];
+    for (const src of directSources) {
+      const ranges = extractChangedHunkRanges(cs.patches.get(modPrefix ? `${modPrefix}/${src}` : src) || cs.patches.get(src) || '');
+      targets.push(...(ranges.length > 0 ? ranges.map((r) => `${src}:${r.start}-${r.end}`) : [src]));
+    }
+    return { skip: false, diffScoped: true, full: false, commandArgv: baseTokens, targets, matchedSources: directSources };
+  }
   const strykerCfgPath = path.join(modCwd, 'stryker.config.json');
   const strykerCfg = strykerConfig || (fileExists(strykerCfgPath) ? JSON.parse(readFileSafe(strykerCfgPath) || '{}') : {});
   const explicitMutate = Array.isArray(strykerCfg.mutate) ? strykerCfg.mutate.map((f) => f.replace(/^\.\//, '')) : [];
@@ -298,10 +313,10 @@ export function measureModuleMutation(repoRoot = '.', mod = {}, { full = false, 
   }
   const checked = requireFreshReport(parseMutationReport(repoRoot, mod, { targets: plan.diffScoped ? plan.targets : null, exemptions }), mod, repoRoot, startedAt);
   if (checked.found && !checked.stale) {
-    if (checked.zeroMutants && plan.diffScoped) {
+    if (checked.zeroMutants && plan.diffScoped && !runnerErr) {
       return { ...checked, passed: true, skipped: true, score: null, status: 'diff-zero-mutants', formatted: 'skipped (diff-zero-mutants)' };
     }
-    return { ...checked, status: 'measured' };
+    if (!runnerErr || !checked.zeroMutants) return { ...checked, status: 'measured' };
   }
   if (runnerErr) throw runnerErr;
   return checked;

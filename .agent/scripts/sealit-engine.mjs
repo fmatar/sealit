@@ -4,7 +4,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileExists, resolveInsideRepo, runConfiguredCommand } from './lib/git.mjs';
 import { ENGINE_OWNER_NAMES, addExemption, listExemptions, loadConfig, validateConfigFile } from './lib/config.mjs';
-import { issueGateReceipt, readActiveSession, verifyAuditChain, verifyGateReceipt } from './lib/receipt.mjs';
+import {
+  issueGateReceipt,
+  mergeAuditChainFiles,
+  readActiveSession,
+  reindexAuditChain,
+  verifyAuditChain,
+  verifyGateReceipt
+} from './lib/receipt.mjs';
 import { checkArchRings, checkSpecDrift, createADR, decideADR, listADRs } from './lib/drift.mjs';
 import {
   measureModuleCoverage,
@@ -30,7 +37,7 @@ import {
 import { auditSkills, installCIWorkflow, installFramework, runDoctor } from './lib/install.mjs';
 
 const ENGINE_FILE = fileURLToPath(import.meta.url);
-const ENGINE_VERSION = '0.0.2';
+const ENGINE_VERSION = '0.0.3';
 const ENGINE_DIR = path.dirname(ENGINE_FILE);
 
 export function readPackageVersion(engineDir = ENGINE_DIR) {
@@ -71,6 +78,7 @@ Verification & Cryptographic Receipt:
   pr-body [--base <branch>]                             Generate PR summary, measured proof & merge danger
   receipt [--docs-only] [--commit]                      Sign HEAD + treeSha + specHash Stage 7 receipt
   verify [--sha <sha>] [--branch <name>] [--chain-only] Verify AUDIT_CHAIN.jsonl & signed merge receipt
+  audit <verify|reindex|merge-driver> [flags]           Verify, reindex onto base, or 3-way merge ledger
   end [--issue <id>]                                    Close active session after merge`;
 }
 
@@ -518,8 +526,35 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
 
     case 'verify':
     case 'audit': {
-      if (rawCmd === 'audit' && cmdArgs[0] && cmdArgs[0].toLowerCase() !== 'verify') {
-        return failInvalid(result, `Unknown audit subcommand '${cmdArgs[0]}'. Expected 'verify'.`);
+      if (rawCmd === 'audit') {
+        const sub = (cmdArgs[0] || 'verify').toLowerCase();
+        const subArgs = cmdArgs[0] ? cmdArgs.slice(1) : [];
+        if (sub === 'reindex') {
+          const p = parseFlags(subArgs, { bools: ['--write'], values: ['--base'] });
+          if (p.error) return failInvalid(result, p.error, p.exitCode);
+          const reindexed = reindexAuditChain({ baseBranch: p.flags['--base'] || null, repoRoot, write: Boolean(p.flags['--write']) });
+          result.command = 'audit';
+          result.audit = reindexed;
+          result.success = reindexed.success;
+          if (!reindexed.success) result.error = reindexed.error;
+          return result;
+        }
+        if (sub === 'merge-driver') {
+          const p = parseFlags(subArgs, {});
+          if (p.error) return failInvalid(result, p.error, p.exitCode);
+          if (p.positionals.length !== 3) {
+            return failInvalid(result, 'audit merge-driver expects 3 paths: <base> <ours> <theirs>.', 2);
+          }
+          const merged = mergeAuditChainFiles({ basePath: p.positionals[0], oursPath: p.positionals[1], theirsPath: p.positionals[2] });
+          result.command = 'audit';
+          result.audit = merged;
+          result.success = merged.success;
+          if (!merged.success) result.error = merged.error;
+          return result;
+        }
+        if (sub !== 'verify') {
+          return failInvalid(result, `Unknown audit subcommand '${cmdArgs[0]}'. Expected 'verify', 'reindex', or 'merge-driver'.`);
+        }
       }
       const subArgs = rawCmd === 'audit' && cmdArgs[0]?.toLowerCase() === 'verify' ? cmdArgs.slice(1) : cmdArgs;
       const p = parseFlags(subArgs, { bools: ['--chain-only'], values: ['--sha', '--branch'] });
@@ -654,9 +689,9 @@ export function formatCLIResult(cmd, res = {}) {
         `  Config        : ${d.config.valid ? (d.config.legacyNeedsMigration ? 'Valid (Needs migration --fix)' : 'Valid') : `Invalid (${d.config.errors.join('; ')})`}`,
         `  Archlens Rings: ${d.policyOk ? 'Present' : 'Missing'}`,
         `  Gitignore     : ${d.gitignore?.upToDate ? 'Up to date' : `Missing ${d.gitignore?.missing?.length || 0}: ${(d.gitignore?.missing || []).join(', ')}`}`,
-        `  4-Layer Hooks : ${d.hooks.upToDate ? 'Up to date' : `Missing/Outdated [${[...d.hooks.missingHooks, ...d.hooks.outdatedHooks].join(', ')}]`}`,
+        `  4-Layer Hooks : ${d.hooks.upToDate ? `Up to date${d.hooks.chainedHooks?.length ? ` (${d.hooks.chainedHooks.length} chained)` : ''}` : `Missing/Outdated [${[...d.hooks.missingHooks, ...d.hooks.outdatedHooks].join(', ')}]`}`,
         `  CI Workflow   : ${d.workflow.exists ? (d.workflow.legacyNeedsUpgrade ? 'Needs upgrade (--fix)' : 'Up to date') : 'Missing'}`,
-        `  Receipt Key   : ${d.receiptKey.source} (${d.receiptKey.usable ? `usable${d.receiptKey.mode !== null ? `, mode 0${d.receiptKey.mode.toString(8)}, untracked` : ''}` : d.receiptKey.error || 'not provisioned'})`,
+        `  Receipt Key   : ${d.receiptKey.source === 'sshsig' ? `sshsig (.agent/allowed_signers, ${d.receiptKey.signersCount} signer(s)${d.receiptKey.sshKeyConfigured ? ', signing key configured' : ', set SEALIT_SIGNING_KEY or git user.signingkey'})` : `${d.receiptKey.source} (${d.receiptKey.usable ? `usable${d.receiptKey.mode !== null ? `, mode 0${d.receiptKey.mode.toString(8)}, untracked` : ''}` : d.receiptKey.error || 'not provisioned'})`}`,
         ...(d.receiptKey.ciSecretHint ? [`                  ${d.receiptKey.ciSecretHint}`] : []),
         `  Skills Audit  : ${d.skills.passed ? `Passed (${d.skills.skillsCount}/6)` : `${d.skills.findings.length} finding(s)`}`,
         `  Audit Ledger  : ${d.auditChain.valid ? `Verified (${d.auditChain.recordsCount} records, ${d.auditChain.gateReceiptsCount} receipts)` : d.auditChain.error}`
@@ -718,6 +753,8 @@ export function formatCLIResult(cmd, res = {}) {
       return res.receipt?.committed
         ? `Sealed and verified Stage 7 receipt ${res.receipt.receipt?.receiptId} at ${res.receipt.commitSha?.slice(0, 8)}${res.receipt.prBody?.markdown ? `\n\n${res.receipt.prBody.markdown}` : ''}`
         : `Issued Stage 7 receipt ${res.receipt?.receipt?.receiptId}`;
+    case 'audit':
+      return res.audit?.message || (res.success ? 'OK' : 'Failed');
     case 'verify':
       return res.verify?.receipt
         ? `Verified Stage 7 receipt ${res.verify.receipt.receiptId} for ${res.verify.targetSha?.slice(0, 8)}`

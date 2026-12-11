@@ -23,6 +23,8 @@
       "Bash(node .agent/scripts/sealit-engine.mjs guard verify *)",
       "Bash(node .agent/scripts/sealit-engine.mjs audit verify)",
       "Bash(node .agent/scripts/sealit-engine.mjs audit verify *)",
+      "Bash(node .agent/scripts/sealit-engine.mjs audit reindex)",
+      "Bash(node .agent/scripts/sealit-engine.mjs audit reindex *)",
       "Bash(node .agent/scripts/sealit-engine.mjs review plan)",
       "Bash(node .agent/scripts/sealit-engine.mjs review plan *)",
       "Bash(node .agent/scripts/sealit-engine.mjs review pr-body)",

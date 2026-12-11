@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "ci": {
     "runsOn": "${{ vars.SEALIT_RUNS_ON || vars.SDLC_RUNS_ON || 'ubuntu-latest' }}",
-    "checkName": "Universal Quality Gate, Spec-Drift & Merkle Receipt Defense"
+    "checkName": "Sealit Quality Gate & Merge Receipt Verification"
   },
   "archlens": {
     "enabled": true,

@@ -859,6 +859,27 @@ describe('Ring 1: lib/receipt.mjs', () => {
         const migSealed = git(migRepo.dir, 'rev-parse', 'HEAD').stdout.trim();
         assert.equal(verifyGateReceipt({ headSha: migSealed, branch: 'feat/adopt-sshsig', repoRoot: migRepo.dir }).valid, true);
         delete process.env.SEALIT_RECEIPT_KEY;
+
+        // 7. inspectReceiptKeyStatus recognizes valid SSHSIG signers, ignores comment-only/invalid signers, and still flags committed HMAC keys
+        const stRepo = createTempGitRepo();
+        cleanups.push(stRepo.cleanup);
+        fs.mkdirSync(path.join(stRepo.dir, '.agent'), { recursive: true });
+        fs.writeFileSync(path.join(stRepo.dir, '.agent/allowed_signers'), '# comment only\n@bad not-a-key\n', 'utf8');
+        assert.equal(inspectReceiptKeyStatus(stRepo.dir).source, 'none');
+
+        fs.writeFileSync(path.join(stRepo.dir, '.agent/allowed_signers'), `@alice ${alicePub}\n`, 'utf8');
+        const sshStatus = inspectReceiptKeyStatus(stRepo.dir);
+        assert.equal(sshStatus.source, 'sshsig');
+        assert.equal(sshStatus.usable, true);
+        assert.equal(sshStatus.signersCount, 1);
+
+        // Committed .agent/.receipt-key alongside .agent/allowed_signers MUST still fail closed!
+        fs.writeFileSync(path.join(stRepo.dir, '.agent/.receipt-key'), 'leaked-secret\n', 'utf8');
+        git(stRepo.dir, 'add', '-f', '.agent/.receipt-key');
+        git(stRepo.dir, 'commit', '-q', '-m', 'oops: leaked key');
+        const leakedSsh = inspectReceiptKeyStatus(stRepo.dir);
+        assert.equal(leakedSsh.usable, false);
+        assert.equal(leakedSsh.committed, true);
       } finally {
         if (prevKeyEnv === undefined) delete process.env.SEALIT_SIGNING_KEY;
         else process.env.SEALIT_SIGNING_KEY = prevKeyEnv;

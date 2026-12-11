@@ -460,7 +460,7 @@ describe('Ring 2: lib/measure.mjs', () => {
 
     // Partial/crashing shard exiting non-zero MUST fail closed even if it wrote a partial report file
     fs.writeFileSync(
-      path.join(dir, 'tests/helpers/partial-crash-shard.mjs'),
+      path.join(dir, 'tests/helpers/partial-crash-stryker-shard.mjs'),
       `import fs from 'node:fs'; import path from 'node:path';
        const cfg = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
        fs.mkdirSync(path.dirname(cfg.jsonReporter.fileName), { recursive: true });
@@ -470,7 +470,7 @@ describe('Ring 2: lib/measure.mjs', () => {
       'utf8'
     );
     assert.throws(() =>
-      measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} tests/helpers/partial-crash-shard.mjs run` }, thresholds: { mutationScore: 80 } })
+      measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} tests/helpers/partial-crash-stryker-shard.mjs run` }, thresholds: { mutationScore: 80 } })
     );
 
     // C2c: new lib/foo.mjs outside mutate fails with diff-unmutated-sources
