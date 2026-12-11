@@ -12,17 +12,21 @@
   "levels": [
     [
       ".agent/scripts/lib/git.mjs",
+      ".agent/scripts/lib/stack.mjs",
       ".agent/scripts/lib/config.mjs"
     ],
     [
       ".agent/scripts/lib/session.mjs",
       ".agent/scripts/lib/parsers.mjs",
+      ".agent/scripts/lib/ledger.mjs",
       ".agent/scripts/lib/receipt.mjs",
       ".agent/scripts/lib/drift.mjs"
     ],
     [
       ".agent/scripts/lib/measure.mjs",
+      ".agent/scripts/lib/hooks.mjs",
       ".agent/scripts/lib/guard.mjs",
+      ".agent/scripts/lib/workflow.mjs",
       ".agent/scripts/lib/install.mjs"
     ],
     [

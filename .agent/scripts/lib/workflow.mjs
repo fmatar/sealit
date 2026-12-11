@@ -1,0 +1,336 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { assertNoSymlinkAncestors, fileExists, readFileSafe, writeFileAtomic } from './git.mjs';
+import { DEFAULT_CI_RUNS_ON, DEFAULT_QUALITY_GATE_CHECK, detectStack, isEngineOwnerRepo, loadConfig } from './config.mjs';
+
+// The generated workflow only installs with npm. A pnpm/yarn cache would need extra tooling, and yarn-berry's
+// `yarnPath` would execute repository JavaScript inside setup-node, before the receipt is verified.
+const NODE_CACHE_LOCKFILES = Object.freeze({ npm: ['package-lock.json', 'npm-shrinkwrap.json'], yarn: ['yarn.lock'], pnpm: ['pnpm-lock.yaml'] });
+
+function detectNodeCache(repoRoot = null) {
+  if (!repoRoot) return null;
+  return NODE_CACHE_LOCKFILES.npm.some((f) => fileExists(path.resolve(repoRoot, f))) ? 'npm' : null;
+}
+
+function detectWorkflowLanguages(repoRoot = null, explicitLanguages = null) {
+  if (Array.isArray(explicitLanguages) && explicitLanguages.length > 0) {
+    return [...new Set(explicitLanguages.map((l) => String(l || '').trim().toLowerCase()).filter(Boolean))];
+  }
+  if (!repoRoot) return ['javascript'];
+  let config = null;
+  try {
+    const loaded = loadConfig(repoRoot);
+    config = loaded.exists ? loaded.config : null;
+  } catch {
+    config = null;
+  }
+  const langs = (Array.isArray(config?.modules) ? config.modules : []).map((m) => String(m?.language || '').trim().toLowerCase()).filter(Boolean);
+  if (langs.length > 0) return [...new Set(langs)];
+  const detected = detectStack(repoRoot).language;
+  return detected ? [detected] : ['javascript'];
+}
+
+function buildPolyglotInstallSteps(languages, repoRoot) {
+  const langSet = new Set(languages);
+  const steps = [];
+  const hasJs = langSet.has('javascript') || langSet.has('typescript') || langSet.has('generic') || (repoRoot && fileExists(path.resolve(repoRoot, 'package.json')));
+  if (hasJs || languages.length === 0) {
+    steps.push(`      - name: Install Dependencies
+        run: |
+          if [ -f "package-lock.json" ]; then
+            npm ci --no-audit --no-fund
+          elif [ -f "package.json" ]; then
+            npm install --no-audit --no-fund
+          fi`);
+  }
+  if (langSet.has('python')) {
+    steps.push(`      - name: Setup Python Runtime
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f "requirements.txt" ]; then
+            pip install -r requirements.txt
+          elif [ -f "pyproject.toml" ]; then
+            pip install -e ".[dev]" || pip install -e .
+          fi`);
+  }
+  if (langSet.has('go')) {
+    steps.push(`      - name: Setup Go Runtime
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Download Go Modules
+        run: go mod download`);
+  }
+  if (langSet.has('rust')) {
+    steps.push(`      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install Rust Coverage Tool
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Fetch Rust Dependencies
+        run: cargo fetch`);
+  }
+  if (langSet.has('java')) {
+    steps.push(`      - name: Setup Java Runtime
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"`);
+  }
+  return steps.join('\n\n');
+}
+
+function sanitizeRunsOn(runsOn) {
+  const cleanStr = (s) => String(s || '').replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim();
+  if (Array.isArray(runsOn)) {
+    const cleaned = runsOn.map(cleanStr).filter(Boolean);
+    return cleaned.length > 0 ? JSON.stringify(cleaned) : DEFAULT_CI_RUNS_ON;
+  }
+  return cleanStr(runsOn) || DEFAULT_CI_RUNS_ON;
+}
+
+export function buildQualityGateWorkflow({
+  runsOn = DEFAULT_CI_RUNS_ON,
+  checkName = DEFAULT_QUALITY_GATE_CHECK,
+  repoRoot = null,
+  languages = null
+} = {}) {
+  const runsOnYaml = sanitizeRunsOn(runsOn);
+  const safeCheckName = String(checkName || DEFAULT_QUALITY_GATE_CHECK).replace(/[\r\n]+/g, ' ');
+  const nodeCache = detectNodeCache(repoRoot);
+  const ownerRepo = Boolean(repoRoot && isEngineOwnerRepo({ repoRoot }));
+  const detectedLangs = detectWorkflowLanguages(repoRoot, languages);
+  // No npm lockfile: also disable setup-node's packageManager-driven auto caching (package.json is PR-controlled).
+  const cacheLine = nodeCache ? `\n          cache: '${nodeCache}'` : '\n          package-manager-cache: false';
+  const ownerGuardStep = ownerRepo
+    ? `      - name: Require Self-Hosted Runner Policy
+        if: (github.repository == 'fmatar/sealit' || github.repository == 'fmatar/agentic-sdlc-framework') && runner.environment == 'github-hosted'
+        run: |
+          echo "::error::This repository must run exclusively on self-hosted runners (configure vars.SEALIT_RUNS_ON)."
+          exit 1
+
+`
+    : '';
+  const installSteps = buildPolyglotInstallSteps(detectedLangs, repoRoot);
+  const gateStep = ownerRepo
+    ? `      - name: Verify Universal Quality Gate & Hash-Chain Audit Ledger
+        env:
+          SEALIT_RECEIPT_KEY: ci-dummy-test-key
+          SDLC_RECEIPT_KEY: ci-dummy-test-key
+        run: |
+          if [ -f ".agent/scripts/sealit-engine.mjs" ]; then
+            node .agent/scripts/sealit-engine.mjs config check
+            node .agent/scripts/sealit-engine.mjs verify --chain-only
+            node .agent/scripts/sealit-engine.mjs skill-audit
+            node .agent/scripts/sealit-engine.mjs gate --no-cache
+          else
+            npm test
+          fi`
+    : `      - name: Verify Universal Quality Gate & Hash-Chain Audit Ledger
+        env:
+          SEALIT_RECEIPT_KEY: ci-dummy-test-key
+          SDLC_RECEIPT_KEY: ci-dummy-test-key
+          BASE_REF: \${{ github.base_ref }}
+        run: |
+          GATE_BIN=""
+          if [ "\${GITHUB_EVENT_NAME}" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+            for eng in sealit-engine.mjs sdlc-engine.mjs; do
+              if git cat-file -e "origin/$BASE_REF:.agent/scripts/$eng" 2>/dev/null; then
+                TRUSTED_GATE_DIR="$(mktemp -d)"
+                trap 'rm -rf "$TRUSTED_GATE_DIR"' EXIT
+                git archive "origin/$BASE_REF" .agent/scripts | tar -x -C "$TRUSTED_GATE_DIR"
+                GATE_BIN="$TRUSTED_GATE_DIR/.agent/scripts/$eng"
+                break
+              fi
+            done
+          fi
+          if [ -z "$GATE_BIN" ] && [ -f ".agent/scripts/sealit-engine.mjs" ]; then
+            GATE_BIN=".agent/scripts/sealit-engine.mjs"
+          fi
+          if [ -n "$GATE_BIN" ]; then
+            node "$GATE_BIN" config check
+            node "$GATE_BIN" verify --chain-only
+            node "$GATE_BIN" skill-audit
+            node "$GATE_BIN" gate --no-cache
+          else
+            npm test
+          fi`;
+  return `name: Sealit Quality Gate
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sealit-gate-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gate:
+    name: ${JSON.stringify(safeCheckName)}
+    runs-on: ${runsOnYaml}
+
+    steps:
+${ownerGuardStep}      - name: Block Unverified Fork Pull Requests
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        env:
+          PR_HEAD_REPO: \${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          echo "::error::Fork pull request ($PR_HEAD_REPO) requires maintainer branch verification and a signed Stage 7 gate receipt."
+          exit 1
+
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Enforce Branch Flow Policy
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        env:
+          HEAD_REF: \${{ github.head_ref }}
+          PR_HEAD_REPO: \${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: \${{ github.repository }}
+        run: |
+          if [ "$PR_HEAD_REPO" != "$BASE_REPO" ] || [ "$HEAD_REF" != "develop" ]; then
+            echo "::error::Pull requests targeting 'main' must originate exclusively from same-repo 'develop' (got '$PR_HEAD_REPO:$HEAD_REF')."
+            exit 1
+          fi
+
+      - name: Setup Node.js Runtime
+        uses: actions/setup-node@v7
+        with:
+          node-version: "lts/*"${cacheLine}
+
+      - name: Verify Signed Stage 7 Gate Receipt
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          SEALIT_RECEIPT_KEY: \${{ secrets.SEALIT_RECEIPT_KEY || secrets.SDLC_RECEIPT_KEY }}
+          SDLC_RECEIPT_KEY: \${{ secrets.SEALIT_RECEIPT_KEY || secrets.SDLC_RECEIPT_KEY }}
+          PR_HEAD_SHA: \${{ github.event.pull_request.head.sha }}
+          BASE_REF: \${{ github.base_ref }}
+          GITHUB_HEAD_REF: \${{ github.head_ref }}
+        run: |
+          if [ -z "$SEALIT_RECEIPT_KEY" ] && ! git cat-file -e "origin/$BASE_REF:.agent/allowed_signers" 2>/dev/null; then
+            echo "::error::Missing SEALIT_RECEIPT_KEY secret (and no .agent/allowed_signers on base branch)."
+            exit 1
+          fi
+          TRUSTED_DIR="\${RUNNER_TEMP:-/tmp}/sealit-trusted-verifier"
+          rm -rf "$TRUSTED_DIR" && mkdir -p "$TRUSTED_DIR"
+          if git cat-file -e "origin/$BASE_REF:.agent/scripts/sealit-engine.mjs" 2>/dev/null; then
+            git archive "origin/$BASE_REF" .agent/scripts | tar -x -C "$TRUSTED_DIR"
+            ENGINE_BIN="$TRUSTED_DIR/.agent/scripts/sealit-engine.mjs"
+          elif git cat-file -e "origin/$BASE_REF:.agent/scripts/sdlc-engine.mjs" 2>/dev/null; then
+            git archive "origin/$BASE_REF" .agent/scripts | tar -x -C "$TRUSTED_DIR"
+            ENGINE_BIN="$TRUSTED_DIR/.agent/scripts/sdlc-engine.mjs"
+          elif [ -f ".agent/scripts/sealit-engine.mjs" ]; then
+            ENGINE_BIN=".agent/scripts/sealit-engine.mjs"
+          else
+            echo "::error::Missing .agent/scripts/sealit-engine.mjs; refusing unverified pull request."
+            exit 1
+          fi
+          if [ "$BASE_REF" = "main" ]; then
+            node "$ENGINE_BIN" guard verify --sha "$PR_HEAD_SHA"
+          else
+            node "$ENGINE_BIN" guard verify --sha "$PR_HEAD_SHA" --branch "$GITHUB_HEAD_REF"
+          fi
+
+${installSteps}
+
+${gateStep}
+`;
+}
+
+function isLegacySealitWorkflow(raw = '', repoRoot = null) {
+  if (!raw.includes('sealit-engine.mjs') && !raw.includes('sdlc-engine.mjs')) return false;
+  if (!raw.includes('sealit-engine.mjs')) return true;
+  const iVerify = raw.indexOf('Verify Signed Stage 7 Gate Receipt');
+  const installMarkers = [
+    'Install Dependencies',
+    'Setup Python Runtime',
+    'Setup Go Runtime',
+    'Setup Rust Toolchain',
+    'Setup Java Runtime'
+  ];
+  const installBeforeVerify = iVerify !== -1 && installMarkers.some((m) => {
+    const idx = raw.indexOf(m);
+    return idx !== -1 && idx < iVerify;
+  });
+  const consumerMissingTrustedGate = repoRoot && !isEngineOwnerRepo({ repoRoot }) && !raw.includes('TRUSTED_GATE_DIR=');
+  return (
+    !raw.includes('--branch "$GITHUB_HEAD_REF"') ||
+    raw.includes('gate --strict') ||
+    !raw.includes('git archive "origin/$BASE_REF"') ||
+    /\bnode "\$ENGINE_BIN" verify --sha\b/.test(raw) ||
+    !raw.includes('persist-credentials: false') ||
+    !raw.includes('allowed_signers') ||
+    raw.includes('Verify Env-Isolated Test Suite') ||
+    installBeforeVerify ||
+    Boolean(consumerMissingTrustedGate)
+  );
+}
+
+// Only the setup-node step's own `cache:` matters, and only when that manager's lockfile is missing (setup-node fails).
+function setupNodeCacheIsBroken(raw = '', repoRoot = null) {
+  const lines = raw.split('\n');
+  const at = lines.findIndex((l) => l.includes('actions/setup-node@'));
+  if (at === -1 || !repoRoot) return false;
+  let start = at;
+  while (start > 0 && !/^\s*- /.test(lines[start])) start--;
+  const stepIndent = (/^(\s*)/.exec(lines[start]) || ['', ''])[1].length;
+  let end = start + 1;
+  while (end < lines.length && !(/^\s*- /.test(lines[end]) && /^(\s*)/.exec(lines[end])[1].length <= stepIndent)) end++;
+  const declared = (/^\s+cache:\s*['"]?([\w-]+)['"]?\s*$/m.exec(lines.slice(start, end).join('\n')) || [])[1];
+  const locks = NODE_CACHE_LOCKFILES[declared];
+  return Boolean(locks) && !locks.some((f) => fileExists(path.resolve(repoRoot, f)));
+}
+
+export function workflowNeedsUpgrade(raw = '', repoRoot = null) {
+  if (isLegacySealitWorkflow(raw, repoRoot)) return true;
+  return (raw.includes('sealit-engine.mjs') || raw.includes('sdlc-engine.mjs')) && setupNodeCacheIsBroken(raw, repoRoot);
+}
+
+export function installCIWorkflow({ repoRoot = '.', force = false, upgradeLegacy = false } = {}) {
+  const absRoot = path.resolve(repoRoot);
+  const wfPath = path.join(absRoot, '.github/workflows/sealit-quality-gate.yml');
+  const legacyWfPath = path.join(absRoot, '.github/workflows/sdlc-quality-gate.yml');
+  assertNoSymlinkAncestors(absRoot, path.dirname(wfPath));
+  const exists = fileExists(wfPath);
+  const legacyExists = !exists && fileExists(legacyWfPath);
+  const activeWf = exists ? wfPath : legacyExists ? legacyWfPath : null;
+  if (activeWf && !force && (!upgradeLegacy || !workflowNeedsUpgrade(readFileSafe(activeWf) || '', repoRoot))) {
+    return { installed: false, upgraded: false, skipped: true, path: activeWf };
+  }
+  let config = null;
+  try {
+    ({ config } = loadConfig(repoRoot));
+  } catch {
+    config = null;
+  }
+  const content = buildQualityGateWorkflow({
+    runsOn: config?.ci?.runsOn || DEFAULT_CI_RUNS_ON,
+    checkName: config?.ci?.checkName || DEFAULT_QUALITY_GATE_CHECK,
+    repoRoot
+  });
+  writeFileAtomic(wfPath, content);
+  if (fileExists(legacyWfPath)) {
+    try {
+      fs.unlinkSync(legacyWfPath);
+    } catch {}
+  }
+  return { installed: !exists && !legacyExists, upgraded: exists || legacyExists, skipped: false, path: wfPath };
+}

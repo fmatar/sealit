@@ -74,7 +74,18 @@ Upload the signing key to your CI secret store (`SEALIT_RECEIPT_KEY`) once so pi
 tr -d '\r\n' < .agent/.receipt-key | gh secret set SEALIT_RECEIPT_KEY
 ```
 
-Commit the initial scaffold on an onboarding branch (and whenever you later change `.agent/sealit-config.json` or `.archlens/policy.json`, record an approved architectural ADR with `sealit adr create` → `sealit adr decide --status approve`).
+Commit the initial scaffold on an onboarding branch and record your first architectural ADR for the new `.archlens/policy.json` (required by `sealit drift` on first adoption, and whenever you later change `.agent/sealit-config.json` or `.archlens/policy.json`):
+
+```bash
+npx @sealit/cli begin --title "adopt sealit" --type chore --checkout
+git add -A && git commit -m "chore: scaffold sealit"
+npx @sealit/cli adr create --title "Adopt sealit verification kernel" --scope architectural
+npx @sealit/cli adr decide --id ADR-001 --status approve --reviewer "@you" --reason "Initial adoption"
+git add docs/adr/ && git commit -m "docs(adr): approve ADR-001"
+npx @sealit/cli gate
+```
+
+Pre-existing Git hooks (such as Husky or Lefthook under `core.hooksPath`) are preserved automatically via marker-delimited `# SEALIT-HOOK:START/END` chaining.
 
 <details>
 <summary><strong>Standard HMAC-SHA256 vs. Hardened Asymmetric OpenSSH <code>SSHSIG</code> (recommended for multi-developer / untrusted-agent threat models)</strong></summary>
@@ -230,12 +241,30 @@ Every command supports `--json` for structured machine output. In Claude Code, r
 | `pr-body` | Generates a structured PR description with measured coverage/mutation proof and One-Way vs. Two-Way door blast radius | `--base <branch>` |
 | `receipt` | Signs a standalone `SSHSIG` or `HMAC-SHA256` merge receipt into `docs/AUDIT_CHAIN.jsonl` (e.g., for `docs-only` branches) | `--docs-only`, `--commit` |
 | `verify` | Verifies `docs/AUDIT_CHAIN.jsonl` hash continuity and validates the `SSHSIG` or `HMAC-SHA256` merge receipt for `HEAD` or a target commit | `--sha`, `--branch`, `--chain-only` |
+| `audit` | Verifies (`audit verify`), re-links branch records onto an updated base chain (`audit reindex`), or runs a 3-way Git merge driver (`audit merge-driver`) for concurrent PRs | `--base <branch>`, `--write` |
+
+<details>
+<summary><strong>Concurrent PRs & automatic <code>docs/AUDIT_CHAIN.jsonl</code> merge resolution</strong></summary>
+
+When multiple PRs append to `docs/AUDIT_CHAIN.jsonl` concurrently, re-link your branch records onto the updated base chain without invalidating receipt signatures:
+
+```bash
+# Reindex branch-local records onto origin/develop (or pass --base main)
+npx @sealit/cli audit reindex --write
+
+# Optional: register Sealit's fail-closed 3-way Git merge driver once per clone
+git config merge.sealit-audit.name "Sealit audit chain merge driver"
+git config merge.sealit-audit.driver "node .agent/scripts/sealit-engine.mjs audit merge-driver %O %A %B"
+echo "docs/AUDIT_CHAIN.jsonl merge=sealit-audit" >> .gitattributes
+```
+
+</details>
 
 ---
 
 ## Language & Runner Support
 
-`sealit init` auto-detects your stack from repository manifests (including `vitest`, `jest`, `c8`, lockfile package managers, and `tests/`/`test/`/`__tests__`/`src/` roots for JS/TS) and parses native per-line diff coverage and mutation reports with zero plugins:
+`sealit init` auto-detects your stack from repository manifests (including `vitest`, `jest`, `c8`, lockfile package managers, and `tests/`/`test/`/`__tests__`/`src/` roots for JS/TS), generates polyglot GitHub Actions toolchain steps **after** pre-install receipt verification, and parses native per-line diff coverage and diff-scoped mutation reports with zero plugins:
 
 | Ecosystem | Manifests Detected | Per-Line Diff Coverage Formats | Mutation Formats |
 | :--- | :--- | :--- | :--- |

@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -15,11 +14,10 @@ import {
   readChangeSet,
   resolveDefaultBaseBranch,
   resolveGitCommonRepoRoot,
-  resolveGitHooksDir,
   resolveRange,
   verifyCleanThreeWayMergeTrees
 } from './git.mjs';
-import { DEFAULT_QUALITY_GATE_CHECK, loadConfig, loadEffectivePolicy } from './config.mjs';
+import { loadEffectivePolicy } from './config.mjs';
 import {
   issueGateReceipt,
   readActiveSession,
@@ -29,6 +27,23 @@ import {
 } from './receipt.mjs';
 import { checkArchRings, checkSpecDrift } from './drift.mjs';
 import { scanDiffSecrets } from './measure.mjs';
+import {
+  applyBranchProtection,
+  buildHookTemplates,
+  buildManagedHookBlock,
+  inspectHooks,
+  installHooks,
+  mergeHookContent
+} from './hooks.mjs';
+
+export {
+  applyBranchProtection,
+  buildHookTemplates,
+  buildManagedHookBlock,
+  inspectHooks,
+  installHooks,
+  mergeHookContent
+};
 
 export const PROTECTED_BRANCHES = Object.freeze(['main', 'master', 'develop']);
 
@@ -599,132 +614,6 @@ export function postMergeCleanup({ repoRoot = '.' } = {}) {
     return store;
   });
   return { cleaned };
-}
-
-const HOOK_RUNNER_SNIPPET = (sub) => `#!/usr/bin/env bash
-# sealit v0.0.1 4-Layer Git Guard (${sub})
-set -e
-if [ -f ".agent/scripts/sealit-engine.mjs" ]; then
-  node .agent/scripts/sealit-engine.mjs guard ${sub}
-elif [ -f "$HOME/.sealit/scripts/sealit-engine.mjs" ]; then
-  node "$HOME/.sealit/scripts/sealit-engine.mjs" guard ${sub}
-elif command -v sealit >/dev/null 2>&1; then
-  sealit guard ${sub}
-else
-  echo "Sealit Git Guard (${sub}): missing sealit-engine.mjs; failing closed." >&2
-  exit 1
-fi
-`;
-
-export function buildHookTemplates() {
-  return {
-    'pre-commit': HOOK_RUNNER_SNIPPET('pre-commit'),
-    'pre-merge-commit': HOOK_RUNNER_SNIPPET('pre-merge'),
-    'pre-push': HOOK_RUNNER_SNIPPET('pre-push'),
-    'post-merge': HOOK_RUNNER_SNIPPET('post-merge')
-  };
-}
-
-export function installHooks({ repoRoot = '.', fsImpl = fs } = {}) {
-  const absRoot = path.resolve(repoRoot);
-  if (!fileExists(path.join(absRoot, '.git'))) {
-    throw new Error('Not a git repository. Cannot install git hooks.');
-  }
-  const hooksDir = resolveGitHooksDir(absRoot);
-  fsImpl.mkdirSync(hooksDir, { recursive: true });
-  const templates = buildHookTemplates();
-  const installed = [];
-
-  for (const [name, content] of Object.entries(templates)) {
-    const hookPath = path.join(hooksDir, name);
-    try {
-      if (fsImpl.lstatSync && fsImpl.lstatSync(hookPath).isSymbolicLink()) fsImpl.unlinkSync(hookPath);
-    } catch {}
-    fsImpl.writeFileSync(hookPath, content, 'utf8');
-    if (process.platform !== 'win32') {
-      fsImpl.chmodSync(hookPath, 0o755);
-    }
-    installed.push(name);
-  }
-  return { success: true, installed, hooksDir };
-}
-
-export function inspectHooks(repoRoot = '.') {
-  const hooksDir = resolveGitHooksDir(repoRoot);
-  const templates = buildHookTemplates();
-  const missingHooks = [];
-  const outdatedHooks = [];
-
-  for (const [name, expected] of Object.entries(templates)) {
-    const hookPath = path.join(hooksDir, name);
-    if (!fileExists(hookPath)) {
-      missingHooks.push(name);
-      continue;
-    }
-    const actual = fs.readFileSync(hookPath, 'utf8');
-    const expSha = crypto.createHash('sha256').update(expected).digest('hex');
-    const actSha = crypto.createHash('sha256').update(actual).digest('hex');
-    const execOk = process.platform === 'win32' || (fs.statSync(hookPath).mode & 0o111) !== 0;
-    if (expSha !== actSha || !execOk) {
-      outdatedHooks.push(name);
-    }
-  }
-
-  return {
-    upToDate: missingHooks.length === 0 && outdatedHooks.length === 0,
-    missingHooks,
-    outdatedHooks,
-    hooksDir
-  };
-}
-
-export function applyBranchProtection({
-  branches = ['main', 'develop'],
-  requiredChecks = undefined,
-  enforceAdmins = true,
-  requiredApprovals = 0,
-  repoRoot = '.',
-  execFn = execFileSync
-} = {}) {
-  const hookRes = installHooks({ repoRoot });
-  const { config } = loadConfig(repoRoot);
-  const checkName = config?.ci?.checkName || DEFAULT_QUALITY_GATE_CHECK;
-  const hasWorkflow = fileExists(path.resolve(repoRoot, '.github/workflows/sealit-quality-gate.yml')) || fileExists(path.resolve(repoRoot, '.github/workflows/sdlc-quality-gate.yml'));
-  const checks = Array.isArray(requiredChecks) ? requiredChecks.filter(Boolean) : hasWorkflow ? [checkName] : [DEFAULT_QUALITY_GATE_CHECK];
-
-  const payload = {
-    required_status_checks: checks.length > 0 ? { strict: true, contexts: checks } : null,
-    enforce_admins: Boolean(enforceAdmins),
-    required_pull_request_reviews: {
-      dismiss_stale_reviews: true,
-      require_code_owner_reviews: false,
-      required_approving_review_count: Math.max(0, Number(requiredApprovals) || 0)
-    },
-    restrictions: null
-  };
-
-  const protectedBranches = [];
-  const errors = [];
-  for (const b of branches) {
-    try {
-      execFn(
-        'gh',
-        ['api', '--method', 'PUT', `repos/:owner/:repo/branches/${encodeURIComponent(b)}/protection`, '-H', 'Accept: application/vnd.github+json', '--input', '-'],
-        { cwd: path.resolve(repoRoot), stdio: 'pipe', input: JSON.stringify(payload) }
-      );
-      protectedBranches.push({ branch: b, remoteProtected: true, requiredChecks: checks });
-    } catch (err) {
-      errors.push(`Remote branch protection failed for '${b}': ${err.message}`);
-      protectedBranches.push({ branch: b, remoteProtected: false, localProtected: true });
-    }
-  }
-
-  return {
-    success: hookRes.success && errors.length === 0,
-    localHookInstalled: hookRes.success,
-    protectedBranches,
-    errors
-  };
 }
 
 function collectContextPointers(repoRoot, modifiedFiles = []) {
