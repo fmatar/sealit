@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.4] - 2026-12-11
+
+### Fixed
+- **Historical & Already-Merged `SSHSIG` Trust Anchor (`receipt.mjs`, `guard.mjs`, `git.mjs`, `ADR-031`)**: Fixed `resolveReceiptTrustContext` so verifying an already-merged historical or protected-branch commit (`mergeBase === targetSha`, or protected-branch history when no explicit `baseBranch` or CI target branch env var via `readCiTargetBranch()` is present) anchors `.agent/allowed_signers` and ledger comparison at `targetSha^1` instead of future `origin/main` or the currently checked-out branch's base, while keeping receipt issuance (`forIssuance: true`), local `verifyMergeGuard` merges (`baseBranch: currentTarget`), multi-CI PR/MR target branches, and post-adoption commits strictly anchored against their target base (`SSHSIG` mandatory, HMAC downgrade blocked).
+
+### Added
+- **Tamper-Safe Stryker Incremental CI Caching (`workflow.mjs`, `measure.mjs`, `.github/workflows/release.yml`)**: When Stryker mutation testing is configured, `buildQualityGateWorkflow` now wipes untrusted workspace caches (`Clean Untrusted Stryker Cache`) and emits read-only `actions/cache/restore@v4` strictly after `Verify Signed Stage 7 Gate Receipt` and `Install Dependencies`, and push-only `actions/cache/save@v4` strictly on `push` to `develop`/`main` after the gate passes, while `measureModuleMutation` refuses git-tracked or symlinked `reports/stryker*-incremental.json` files to prevent PR cache poisoning.
+- **First Live `SSHSIG`-Signed PR & Release Verification**: Verified end-to-end OpenSSH `SSHSIG` signing (`ssh-keygen -Y sign`/`verify`) against `.agent/allowed_signers` on `fmatar/sealit` local hooks and CI runner.
+
+### Changed
+- **16-Module Concentric Kernel (`io.mjs`, `arch.mjs`)**: Extracted Ring 0 zero-git I/O, lockfile, `.env`, and shell-free argv helpers into `.agent/scripts/lib/io.mjs` (bringing `git.mjs` from 847 → 594 LOC) and Ring 1 concentric ring/cycle verification into `.agent/scripts/lib/arch.mjs` (bringing `drift.mjs` from 838 → 558 LOC) with full backward-compatible re-exports and zero ring or cycle violations.
+
 ## [0.0.3] - 2026-12-10
 
 ### Added

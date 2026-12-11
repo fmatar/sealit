@@ -94,4 +94,56 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
     fs.symlinkSync(extDir, path.join(symRepo, '.github/workflows'));
     assert.throws(() => installCIWorkflow({ repoRoot: symRepo }), /Path traversal refused|symlink/i);
   });
+
+  it('emits tamper-safe Stryker incremental cache restore/save strictly after receipt verification & install, and omits it for non-Stryker repos', () => {
+    const plainDir = makeTmpDir();
+    fs.writeFileSync(path.join(plainDir, 'package.json'), '{"name":"plain-app"}\n', 'utf8');
+    const plainYaml = buildQualityGateWorkflow({ repoRoot: plainDir });
+    assert.equal(plainYaml.includes('Restore Stryker Incremental Cache'), false);
+    assert.equal(plainYaml.includes('Save Stryker Incremental Cache'), false);
+
+    // Stryker detected via stryker.config.json
+    const strykerDir = makeTmpDir();
+    fs.writeFileSync(path.join(strykerDir, 'package.json'), '{"name":"stryker-app"}\n', 'utf8');
+    fs.writeFileSync(path.join(strykerDir, 'stryker.config.json'), '{"incremental":true}\n', 'utf8');
+    const strykerYaml = buildQualityGateWorkflow({ repoRoot: strykerDir });
+
+    const verifyIdx = strykerYaml.indexOf('Verify Signed Stage 7 Gate Receipt');
+    const installIdx = strykerYaml.indexOf('Install Dependencies');
+    const cleanIdx = strykerYaml.indexOf('Clean Untrusted Stryker Cache');
+    const restoreIdx = strykerYaml.indexOf('Restore Stryker Incremental Cache');
+    const gateIdx = strykerYaml.indexOf('Verify Universal Quality Gate');
+    const saveIdx = strykerYaml.indexOf('Save Stryker Incremental Cache');
+
+    assert.ok(verifyIdx > 0 && installIdx > verifyIdx, 'Install must run after receipt verification');
+    assert.ok(cleanIdx > installIdx && restoreIdx > cleanIdx && restoreIdx < gateIdx, 'Stryker cache clean & restore must run after install and before gate');
+    assert.ok(saveIdx > gateIdx, 'Stryker cache save must run strictly after gate passes');
+    assert.match(strykerYaml, /uses: actions\/cache\/restore@v4/);
+    assert.match(strykerYaml, /uses: actions\/cache\/save@v4/);
+    assert.match(strykerYaml, /if: github\.event_name == 'push' && \(github\.ref == 'refs\/heads\/develop' \|\| github\.ref == 'refs\/heads\/main'\)/);
+    assert.equal(workflowNeedsUpgrade(strykerYaml, strykerDir), false);
+
+    // Pre-verify cache restore triggers workflowNeedsUpgrade
+    const badCacheOrder = strykerYaml
+      .replace('Verify Signed Stage 7 Gate Receipt', 'TEMP_VERIFY')
+      .replace('Restore Stryker Incremental Cache', 'Verify Signed Stage 7 Gate Receipt')
+      .replace('TEMP_VERIFY', 'Restore Stryker Incremental Cache');
+    assert.equal(workflowNeedsUpgrade(badCacheOrder, strykerDir), true);
+
+    // Stryker detected via .agent/sealit-config.json mutation command (without stryker.config.json)
+    const cfgStrykerDir = makeTmpDir();
+    fs.writeFileSync(path.join(cfgStrykerDir, 'package.json'), '{"name":"cfg-stryker"}\n', 'utf8');
+    fs.mkdirSync(path.join(cfgStrykerDir, '.agent'), { recursive: true });
+    fs.writeFileSync(
+      path.join(cfgStrykerDir, '.agent/sealit-config.json'),
+      JSON.stringify({
+        version: '0.1.0',
+        modules: [{ name: 'root', path: '.', commands: { mutation: './node_modules/.bin/stryker run' } }]
+      }),
+      'utf8'
+    );
+    const cfgYaml = buildQualityGateWorkflow({ repoRoot: cfgStrykerDir });
+    assert.ok(cfgYaml.includes('Restore Stryker Incremental Cache'));
+    assert.ok(cfgYaml.includes('Save Stryker Incremental Cache'));
+  });
 });

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createTempGitRepo, git, withoutReceiptEnv } from '../helpers/test-harness.mjs';
 import { computeContentTreeSha } from '../../.agent/scripts/lib/git.mjs';
 import { computeAlignmentHashes } from '../../.agent/scripts/lib/drift.mjs';
+import { verifyMergeGuard } from '../../.agent/scripts/lib/guard.mjs';
 import {
   RECEIPT_KEY_FILE,
   calculateRecordHash,
@@ -858,6 +859,164 @@ describe('Ring 1: lib/receipt.mjs', () => {
         git(migRepo.dir, 'commit', '-q', '-m', 'chore(audit): seal adoption PR');
         const migSealed = git(migRepo.dir, 'rev-parse', 'HEAD').stdout.trim();
         assert.equal(verifyGateReceipt({ headSha: migSealed, branch: 'feat/adopt-sshsig', repoRoot: migRepo.dir }).valid, true);
+
+        // 6b (B1 regression): Merging the HMAC adoption PR into develop & main keeps develop/main/historical commits verifiable,
+        // while post-adoption commits on develop/main strictly enforce SSHSIG (blocking HMAC downgrade) and 0-commit issuance requires SSHSIG.
+        git(migRepo.dir, 'checkout', '-q', 'develop');
+        git(migRepo.dir, 'merge', '--squash', 'feat/adopt-sshsig');
+        git(migRepo.dir, 'commit', '-q', '-m', 'feat: adopt sshsig on develop');
+        const adoptDevelopSha = git(migRepo.dir, 'rev-parse', 'HEAD').stdout.trim();
+        git(migRepo.dir, 'checkout', '-q', 'main');
+        git(migRepo.dir, 'merge', '--no-ff', '-q', '-m', 'chore(release): promote sshsig adoption to main', 'develop');
+        const adoptMainSha = git(migRepo.dir, 'rev-parse', 'HEAD').stdout.trim();
+
+        // Both develop (already merged into main, mb === targetSha) and main verify cleanly via HMAC!
+        const verAdoptDev = verifyGateReceipt({ headSha: adoptDevelopSha, repoRoot: migRepo.dir });
+        assert.equal(verAdoptDev.valid, true, `Expected merged adoption commit on develop to verify: ${verAdoptDev.reason}`);
+        const verAdoptMain = verifyGateReceipt({ headSha: adoptMainSha, repoRoot: migRepo.dir });
+        assert.equal(verAdoptMain.valid, true, `Expected release merge on main to verify: ${verAdoptMain.reason}`);
+
+        // Issuance on a 0-commit branch off post-adoption develop (forIssuance: true) MUST anchor at baseTip and enforce SSHSIG (rejecting HMAC-only!)
+        git(migRepo.dir, 'checkout', '-q', '-b', 'feat/zero-commit-branch', 'develop');
+        // Verifying main & develop from a feature branch (where HEAD's default base is develop) must ALSO succeed deterministically!
+        assert.equal(verifyGateReceipt({ headSha: adoptMainSha, repoRoot: migRepo.dir }).valid, true, 'verify --sha main from feature branch must anchor at main^1');
+        assert.equal(verifyGateReceipt({ headSha: adoptDevelopSha, repoRoot: migRepo.dir }).valid, true, 'verify --sha develop from feature branch must anchor at develop~1');
+        const zeroHead = git(migRepo.dir, 'rev-parse', 'HEAD').stdout.trim();
+        seedPassingSession(migRepo.dir, 'feat/zero-commit-branch', zeroHead, 'code');
+        delete process.env.SEALIT_SIGNING_KEY;
+        const zeroIssued = issueGateReceipt({ repoRoot: migRepo.dir });
+        assert.equal(zeroIssued.success, false, '0-commit branch off SSHSIG base must require SSHSIG signing key, not fall back to HMAC');
+
+        // Post-adoption SSHSIG feature PR merged to develop & main verifies via SSHSIG, and historical adoptDevelopSha STILL verifies!
+        git(migRepo.dir, 'checkout', '-q', '-b', 'feat/post-adopt', 'develop');
+        fs.writeFileSync(path.join(migRepo.dir, 'post.mjs'), 'export const post = 1;\n', 'utf8');
+        git(migRepo.dir, 'add', 'post.mjs');
+        git(migRepo.dir, 'commit', '-q', '-m', 'feat: post-adoption sshsig work');
+        const postHead = git(migRepo.dir, 'rev-parse', 'HEAD').stdout.trim();
+        seedPassingSession(migRepo.dir, 'feat/post-adopt', postHead, 'code');
+        process.env.SEALIT_SIGNING_KEY = aliceKey;
+        const postIssued = issueGateReceipt({ repoRoot: migRepo.dir });
+        assert.equal(postIssued.success, true, postIssued.reason);
+        assert.equal(postIssued.receipt.signature.alg, 'SSHSIG');
+        git(migRepo.dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+        git(migRepo.dir, 'commit', '-q', '-m', 'chore(audit): seal post-adopt sshsig');
+        git(migRepo.dir, 'checkout', '-q', 'develop');
+        git(migRepo.dir, 'merge', '--squash', 'feat/post-adopt');
+        git(migRepo.dir, 'commit', '-q', '-m', 'feat: post-adopt on develop');
+        const postDevSha = git(migRepo.dir, 'rev-parse', 'HEAD').stdout.trim();
+        git(migRepo.dir, 'checkout', '-q', 'main');
+        git(migRepo.dir, 'merge', '--no-ff', '-q', '-m', 'chore(release): promote post-adopt', 'develop');
+        const postMainSha = git(migRepo.dir, 'rev-parse', 'HEAD').stdout.trim();
+
+        assert.equal(verifyGateReceipt({ headSha: postDevSha, repoRoot: migRepo.dir }).valid, true);
+        assert.equal(verifyGateReceipt({ headSha: postMainSha, repoRoot: migRepo.dir }).valid, true);
+        // Historical HMAC adoption commit remains verifiable even after later SSHSIG releases!
+        assert.equal(verifyGateReceipt({ headSha: adoptDevelopSha, repoRoot: migRepo.dir }).valid, true);
+
+        // Post-adoption HMAC downgrade on develop (where parent already has .agent/allowed_signers) MUST STILL FAIL!
+        git(migRepo.dir, 'checkout', '-q', 'develop');
+        fs.writeFileSync(path.join(migRepo.dir, 'downgrade.mjs'), 'export const dg = 1;\n', 'utf8');
+        git(migRepo.dir, 'add', 'downgrade.mjs');
+        git(migRepo.dir, 'commit', '-q', '-m', 'feat: post-adopt code');
+        const dgCodeSha = git(migRepo.dir, 'rev-parse', 'HEAD').stdout.trim();
+        const dgPayload = {
+          receiptId: `GATE-RECEIPT-#42-${dgCodeSha.slice(0, 8)}`, version: '0.1.0', issueId: 42,
+          branch: 'develop', headSha: dgCodeSha, treeSha: computeContentTreeSha(dgCodeSha, migRepo.dir),
+          mode: 'code', peerReviewApproved: true, reviewer: '@alice', driftPassed: true, driftCheckPassed: true, archPassed: true,
+          issuedAt: new Date().toISOString()
+        };
+        const dgSig = { alg: 'HMAC-SHA256', keyId: 'deadbeef', value: signReceiptPayload(dgPayload, Buffer.from(process.env.SEALIT_RECEIPT_KEY, 'utf8')) };
+        appendAuditRecord({ event: 'STAGE_7_GATE_RECEIPT_SIGNED', metadata: { ...dgPayload, signature: dgSig }, repoRoot: migRepo.dir });
+        git(migRepo.dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+        git(migRepo.dir, 'commit', '-q', '-m', 'evil: post-adopt hmac downgrade on develop');
+        const dgSha = git(migRepo.dir, 'rev-parse', 'HEAD').stdout.trim();
+        assert.equal(verifyGateReceipt({ headSha: dgSha, repoRoot: migRepo.dir }).valid, false, 'Post-adoption HMAC downgrade on develop must be rejected');
+
+        // 6c (Cold-review regression): Multi-commit develop -> main MR on GitLab (CI_MERGE_REQUEST_TARGET_BRANCH_NAME=main)
+        // AND local verifyMergeGuard (develop -> main & feat -> develop) must anchor at target base (main / develop), never develop~1!
+        const mrRepo = createTempGitRepo();
+        cleanups.push(mrRepo.cleanup);
+        fs.mkdirSync(path.join(mrRepo.dir, '.agent'), { recursive: true });
+        fs.writeFileSync(
+          path.join(mrRepo.dir, '.agent/sealit-config.json'),
+          JSON.stringify({ version: '0.1.0', modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }] }),
+          'utf8'
+        );
+        fs.writeFileSync(path.join(mrRepo.dir, '.agent/allowed_signers'), `@alice ${alicePub}\n`, 'utf8');
+        git(mrRepo.dir, 'add', '.agent/sealit-config.json', '.agent/allowed_signers');
+        git(mrRepo.dir, 'commit', '-q', '-m', 'chore: sshsig baseline on main & develop');
+        git(mrRepo.dir, 'branch', '-f', 'main', 'HEAD');
+
+        // Commit 1 on develop: attacker adds @evil to allowed_signers; Commit 2 on develop: signs with @evil!
+        fs.appendFileSync(path.join(mrRepo.dir, '.agent/allowed_signers'), `@evil ${evilPub}\n`, 'utf8');
+        git(mrRepo.dir, 'add', '.agent/allowed_signers');
+        git(mrRepo.dir, 'commit', '-q', '-m', 'evil: commit 1 injects attacker key on develop');
+        fs.writeFileSync(path.join(mrRepo.dir, 'sneaky.mjs'), 'export const s = 1;\n', 'utf8');
+        git(mrRepo.dir, 'add', 'sneaky.mjs');
+        git(mrRepo.dir, 'commit', '-q', '-m', 'evil: commit 2 code');
+        const sneakyHead = git(mrRepo.dir, 'rev-parse', 'HEAD').stdout.trim();
+        const sneakyPayload = {
+          receiptId: `GATE-RECEIPT-#99-${sneakyHead.slice(0, 8)}`, version: '0.1.0', issueId: 99,
+          branch: 'develop', headSha: sneakyHead, treeSha: computeContentTreeSha(sneakyHead, mrRepo.dir),
+          mode: 'code', peerReviewApproved: true, reviewer: '@evil', driftPassed: true, driftCheckPassed: true, archPassed: true,
+          issuedAt: new Date().toISOString()
+        };
+        const sneakySig = signReceiptSsh(sneakyPayload, evilKey, `@alice ${alicePub}\n@evil ${evilPub}\n`);
+        appendAuditRecord({ event: 'STAGE_7_GATE_RECEIPT_SIGNED', metadata: { ...sneakyPayload, signature: sneakySig }, repoRoot: mrRepo.dir });
+        git(mrRepo.dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+        git(mrRepo.dir, 'commit', '-q', '-m', 'evil: commit 2 receipt signed by injected key');
+        const sneakySealed = git(mrRepo.dir, 'rev-parse', 'HEAD').stdout.trim();
+
+        // Non-GitHub CI (GitLab CI_MERGE_REQUEST_TARGET_BRANCH_NAME=main) MUST anchor at main and reject @evil!
+        const prevGl = process.env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME;
+        process.env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME = 'main';
+        try {
+          assert.equal(verifyGateReceipt({ headSha: sneakySealed, repoRoot: mrRepo.dir }).valid, false, 'GitLab MR develop -> main must anchor at main, rejecting develop-injected signer');
+        } finally {
+          if (prevGl === undefined) delete process.env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME;
+          else process.env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME = prevGl;
+        }
+
+        // Local verifyMergeGuard merging develop into main MUST forward baseBranch: 'main' and reject @evil!
+        git(mrRepo.dir, 'checkout', '-q', 'main');
+        const mergeGuardMain = verifyMergeGuard({ targetBranch: 'main', sourceBranch: 'develop', sourceSha: sneakySealed, repoRoot: mrRepo.dir });
+        assert.equal(mergeGuardMain.allowed, false, 'Local merge develop -> main must anchor at main and reject injected signer');
+
+        // Local verifyMergeGuard merging feat/x into develop where develop has SSHSIG (ahead of main without SSHSIG) MUST reject HMAC downgrade!
+        const devOnlySsh = createTempGitRepo();
+        cleanups.push(devOnlySsh.cleanup);
+        fs.mkdirSync(path.join(devOnlySsh.dir, '.agent'), { recursive: true });
+        fs.writeFileSync(
+          path.join(devOnlySsh.dir, '.agent/sealit-config.json'),
+          JSON.stringify({ version: '0.1.0', modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }] }),
+          'utf8'
+        );
+        git(devOnlySsh.dir, 'add', '.agent/sealit-config.json');
+        git(devOnlySsh.dir, 'commit', '-q', '-m', 'chore: pre-sshsig main');
+        git(devOnlySsh.dir, 'branch', '-f', 'main', 'HEAD');
+        fs.writeFileSync(path.join(devOnlySsh.dir, '.agent/allowed_signers'), `@alice ${alicePub}\n`, 'utf8');
+        git(devOnlySsh.dir, 'add', '.agent/allowed_signers');
+        git(devOnlySsh.dir, 'commit', '-q', '-m', 'chore: adopt sshsig on develop before main');
+        git(devOnlySsh.dir, 'checkout', '-q', '-b', 'feat/hmac-try', 'develop');
+        fs.writeFileSync(path.join(devOnlySsh.dir, 'h.mjs'), 'export const h = 1;\n', 'utf8');
+        git(devOnlySsh.dir, 'add', 'h.mjs');
+        git(devOnlySsh.dir, 'commit', '-q', '-m', 'feat: h');
+        const hSha = git(devOnlySsh.dir, 'rev-parse', 'HEAD').stdout.trim();
+        const hPayload = {
+          receiptId: `GATE-RECEIPT-#77-${hSha.slice(0, 8)}`, version: '0.1.0', issueId: 77,
+          branch: 'feat/hmac-try', headSha: hSha, treeSha: computeContentTreeSha(hSha, devOnlySsh.dir),
+          mode: 'code', peerReviewApproved: true, reviewer: '@alice', driftPassed: true, driftCheckPassed: true, archPassed: true,
+          issuedAt: new Date().toISOString()
+        };
+        const hSig = { alg: 'HMAC-SHA256', keyId: 'deadbeef', value: signReceiptPayload(hPayload, Buffer.from(process.env.SEALIT_RECEIPT_KEY, 'utf8')) };
+        appendAuditRecord({ event: 'STAGE_7_GATE_RECEIPT_SIGNED', metadata: { ...hPayload, signature: hSig }, repoRoot: devOnlySsh.dir });
+        git(devOnlySsh.dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+        git(devOnlySsh.dir, 'commit', '-q', '-m', 'evil: hmac receipt on sshsig develop');
+        const hSealed = git(devOnlySsh.dir, 'rev-parse', 'HEAD').stdout.trim();
+        git(devOnlySsh.dir, 'checkout', '-q', 'develop');
+        const mergeGuardDev = verifyMergeGuard({ targetBranch: 'develop', sourceBranch: 'feat/hmac-try', sourceSha: hSealed, repoRoot: devOnlySsh.dir });
+        assert.equal(mergeGuardDev.allowed, false, 'Local merge feat -> develop must anchor at develop (SSHSIG), not pre-SSHSIG main');
+
         delete process.env.SEALIT_RECEIPT_KEY;
 
         // 7. inspectReceiptKeyStatus recognizes valid SSHSIG signers, ignores comment-only/invalid signers, and still flags committed HMAC keys

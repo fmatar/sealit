@@ -1,7 +1,7 @@
 # CAP-01: Git Flow, Linked-Worktree Hygiene & 4-Layer Guard
 
 - **Capability ID**: `CAP-01`
-- **Governing Modules**: `.agent/scripts/lib/git.mjs` (Ring 0), `.agent/scripts/lib/hooks.mjs` (Ring 2), `.agent/scripts/lib/guard.mjs` (Ring 2)
+- **Governing Modules**: `.agent/scripts/lib/io.mjs` (Ring 0), `.agent/scripts/lib/git.mjs` (Ring 0), `.agent/scripts/lib/hooks.mjs` (Ring 2), `.agent/scripts/lib/guard.mjs` (Ring 2)
 - **Enforced Invariants**: `INV-01`, `INV-02`, `INV-04`
 
 ## 1. Inputs

@@ -98,6 +98,19 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
+      - name: Clean Untrusted Stryker Cache
+        run: rm -rf reports/stryker*-incremental.json
+
+      - name: Restore Stryker Incremental Cache
+        uses: actions/cache/restore@v4
+        with:
+          path: reports/stryker*-incremental.json
+          key: sealit-stryker-${{ runner.os }}-${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            sealit-stryker-${{ runner.os }}-${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}-
+            sealit-stryker-${{ runner.os }}-develop-
+            sealit-stryker-${{ runner.os }}-main-
+
       - name: Verify Universal Quality Gate & Hash-Chain Audit Ledger
         env:
           SEALIT_RECEIPT_KEY: ci-dummy-test-key
@@ -111,3 +124,10 @@ jobs:
           else
             npm test
           fi
+
+      - name: Save Stryker Incremental Cache
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+        uses: actions/cache/save@v4
+        with:
+          path: reports/stryker*-incremental.json
+          key: sealit-stryker-${{ runner.os }}-${{ github.ref_name }}-${{ github.sha }}

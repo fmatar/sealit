@@ -73,6 +73,18 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
+      - name: Clean Untrusted Stryker Cache
+        run: rm -rf reports/stryker*-incremental.json
+
+      - name: Restore Stryker Incremental Cache
+        uses: actions/cache/restore@v4
+        with:
+          path: reports/stryker*-incremental.json
+          key: sealit-stryker-${{ runner.os }}-main-${{ github.sha }}
+          restore-keys: |
+            sealit-stryker-${{ runner.os }}-main-
+            sealit-stryker-${{ runner.os }}-develop-
+
       - name: Verify Quality Gate
         env:
           SEALIT_RECEIPT_KEY: ci-dummy-test-key

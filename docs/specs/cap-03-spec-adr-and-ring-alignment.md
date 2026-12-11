@@ -1,7 +1,7 @@
 # CAP-03: Spec, ADR & Concentric Ring Alignment
 
 - **Capability ID**: `CAP-03`
-- **Governing Module**: `.agent/scripts/lib/drift.mjs` (Ring 1)
+- **Governing Modules**: `.agent/scripts/lib/arch.mjs` (Ring 1), `.agent/scripts/lib/drift.mjs` (Ring 1)
 - **Enforced Invariants**: `INV-02`, `INV-03`
 
 ## 1. Inputs

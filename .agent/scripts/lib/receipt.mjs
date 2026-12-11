@@ -18,6 +18,7 @@ import {
   parseTicketId,
   readBlobs,
   readChangeSet,
+  readCiTargetBranch,
   readFileSafe,
   resolveEffectiveDiffBase,
   resolveGitCommonRepoRoot,
@@ -567,7 +568,7 @@ export function issueGateReceipt({ repoRoot = '.', docsOnly = false, reviewerOve
   const parsedIssueId = parseTicketId(session.issueId) ?? session.issueId;
   const issueRef = typeof parsedIssueId === 'number' ? `#${parsedIssueId}` : String(parsedIssueId);
   const absRoot = path.resolve(repoRoot);
-  const trust = resolveReceiptTrustContext({ absRoot, targetSha: headSha, baseBranch: session.baseBranch || null, isMultiParent: false });
+  const trust = resolveReceiptTrustContext({ absRoot, targetSha: headSha, baseBranch: session.baseBranch || null, isMultiParent: false, forIssuance: true });
 
   let key = null;
   let keyLoadErr = null;
@@ -649,22 +650,46 @@ export function issueGateReceipt({ repoRoot = '.', docsOnly = false, reviewerOve
   };
 }
 
-function resolveReceiptTrustContext({ absRoot, targetSha, baseBranch = null, isMultiParent = false }) {
+function resolveReceiptTrustContext({ absRoot, targetSha, baseBranch = null, isMultiParent = false, forIssuance = false }) {
+  const ciTarget = readCiTargetBranch();
+  const hasExplicitBase = Boolean(baseBranch || ciTarget);
   const effBase = resolveEffectiveDiffBase(baseBranch, absRoot);
+  const preferLocalBase = !ciTarget && Boolean(baseBranch) && getCurrentGitBranch(absRoot) === effBase;
+  const baseCandidates = preferLocalBase ? [effBase, `origin/${effBase}`] : [`origin/${effBase}`, effBase];
   let baseTip = '';
-  for (const cand of [`origin/${effBase}`, effBase]) {
+  for (const cand of baseCandidates) {
     const cSha = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${cand}^{commit}`], absRoot) || '').trim();
     if (cSha) { baseTip = cSha; break; }
   }
   const parentOfTarget = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', isMultiParent ? `${targetSha}^1` : `${targetSha}~1`], absRoot) || '').trim();
+  const isMergedProtectedCommit =
+    !forIssuance &&
+    !hasExplicitBase &&
+    isProtectedBranchHistory(targetSha, absRoot);
   let trustAnchorCommit = '';
   let ledgerBaseCommit = '';
   let orphanCommit = false;
-  if (baseTip && baseTip !== targetSha) {
+  if (forIssuance && baseTip) {
     trustAnchorCommit = baseTip;
-    const mb = (gitOutput(['merge-base', '--end-of-options', baseTip, targetSha], absRoot) || '').trim();
+    const mb = baseTip === targetSha ? baseTip : (gitOutput(['merge-base', '--end-of-options', baseTip, targetSha], absRoot) || '').trim();
     orphanCommit = !mb;
-    ledgerBaseCommit = isMultiParent ? (parentOfTarget || mb) : mb;
+    ledgerBaseCommit = mb || parentOfTarget;
+  } else if (isMergedProtectedCommit) {
+    // Already-merged/protected commit (main, develop, or historical ancestor): anchor at targetSha's own first parent,
+    // independent of whichever local branch happens to be checked out.
+    trustAnchorCommit = parentOfTarget;
+    ledgerBaseCommit = parentOfTarget;
+  } else if (baseTip && baseTip !== targetSha) {
+    const mb = (gitOutput(['merge-base', '--end-of-options', baseTip, targetSha], absRoot) || '').trim();
+    if (mb === targetSha) {
+      // Historical/already-merged commit (ancestor of baseTip): anchor at targetSha's own parent, not future baseTip.
+      trustAnchorCommit = parentOfTarget;
+      ledgerBaseCommit = parentOfTarget;
+    } else {
+      trustAnchorCommit = baseTip;
+      orphanCommit = !mb;
+      ledgerBaseCommit = isMultiParent ? (parentOfTarget || mb) : mb;
+    }
   } else {
     trustAnchorCommit = parentOfTarget;
     ledgerBaseCommit = parentOfTarget;
@@ -686,7 +711,7 @@ function selectActiveAllowedSigners(trust, hmacKey) {
   return null;
 }
 
-export function verifyGateReceipt({ headSha = null, branch = null, repoRoot = '.' } = {}) {
+export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = null, repoRoot = '.' } = {}) {
   const chain = verifyAuditChain(repoRoot);
   if (!chain.valid) {
     return { valid: false, reason: `Audit hash chain corrupted: ${chain.error}` };
@@ -720,7 +745,7 @@ export function verifyGateReceipt({ headSha = null, branch = null, repoRoot = '.
   const effectiveBranch = branch && !['HEAD', 'develop', 'main', 'master'].includes(branch) ? String(branch).trim() : null;
   const targetTreeSha = computeContentTreeSha(targetSha, absRoot);
   const isMultiParent = Boolean((gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^2`], absRoot) || '').trim());
-  const trust = resolveReceiptTrustContext({ absRoot, targetSha, baseBranch: null, isMultiParent });
+  const trust = resolveReceiptTrustContext({ absRoot, targetSha, baseBranch, isMultiParent });
   const baseCommit = trust.ledgerBaseCommit;
   const baseChain = trust.baseChain;
 
