@@ -1,0 +1,123 @@
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { checkArchRings, patternMatchesPath } from '../../.agent/scripts/lib/arch.mjs';
+import { createTempGitRepo, git } from '../helpers/test-harness.mjs';
+
+const cleanups = [];
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()();
+});
+
+function makeTmpDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-arch-'));
+  cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+describe('Ring 1: lib/arch.mjs — Glob Matching & Concentric Clean Architecture Verification', () => {
+  it('matches exact paths, directory prefixes, single-segment * and globstar ** patterns', () => {
+    assert.equal(patternMatchesPath('src/core.mjs', './src/core.mjs'), true);
+    assert.equal(patternMatchesPath('src/domain', 'src/domain/user.mjs'), true);
+    assert.equal(patternMatchesPath('src/domain/', 'src/domain/user.mjs'), true);
+    assert.equal(patternMatchesPath('src/domain', 'src/domain-extra/user.mjs'), false);
+    assert.equal(patternMatchesPath('src/*.mjs', 'src/a.mjs'), true);
+    assert.equal(patternMatchesPath('src/*.mjs', 'src/sub/a.mjs'), false);
+    assert.equal(patternMatchesPath('src/**/*.mjs', 'src/sub/deep/a.mjs'), true);
+    assert.equal(patternMatchesPath('src/a+b(1).mjs', 'src/a+b(1).mjs'), true);
+  });
+
+  it('skips cleanly when policy or src root is absent, and fails closed on invalid policy JSON', () => {
+    const dir = makeTmpDir();
+    assert.equal(checkArchRings({ repoRoot: dir }).passed, true);
+
+    fs.mkdirSync(path.join(dir, '.archlens'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.archlens/policy.json'), '{ bad json', 'utf8');
+    const bad = checkArchRings({ repoRoot: dir });
+    assert.equal(bad.passed, false);
+    assert.equal(bad.violations[0].type, 'POLICY_PARSE_ERROR');
+
+    fs.writeFileSync(path.join(dir, '.archlens/policy.json'), JSON.stringify({ src: 'missing-src', levels: [] }), 'utf8');
+    assert.equal(checkArchRings({ repoRoot: dir }).passed, true);
+  });
+
+  it('detects layer inversions, unmapped modules, circular dependencies, dynamic imports, and ignores comments/URLs', () => {
+    const dir = makeTmpDir();
+    fs.mkdirSync(path.join(dir, '.archlens'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src/core'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src/app'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src/unmapped'), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(dir, '.archlens/policy.json'),
+      JSON.stringify({
+        src: 'src',
+        order: ['domain-core', 'application'],
+        levels: [['src/core/**'], ['src/app/**']]
+      }),
+      'utf8'
+    );
+
+    // Clean inward dependency + commented-out bad import + URL string literal
+    fs.writeFileSync(
+      path.join(dir, 'src/core/model.mjs'),
+      `// import '../app/service.mjs';\n/* import('../app/service.mjs') */\nexport const URL = 'https://sealit.dev/docs';\n`,
+      'utf8'
+    );
+    fs.writeFileSync(path.join(dir, 'src/app/service.mjs'), `import { URL } from '../core/model';\nexport const u = URL;\n`, 'utf8');
+    const clean = checkArchRings({ repoRoot: dir });
+    assert.equal(clean.passed, true, JSON.stringify(clean.violations));
+    assert.equal(clean.filesChecked, 2);
+
+    // Layer inversion via dynamic import + unmapped module + intra-ring cycle
+    fs.writeFileSync(
+      path.join(dir, 'src/core/model.mjs'),
+      `export const load = () => import('../app/service.mjs');\n`,
+      'utf8'
+    );
+    fs.writeFileSync(path.join(dir, 'src/app/a.mjs'), `import './b.mjs';\n`, 'utf8');
+    fs.writeFileSync(path.join(dir, 'src/app/b.mjs'), `import './a.mjs';\n`, 'utf8');
+    fs.writeFileSync(path.join(dir, 'src/unmapped/orphan.mjs'), `export const x = 1;\n`, 'utf8');
+
+    const bad = checkArchRings({ repoRoot: dir });
+    assert.equal(bad.passed, false);
+    const types = new Set(bad.violations.map((v) => v.type));
+    assert.equal(types.has('LAYER_VIOLATION'), true);
+    assert.equal(types.has('CYCLE_VIOLATION'), true);
+    assert.equal(types.has('UNMAPPED_MODULE'), true);
+  });
+
+  it('verifies concentric rings directly from immutable git commit objects (sha mode)', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    fs.mkdirSync(path.join(dir, '.archlens'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src/core'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src/app'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, '.archlens/policy.json'),
+      JSON.stringify({
+        src: 'src',
+        order: ['domain-core', 'application'],
+        levels: [['src/core/**'], ['src/app/**']]
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(dir, 'src/core/a.ts'), 'export const a = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'src/app/b.ts'), "import { a } from '../core/a.js';\nexport const b = a;\n", 'utf8');
+    git(dir, 'add', '.archlens/policy.json', 'src');
+    git(dir, 'commit', '-q', '-m', 'feat: valid rings');
+    const cleanSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+
+    const cleanRes = checkArchRings({ repoRoot: dir, sha: cleanSha });
+    assert.equal(cleanRes.passed, true, JSON.stringify(cleanRes.violations));
+    assert.equal(cleanRes.filesChecked, 2);
+
+    // Dirty working tree violation must NOT affect immutable cleanSha check
+    fs.writeFileSync(path.join(dir, 'src/core/a.ts'), "import '../app/b.js';\n", 'utf8');
+    assert.equal(checkArchRings({ repoRoot: dir, sha: cleanSha }).passed, true);
+    assert.equal(checkArchRings({ repoRoot: dir }).passed, false);
+  });
+});

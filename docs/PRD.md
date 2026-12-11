@@ -1,8 +1,8 @@
-# Product Requirements Document (PRD): `sealit` (v0.0.3)
+# Product Requirements Document (PRD): `sealit` (v0.0.4)
 
 ## 1. Meta & Traceability
 - **Product Title**: Sealit Alignment + Proof Kernel (`sealit` · [sealit.dev](https://sealit.dev))
-- **Version**: `0.0.3`
+- **Version**: `0.0.4`
 - **Constitutional Source of Truth**: [`PRODUCT.md`](../PRODUCT.md)
 - **Companion System Specification**: [`docs/SRS.md`](./SRS.md)
 - **Status**: `ACTIVE`

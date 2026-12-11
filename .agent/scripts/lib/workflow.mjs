@@ -98,6 +98,18 @@ function sanitizeRunsOn(runsOn) {
   return cleanStr(runsOn) || DEFAULT_CI_RUNS_ON;
 }
 
+function hasStrykerMutation(repoRoot = null) {
+  if (!repoRoot) return false;
+  if (fileExists(path.resolve(repoRoot, 'stryker.config.json'))) return true;
+  try {
+    const loaded = loadConfig(repoRoot);
+    const mods = Array.isArray(loaded.config?.modules) ? loaded.config.modules : [];
+    return mods.some((m) => /stryker/i.test(String(m?.commands?.mutation || '')));
+  } catch {
+    return false;
+  }
+}
+
 export function buildQualityGateWorkflow({
   runsOn = DEFAULT_CI_RUNS_ON,
   checkName = DEFAULT_QUALITY_GATE_CHECK,
@@ -109,6 +121,7 @@ export function buildQualityGateWorkflow({
   const nodeCache = detectNodeCache(repoRoot);
   const ownerRepo = Boolean(repoRoot && isEngineOwnerRepo({ repoRoot }));
   const detectedLangs = detectWorkflowLanguages(repoRoot, languages);
+  const useStrykerCache = hasStrykerMutation(repoRoot);
   // No npm lockfile: also disable setup-node's packageManager-driven auto caching (package.json is PR-controlled).
   const cacheLine = nodeCache ? `\n          cache: '${nodeCache}'` : '\n          package-manager-cache: false';
   const ownerGuardStep = ownerRepo
@@ -121,6 +134,28 @@ export function buildQualityGateWorkflow({
 `
     : '';
   const installSteps = buildPolyglotInstallSteps(detectedLangs, repoRoot);
+  const strykerRestoreStep = useStrykerCache
+    ? `\n\n      - name: Clean Untrusted Stryker Cache
+        run: rm -rf reports/stryker*-incremental.json
+
+      - name: Restore Stryker Incremental Cache
+        uses: actions/cache/restore@v4
+        with:
+          path: reports/stryker*-incremental.json
+          key: sealit-stryker-\${{ runner.os }}-\${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}-\${{ github.sha }}
+          restore-keys: |
+            sealit-stryker-\${{ runner.os }}-\${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}-
+            sealit-stryker-\${{ runner.os }}-develop-
+            sealit-stryker-\${{ runner.os }}-main-`
+    : '';
+  const strykerSaveStep = useStrykerCache
+    ? `\n\n      - name: Save Stryker Incremental Cache
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+        uses: actions/cache/save@v4
+        with:
+          path: reports/stryker*-incremental.json
+          key: sealit-stryker-\${{ runner.os }}-\${{ github.ref_name }}-\${{ github.sha }}`
+    : '';
   const gateStep = ownerRepo
     ? `      - name: Verify Universal Quality Gate & Hash-Chain Audit Ledger
         env:
@@ -249,9 +284,9 @@ ${ownerGuardStep}      - name: Block Unverified Fork Pull Requests
             node "$ENGINE_BIN" guard verify --sha "$PR_HEAD_SHA" --branch "$GITHUB_HEAD_REF"
           fi
 
-${installSteps}
+${installSteps}${strykerRestoreStep}
 
-${gateStep}
+${gateStep}${strykerSaveStep}
 `;
 }
 
@@ -261,6 +296,8 @@ function isLegacySealitWorkflow(raw = '', repoRoot = null) {
   const iVerify = raw.indexOf('Verify Signed Stage 7 Gate Receipt');
   const installMarkers = [
     'Install Dependencies',
+    'Clean Untrusted Stryker Cache',
+    'Restore Stryker Incremental Cache',
     'Setup Python Runtime',
     'Setup Go Runtime',
     'Setup Rust Toolchain',

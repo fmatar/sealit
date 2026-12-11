@@ -1,0 +1,182 @@
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  assertNoSymlinkAncestors,
+  fileExists,
+  normalizeTicketId,
+  parseCommandArgv,
+  parseEnvFile,
+  parseTicketId,
+  readFileSafe,
+  resolveInsideRepo,
+  runConfiguredCommand,
+  sameShaPrefix,
+  withFileLock,
+  writeFileAtomic
+} from '../../.agent/scripts/lib/io.mjs';
+
+const cleanups = [];
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()();
+});
+
+function makeTmpDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-io-'));
+  cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+describe('Ring 0: lib/io.mjs — Safe I/O, Lockfile, .env & Shell-Free Command Execution', () => {
+  it('handles fileExists, readFileSafe, ticket IDs, and sameShaPrefix edge cases', () => {
+    const dir = makeTmpDir();
+    const f = path.join(dir, 'sample.txt');
+    assert.equal(fileExists(f), false);
+    assert.equal(readFileSafe(f), null);
+    fs.writeFileSync(f, 'hello', 'utf8');
+    assert.equal(fileExists(f), true);
+    assert.equal(readFileSafe(f), 'hello');
+
+    assert.equal(normalizeTicketId(null), null);
+    assert.equal(normalizeTicketId(''), null);
+    assert.equal(normalizeTicketId('N/A'), null);
+    assert.equal(normalizeTicketId('#N/A'), null);
+    assert.equal(normalizeTicketId('  #42  '), '42');
+    assert.equal(normalizeTicketId('L-21'), 'L-21');
+
+    assert.equal(parseTicketId(null), null);
+    assert.equal(parseTicketId('#42'), 42);
+    assert.equal(parseTicketId('L-21'), 'L-21');
+
+    assert.equal(sameShaPrefix('HEAD', '1234567'), false);
+    assert.equal(sameShaPrefix('123456', '1234567890'), false);
+    assert.equal(sameShaPrefix('abcdef1', 'abcdef1234567890'), true);
+    assert.equal(sameShaPrefix('abcdef1234567890', 'abcdef1'), true);
+    assert.equal(sameShaPrefix('abcdef1', '9999999'), false);
+  });
+
+  it('blocks path traversal and symlink escapes in assertNoSymlinkAncestors & resolveInsideRepo', () => {
+    const dir = makeTmpDir();
+    const outside = makeTmpDir();
+
+    assert.equal(resolveInsideRepo(dir, 'nested/file.txt'), path.join(dir, 'nested/file.txt'));
+    assert.throws(() => resolveInsideRepo(dir, ''), (e) => e.code === 'OUTSIDE_REPO_PATH');
+    assert.throws(() => resolveInsideRepo(dir, '../escape.txt'), (e) => e.code === 'OUTSIDE_REPO_PATH');
+    assert.throws(() => assertNoSymlinkAncestors(dir, path.join(outside, 'x')), (e) => e.code === 'OUTSIDE_REPO_PATH');
+
+    const linkDir = path.join(dir, 'sym');
+    fs.symlinkSync(outside, linkDir);
+    assert.throws(() => resolveInsideRepo(dir, 'sym/file.txt'), (e) => e.code === 'OUTSIDE_REPO_PATH');
+    assert.throws(() => assertNoSymlinkAncestors(dir, linkDir), (e) => e.code === 'OUTSIDE_REPO_PATH');
+  });
+
+  it('writes atomically, preserves modes, replaces symlinks, and enforces lockfile exclusivity + stale reclaim', () => {
+    const dir = makeTmpDir();
+    const outside = makeTmpDir();
+    const outFile = path.join(outside, 'target.txt');
+    fs.writeFileSync(outFile, 'original', 'utf8');
+
+    const target = path.join(dir, 'sub/secret.key');
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.symlinkSync(outFile, target);
+
+    writeFileAtomic(target, 'new-secret', 0o600);
+    assert.equal(fs.lstatSync(target).isSymbolicLink(), false);
+    assert.equal(fs.readFileSync(target, 'utf8'), 'new-secret');
+    assert.equal(fs.readFileSync(outFile, 'utf8'), 'original');
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+    }
+
+    // Buffer write
+    writeFileAtomic(target, Buffer.from('buf-data'), 0o644);
+    assert.equal(fs.readFileSync(target, 'utf8'), 'buf-data');
+
+    // Lockfile normal acquire + release
+    const lockPath = path.join(dir, 'locks/test.lock');
+    const val = withFileLock(lockPath, () => {
+      assert.equal(fileExists(lockPath), true);
+      return 123;
+    });
+    assert.equal(val, 123);
+    assert.equal(fileExists(lockPath), false);
+
+    // Reclaims dead-PID stale lock automatically
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 99999999, createdAt: Date.now() }), 'utf8');
+    assert.equal(withFileLock(lockPath, () => 'reclaimed'), 'reclaimed');
+
+    // Reclaims corrupted stale lock by mtime
+    fs.writeFileSync(lockPath, 'not-json', 'utf8');
+    const oldTime = new Date(Date.now() - 60_000);
+    fs.utimesSync(lockPath, oldTime, oldTime);
+    assert.equal(withFileLock(lockPath, () => 'reclaimed-corrupt', { staleMs: 1000 }), 'reclaimed-corrupt');
+
+    // Live lock times out cleanly with FILE_LOCK_TIMEOUT
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), 'utf8');
+    assert.throws(
+      () => withFileLock(lockPath, () => 'never', { timeoutMs: 40, staleMs: 60_000 }),
+      (e) => e.code === 'FILE_LOCK_TIMEOUT'
+    );
+    fs.unlinkSync(lockPath);
+  });
+
+  it('parses .env files accurately (quotes, export prefix, inline comments, CRLF)', () => {
+    const dir = makeTmpDir();
+    assert.deepEqual(parseEnvFile(dir), {});
+
+    fs.writeFileSync(
+      path.join(dir, '.env'),
+      [
+        '# leading comment',
+        'INVALID_LINE_NO_EQ',
+        'export FOO="bar baz"',
+        "SINGLE='hello # not comment'",
+        'PLAIN=value # trailing comment',
+        'EMPTY_VAL=',
+        '=missing_key'
+      ].join('\r\n'),
+      'utf8'
+    );
+
+    assert.deepEqual(parseEnvFile(dir), {
+      FOO: 'bar baz',
+      SINGLE: 'hello # not comment',
+      PLAIN: 'value',
+      EMPTY_VAL: ''
+    });
+  });
+
+  it('parses shell-free argv commands, rejects shell operators, and strips nested test env vars', () => {
+    assert.deepEqual(parseCommandArgv(['node', '-e', '1']), { file: 'node', args: ['-e', '1'] });
+    assert.deepEqual(parseCommandArgv('node -e "hello \\"world\\"" \'a b\' foo\\ bar'), {
+      file: 'node',
+      args: ['-e', 'hello "world"', 'a b', 'foo bar']
+    });
+
+    for (const bad of [
+      '',
+      '   ',
+      [],
+      ['  '],
+      'echo a; rm -rf /',
+      'echo a | cat',
+      'echo a && echo b',
+      'echo a > out.txt',
+      'echo `whoami`',
+      'echo $(whoami)',
+      'echo "hi $(whoami)"',
+      'echo "hi `whoami`"',
+      'echo "unterminated',
+      "echo 'unterminated"
+    ]) {
+      assert.throws(() => parseCommandArgv(bad), `Expected parseCommandArgv to reject: ${JSON.stringify(bad)}`);
+    }
+
+    const out = runConfiguredCommand([process.execPath, '-e', 'process.stdout.write(JSON.stringify({ ctx: process.env.NODE_TEST_CONTEXT || null }))'], {
+      encoding: 'utf8'
+    });
+    assert.deepEqual(JSON.parse(out), { ctx: null });
+  });
+});

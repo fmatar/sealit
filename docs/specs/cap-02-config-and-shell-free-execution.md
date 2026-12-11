@@ -1,7 +1,7 @@
 # CAP-02: Schema-Validated Configuration & Shell-Free Command Execution
 
 - **Capability ID**: `CAP-02`
-- **Governing Modules**: `.agent/scripts/lib/stack.mjs` (Ring 0), `.agent/scripts/lib/config.mjs` (Ring 0), `.agent/scripts/lib/git.mjs` (Ring 0), `.agent/schemas/sealit-config.schema.json`
+- **Governing Modules**: `.agent/scripts/lib/io.mjs` (Ring 0), `.agent/scripts/lib/stack.mjs` (Ring 0), `.agent/scripts/lib/config.mjs` (Ring 0), `.agent/scripts/lib/git.mjs` (Ring 0), `.agent/schemas/sealit-config.schema.json`
 - **Enforced Invariants**: `INV-02`, `INV-04`
 
 ## 1. Inputs
