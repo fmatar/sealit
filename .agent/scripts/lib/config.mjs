@@ -623,13 +623,34 @@ export function loadEffectivePolicy({ repoRoot = '.', baseSha = null, headSha = 
     ? changedPaths
     : readChangeSet({ baseSha, headSha, source: headSha ? 'commit' : 'worktree', repoRoot }).paths;
   const isOwner = isEngineOwnerRepo({ repoRoot, baseSha });
-  const WORKFLOW_GOV_RE = /^\.github\/workflows\/(?:sealit-quality-gate|sdlc-quality-gate|release)\.ya?ml$/i;
+  const WORKFLOW_GOV_RE = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
   for (const p of diffPaths) {
     const normP = String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
     if (normP === '.agent/allowed_signers' || WORKFLOW_GOV_RE.test(normP) || (!isOwner && isVendoredEnginePath(normP))) addTrigger(normP);
   }
 
-  // Flag GATE_POLICY_DRIFT when any package.json script invoked by configured gate commands is mutated
+  // Flag GATE_POLICY_DRIFT when any package.json script (or pre/post lifecycle hook / transitive sub-script) invoked by gate commands is mutated
+  const PM_NAMES = new Set(['npm', 'pnpm', 'yarn', 'bun']);
+  const PM_NON_SCRIPT_SUBS = new Set(['install', 'ci', 'i', 'add', 'remove', 'exec', 'dlx', 'x', 'create', 'init', 'publish', 'pack', 'audit', 'config', 'version', 'cache', 'why', 'list', 'ls']);
+  const extractPmScripts = (tokens) => {
+    const found = new Set();
+    for (let i = 0; i < tokens.length; i++) {
+      const pm = path.posix.basename(String(tokens[i] || '').replace(/\\/g, '/')).toLowerCase().replace(/\.(?:cmd|exe)$/i, '');
+      if (!PM_NAMES.has(pm)) continue;
+      let j = i + 1;
+      while (j < tokens.length && tokens[j].startsWith('-')) j++;
+      const sub = tokens[j];
+      if (!sub) continue;
+      if ((sub === 'test' || sub === 't' || sub === 'tst') && pm !== 'bun') found.add('test');
+      else if (sub === 'run' || sub === 'run-script') {
+        const s = tokens.slice(j + 1).find((a) => a && !a.startsWith('-'));
+        if (s) found.add(s);
+      } else if ((pm === 'yarn' || pm === 'pnpm') && !PM_NON_SCRIPT_SUBS.has(sub)) {
+        found.add(sub);
+      }
+    }
+    return found;
+  };
   const refsByPkg = new Map();
   for (const mod of [...baseModList, ...headModList]) {
     const dir = normModDir(mod.path);
@@ -639,15 +660,10 @@ export function loadEffectivePolicy({ repoRoot = '.', baseSha = null, headSha = 
       if (!cmdSpec) continue;
       let parsedCmd;
       try { parsedCmd = parseCommandArgv(cmdSpec); } catch { continue; }
-      const pm = path.basename(parsedCmd.file).toLowerCase();
-      if (!['npm', 'pnpm', 'yarn', 'bun'].includes(pm)) continue;
-      const args = parsedCmd.args;
-      let scriptName = null;
-      if (args[0] === 'test' && pm !== 'bun') scriptName = 'test';
-      else if (args[0] === 'run' || args[0] === 'run-script') scriptName = args.slice(1).find((a) => a && !a.startsWith('-')) || null;
-      if (scriptName) {
+      const sNames = extractPmScripts([parsedCmd.file, ...parsedCmd.args]);
+      if (sNames.size > 0) {
         if (!refsByPkg.has(pkgRel)) refsByPkg.set(pkgRel, new Set());
-        refsByPkg.get(pkgRel).add(scriptName);
+        for (const s of sNames) refsByPkg.get(pkgRel).add(s);
       }
     }
   }
@@ -662,7 +678,24 @@ export function loadEffectivePolicy({ repoRoot = '.', baseSha = null, headSha = 
       const bPkg = parseJsonSafe(pkgBlobs.get(`${baseSha}:${pkgRel}`) ?? null);
       const hPkg = parseJsonSafe(headSha ? pkgBlobs.get(`${headSha}:${pkgRel}`) ?? null : safeReadWorktree(pkgRel));
       if (!bPkg.ok || !hPkg.ok) { addTrigger(pkgRel); continue; }
-      for (const sName of refsByPkg.get(pkgRel)) {
+      const watched = new Set(['preinstall', 'install', 'postinstall', 'prepare']);
+      const queue = [...refsByPkg.get(pkgRel)];
+      while (queue.length > 0) {
+        const s = queue.shift();
+        if (watched.has(s)) continue;
+        watched.add(s);
+        watched.add(`pre${s}`);
+        watched.add(`post${s}`);
+        for (const body of [bPkg.value.scripts?.[s], hPkg.value.scripts?.[s]]) {
+          if (typeof body !== 'string') continue;
+          const mAll = body.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+(?:-[A-Za-z-]+\s+)*(?:(?:run|run-script)\s+)?([A-Za-z0-9:._-]+)/g);
+          for (const m of mAll) {
+            const sub = m[1] === 't' || m[1] === 'tst' ? 'test' : m[1];
+            if (sub && !PM_NON_SCRIPT_SUBS.has(sub) && !watched.has(sub)) queue.push(sub);
+          }
+        }
+      }
+      for (const sName of watched) {
         if ((bPkg.value.scripts?.[sName] ?? null) !== (hPkg.value.scripts?.[sName] ?? null)) {
           addTrigger(pkgRel);
           break;

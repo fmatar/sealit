@@ -18,7 +18,7 @@ import {
 
 export function isTestFilePath(relPath = '') {
   const norm = String(relPath || '').replace(/\\/g, '/');
-  return /(?:^|\/)(?:tests|__tests__)\/|^(?:test|spec)\/|\.(?:test|spec)\.[A-Za-z0-9]+$|_test\.(?:go|py|rs)$/i.test(norm);
+  return /(?:^|\/)(?:tests|__tests__)\/|^(?:test|spec)\/|(?:^|\/)src\/test\/(?:java|kotlin)\/|(?:^|\/)(?:packages|apps|services|modules)\/[^/]+\/(?:test|spec)\/|\.(?:test|spec)\.[A-Za-z0-9]+$|(?:Test|Tests|IT)\.(?:java|kt)$|_test\.(?:go|py|rs)$/i.test(norm);
 }
 
 export function isTrackableSourceFile(relPath = '') {
@@ -29,12 +29,12 @@ export function isTrackableSourceFile(relPath = '') {
 }
 
 function isExecutableSourceLine(lineText = '') {
-  const t = String(lineText || '').trim();
-  if (!t) return false;
-  if (t.startsWith('//') || t.startsWith('#') || t.startsWith('/*') || t.startsWith('*') || t.startsWith('*/')) return false;
-  if (/^[{}()[\];,]+$/.test(t)) return false;
-  if (/^(?:import|export\s+(?:type|interface|declare)|type\s+\w+|interface\s+\w+|declare\s+|package\s+\w+|from\s+\S+\s+import)\b/.test(t) && !t.includes('=>') && !t.includes('=')) return false;
-  if (/^(?:readonly\s+)?[A-Za-z_$][\w$]*\??\s*:\s*[^=]+;?\s*$/.test(t) && !t.includes('=>')) return false;
+  const stripped = String(lineText || '').replace(/\/\*[\s\S]*?\*\//g, '').trim();
+  if (!stripped) return false;
+  if (stripped.startsWith('//') || stripped.startsWith('#') || stripped.startsWith('/*') || stripped.startsWith('*') || stripped.startsWith('*/')) return false;
+  if (/^[{}()[\];,]+$/.test(stripped)) return false;
+  if (/^(?:import|export\s+(?:type|interface|declare)|type\s+\w+|interface\s+\w+|declare\s+|package\s+\w+|from\s+\S+\s+import)\b/.test(stripped) && !stripped.includes('=>') && !stripped.includes('=')) return false;
+  if (/^(?:readonly\s+)?[A-Za-z_$][\w$]*\??\s*:\s*[A-Za-z_$[{\s"'|&<>.,?[\]]+;?\s*$/.test(stripped) && !/[=()]/.test(stripped)) return false;
   return true;
 }
 
@@ -119,6 +119,7 @@ function extractAddedLinesByFile(diffMap) {
     let curNewLine = 0;
     let inHunk = false;
     for (const line of lines) {
+      if (line.startsWith('diff --git ')) { inHunk = false; continue; }
       const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
       if (hunk) {
         curNewLine = Number(hunk[1]);
@@ -126,10 +127,10 @@ function extractAddedLinesByFile(diffMap) {
         continue;
       }
       if (!inHunk) continue;
-      if (line.startsWith('+') && !line.startsWith('+++')) {
+      if (line.startsWith('+')) {
         lineMap.set(curNewLine, line.slice(1));
         curNewLine++;
-      } else if (line.startsWith('-') && !line.startsWith('---')) {
+      } else if (line.startsWith('-')) {
         // deleted line does not advance new file line counter
       } else if (line.startsWith(' ')) {
         curNewLine++;
@@ -707,8 +708,9 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
         if (status === 'CompileError') continue;
         if (status === 'Ignored') {
           const mutIdentity = formatMutantIdentity(mut);
+          const isStaticIgnored = mut.static === true || /^Static mutant\b/i.test(String(mut.statusReason || ''));
           if (mutIdentity && exemptSet.has(`${relFile}::${mutIdentity}`)) exempted++;
-          else if (/disable|ignore/i.test(String(mut.statusReason || '')) || !mut.statusReason) ignored++;
+          else if (!isStaticIgnored) ignored++;
           continue;
         }
         const mutIdentity = formatMutantIdentity(mut);

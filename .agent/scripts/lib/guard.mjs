@@ -471,7 +471,7 @@ export function verifyMergeGuard({ targetBranch = null, sourceBranch = null, sou
   const normSourceBranch = resolvedBranch ? String(resolvedBranch).replace(/^refs\/(?:heads|remotes\/origin)\//, '').replace(/^origin\//, '') : null;
 
   if ((targetLower === 'main' || targetLower === 'master') && hasDevelopBranch(repoRoot)) {
-    if (resolvedBranch && resolvedBranch !== 'develop' && resolvedBranch !== 'origin/develop') {
+    if (normSourceBranch && normSourceBranch !== 'develop') {
       return {
         allowed: false,
         layer: 'LAYER_3_GIT_FLOW_BRANCH_POLICY',

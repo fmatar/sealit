@@ -112,7 +112,7 @@ sealit-verify:
     - apk add --no-cache git openssh-client
     - git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" "+refs/heads/develop:refs/remotes/origin/develop" || git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - |
-      if [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ] && git show-ref --verify --quiet refs/remotes/origin/develop && [ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" != "develop" ]; then
+      if { [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ] || [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "master" ]; } && git show-ref --verify --quiet refs/remotes/origin/develop && [ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" != "develop" ]; then
         echo "Merge requests targeting main must originate from develop." && exit 1
       fi
       TRUSTED_DIR="/tmp/trusted-sealit" && mkdir -p "$TRUSTED_DIR"

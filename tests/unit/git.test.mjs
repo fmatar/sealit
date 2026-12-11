@@ -724,6 +724,8 @@ describe('Ring 0: lib/git.mjs', () => {
     assert.equal(fm.id, 'ADR-050');
     assert.equal(fm.title, 'foo --- bar');
     assert.deepEqual(fm.files, ['docs/specs/a.md', 'docs/specs/b.md']);
+    const { frontmatter: fmZero } = parseFrontmatter('---\nid: ADR-051\nfiles:\n- PRODUCT.md\n- docs/PRD.md\n---\n');
+    assert.deepEqual(fmZero.files, ['PRODUCT.md', 'docs/PRD.md']);
 
     // PURE_DOC_ALLOW_RE permits LICENSE.txt / SECURITY.md but rejects LICENSE.js / SECURITY.mjs / README.mdx
     assert.equal(isDocsOnlyDiff({ entries: [{ path: 'LICENSE.txt', status: 'M', oldMode: '100644', newMode: '100644' }] }), true);

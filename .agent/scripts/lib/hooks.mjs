@@ -175,10 +175,16 @@ export function mergeHookContent(existingRaw, sub) {
   return { content: merged.endsWith('\n') ? merged : `${merged}\n`, chained: true };
 }
 
+function isUnderDir(candidate, base) {
+  const c = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
+  const b = process.platform === 'win32' ? base.toLowerCase() : base;
+  return c === b || c.startsWith(b + path.sep);
+}
+
 function assertSafeHooksDir(absRoot, hooksDir, fsImpl = fs) {
   const absHooks = path.resolve(hooksDir);
   const commonRoot = resolveGitCommonRepoRoot(absRoot);
-  const insideKnownRepo = [...new Set([absRoot, commonRoot])].some((base) => absHooks === base || absHooks.startsWith(base + path.sep));
+  const insideKnownRepo = [...new Set([absRoot, commonRoot])].some((base) => isUnderDir(absHooks, base));
   if (!insideKnownRepo) {
     const err = new Error(
       `Refusing to modify hooks directory '${absHooks}' outside repository root (likely global core.hooksPath). Set a repo-local hooks dir first: git config --local core.hooksPath .git/hooks`
@@ -187,9 +193,7 @@ function assertSafeHooksDir(absRoot, hooksDir, fsImpl = fs) {
     throw err;
   }
   for (const base of new Set([absRoot, commonRoot])) {
-    if (absHooks === base || absHooks.startsWith(base + path.sep)) {
-      assertNoSymlinkAncestors(base, absHooks);
-    }
+    if (isUnderDir(absHooks, base)) assertNoSymlinkAncestors(base, absHooks);
   }
   try {
     if (fsImpl.lstatSync && fsImpl.lstatSync(absHooks).isSymbolicLink()) {

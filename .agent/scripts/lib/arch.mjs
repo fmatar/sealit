@@ -30,6 +30,7 @@ const REGEX_PRECEDING_KEYWORDS = new Set(['return', 'case', 'throw', 'in', 'of',
 function tokenizeJsForImports(source) {
   const s = String(source || '');
   const tokens = [];
+  const tplBraceStack = [];
   let i = 0;
   const canStartRegex = () => {
     if (tokens.length === 0) return true;
@@ -37,6 +38,25 @@ function tokenizeJsForImports(source) {
     if (prev.type === 'id') return REGEX_PRECEDING_KEYWORDS.has(prev.value);
     if (prev.type === 'punct') return !')]}'.includes(prev.value);
     return false;
+  };
+  const scanTemplateChunk = (isStart) => {
+    let val = '';
+    while (i < s.length) {
+      if (s[i] === '\\') { val += s[i + 1] || ''; i += 2; continue; }
+      if (s[i] === '$' && s[i + 1] === '{') {
+        i += 2;
+        tplBraceStack.push(0);
+        tokens.push({ type: 'tpl', value: val });
+        return;
+      }
+      if (s[i] === '`') {
+        i++;
+        tokens.push({ type: isStart ? 'str' : 'tpl', value: val });
+        return;
+      }
+      val += s[i++];
+    }
+    tokens.push({ type: isStart ? 'str' : 'tpl', value: val });
   };
   while (i < s.length) {
     const ch = s[i];
@@ -67,28 +87,45 @@ function tokenizeJsForImports(source) {
       tokens.push({ type: 'regex', value: '' });
       continue;
     }
-    if (ch === "'" || ch === '"' || ch === '`') {
+    if (ch === '`') { i++; scanTemplateChunk(true); continue; }
+    if (ch === "'" || ch === '"') {
       const quote = ch;
       let val = '';
-      let dynamic = false;
       i++;
       while (i < s.length) {
         if (s[i] === '\\') { val += s[i + 1] || ''; i += 2; continue; }
-        if (quote === '`' && s[i] === '$' && s[i + 1] === '{') {
-          dynamic = true;
-          i += 2;
-          let depth = 1;
-          while (i < s.length && depth > 0) {
-            if (s[i] === '{') depth++;
-            else if (s[i] === '}') depth--;
-            i++;
-          }
-          continue;
-        }
         if (s[i] === quote) { i++; break; }
         val += s[i++];
       }
-      tokens.push({ type: dynamic ? 'tpl' : 'str', value: val });
+      tokens.push({ type: 'str', value: val });
+      continue;
+    }
+    if (ch === '{' && tplBraceStack.length > 0) {
+      tplBraceStack[tplBraceStack.length - 1]++;
+      tokens.push({ type: 'punct', value: ch });
+      i++;
+      continue;
+    }
+    if (ch === '}' && tplBraceStack.length > 0) {
+      if (tplBraceStack[tplBraceStack.length - 1] === 0) {
+        tplBraceStack.pop();
+        i++;
+        scanTemplateChunk(false);
+        continue;
+      }
+      tplBraceStack[tplBraceStack.length - 1]--;
+      tokens.push({ type: 'punct', value: ch });
+      i++;
+      continue;
+    }
+    if (/[0-9]/.test(ch) || (ch === '.' && next && /[0-9]/.test(next))) {
+      let j = i + 1;
+      while (j < s.length && /[0-9A-Za-z_.]/.test(s[j])) {
+        if ((s[j] === 'e' || s[j] === 'E') && (s[j + 1] === '+' || s[j + 1] === '-')) j += 2;
+        else j++;
+      }
+      tokens.push({ type: 'num', value: s.slice(i, j) });
+      i = j;
       continue;
     }
     if (/[A-Za-z_$]/.test(ch)) {

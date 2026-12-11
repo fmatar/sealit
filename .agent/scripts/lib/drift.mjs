@@ -357,7 +357,7 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
   const archPolicyRel = String(effPolicy.config?.archlens?.policyPath || '.archlens/policy.json').replace(/\\/g, '/').replace(/^\.\//, '');
   const contractErrors = [];
   const DELETED_GOVERNANCE_RE =
-    /^(?:PRODUCT\.md|docs\/PRD\.md|docs\/SRS\.md|docs\/specs\/.+\.md|docs\/adr\/(?:ADR-\d+[^/]*|\d+-[^/]+)\.md|docs\/AUDIT_CHAIN\.jsonl|\.archlens\/policy\.json|\.agent\/allowed_signers|\.github\/workflows\/(?:sealit-quality-gate|sdlc-quality-gate|release)\.ya?ml)$|(?:^|\/)(?:package\.json|Cargo\.toml|pyproject\.toml|requirements[^/]*\.txt|go\.mod|pom\.xml|build\.gradle(?:\.kts)?|prisma\/schema\.prisma)$|\.(?:sql|graphql|proto)$|(?:openapi|swagger).*\.(?:json|ya?ml)$/i;
+    /^(?:PRODUCT\.md|docs\/PRD\.md|docs\/SRS\.md|docs\/specs\/.+\.md|docs\/adr\/(?:ADR-\d+[^/]*|\d+-[^/]+)\.md|docs\/AUDIT_CHAIN\.jsonl|\.archlens\/policy\.json|\.agent\/allowed_signers|\.github\/workflows\/[^/]+\.ya?ml)$|(?:^|\/)(?:package\.json|Cargo\.toml|pyproject\.toml|requirements[^/]*\.txt|go\.mod|pom\.xml|build\.gradle(?:\.kts)?|prisma\/schema\.prisma)$|\.(?:sql|graphql|proto)$|(?:openapi|swagger).*\.(?:json|ya?ml)$/i;
 
   const activeEntries = cs.entries.filter((e) => e.status !== 'D' && e.newMode !== '160000');
   const needsCurBlob = (p) => p === 'PRODUCT.md' || /(?:^|\/)package\.json$/.test(p) || /(?:openapi|swagger).*\.(?:json|ya?ml)$/i.test(p);

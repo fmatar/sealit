@@ -1099,5 +1099,33 @@ describe('Ring 2: lib/measure.mjs', () => {
     });
     assert.equal(scanRes.passed, false);
     assert.ok(scanRes.secretViolations.length >= 4, JSON.stringify(scanRes.secretViolations));
+
+    // Round-2 R2-8 & R2-9: 1 Killed + 1 Ignored in diff-scoped run still fails with diff-ignored-mutants; exit code 2 (cargo mutants / mutmut) with survived mutants evaluates score
+    fs.unlinkSync(crashScript);
+    git(dir, 'checkout', '-q', '-b', 'feat/r2-mut', 'develop');
+    fs.writeFileSync(path.join(dir, 'src/a.mjs'), 'export const a = 1;\nexport const b = 2;\n', 'utf8');
+    git(dir, 'add', 'src/a.mjs');
+    git(dir, 'commit', '-q', '-m', 'feat: r2 mut');
+    const mockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-r2-mut-'));
+    cleanups.push(() => fs.rmSync(mockDir, { recursive: true, force: true }));
+    const mixedScript = path.join(mockDir, 'mixed-stryker.mjs');
+    fs.writeFileSync(
+      mixedScript,
+      `import fs from 'node:fs'; fs.mkdirSync('reports/mutation', { recursive: true }); fs.writeFileSync('reports/mutation/mutation.json', JSON.stringify({ files: { 'src/a.mjs': { mutants: [{ id: '1', status: 'Killed', location: { start: { line: 1 } } }, { id: '2', status: 'Ignored', statusReason: 'perf', location: { start: { line: 2 } } }] } } }));\n`,
+      'utf8'
+    );
+    const mixedRes = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} ${mixedScript}` }, thresholds: { mutationScore: 50 } }, { baseBranch: 'develop' });
+    assert.equal(mixedRes.passed, false);
+    assert.equal(mixedRes.status, 'diff-ignored-mutants');
+
+    const exit2Script = path.join(mockDir, 'exit2-mut.mjs');
+    fs.writeFileSync(
+      exit2Script,
+      `import fs from 'node:fs'; fs.mkdirSync('reports/mutation', { recursive: true }); fs.writeFileSync('reports/mutation/mutation.json', JSON.stringify({ files: { 'src/a.mjs': { mutants: [{ id: '1', status: 'Killed', location: { start: { line: 1 } } }, { id: '2', status: 'Killed', location: { start: { line: 2 } } }, { id: '3', status: 'Survived', location: { start: { line: 2 } } }] } } })); process.exit(2);\n`,
+      'utf8'
+    );
+    const exit2Res = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} ${exit2Script}` }, thresholds: { mutationScore: 60 } }, { full: true });
+    assert.equal(exit2Res.passed, true);
+    assert.equal(exit2Res.status, 'measured');
   });
 });

@@ -563,7 +563,7 @@ export function parseFrontmatter(markdown = '') {
   const listKey = new Set();
   let curKey = null;
   for (const line of rawYaml.split('\n')) {
-    const itemMatch = curKey && /^\s+-\s+(.+)$/.exec(line);
+    const itemMatch = curKey && /^\s*-\s+(.+)$/.exec(line);
     if (itemMatch) {
       let itemVal = itemMatch[1].trim();
       if ((itemVal.startsWith("'") && itemVal.endsWith("'") && itemVal.length >= 2) || (itemVal.startsWith('"') && itemVal.endsWith('"') && itemVal.length >= 2)) {

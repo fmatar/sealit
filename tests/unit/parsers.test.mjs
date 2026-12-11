@@ -531,5 +531,41 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
     assert.equal(pyMut.killed, 9); // 8 killed + 1 timeout
     assert.equal(pyMut.survived, 1);
     assert.equal(pyMut.score, 90);
+
+    // Round-2 R2-5..R2-8: JVM/monorepo test paths, ++ line shift, /* */ unimported bypass, Stryker custom disable reason vs Static mutant
+    assert.equal(isTestFilePath('src/test/java/com/acme/BillingTest.java'), true);
+    assert.equal(isTestFilePath('src/test/kotlin/com/acme/BillingTest.kt'), true);
+    assert.equal(isTestFilePath('packages/api/test/helper.ts'), true);
+
+    const ppDir = setupBranchWithFile('src/inc.mjs', 'let c = 0;\n++c;\nexport const u = 1;\n');
+    fs.mkdirSync(path.join(ppDir, 'coverage'), { recursive: true });
+    fs.writeFileSync(path.join(ppDir, 'coverage/lcov.info'), 'SF:src/inc.mjs\nDA:1,1\nDA:2,1\nDA:3,0\nLF:3\nLH:2\nend_of_record\n', 'utf8');
+    const ppCov = parseCoverageReport(ppDir, { name: 'js', path: '.', commands: { coverageFile: 'coverage/lcov.info' }, thresholds: { diffCoverage: 85 } });
+    assert.equal(ppCov.passed, false);
+    assert.ok(ppCov.diffLineCoverage < 70, `Expected ~66.7%, got ${ppCov.diffLineCoverage}`);
+
+    const cmtBypassDir = setupBranchWithFile('src/stealth.mjs', '/* */ export function steal(x) { return x + 1; }\na: steal(1);\n');
+    fs.mkdirSync(path.join(cmtBypassDir, 'coverage'), { recursive: true });
+    fs.writeFileSync(path.join(cmtBypassDir, 'coverage/lcov.info'), 'SF:src/other.mjs\nDA:1,1\nLF:1\nLH:1\nend_of_record\n', 'utf8');
+    const cmtCov = parseCoverageReport(cmtBypassDir, { name: 'js', path: '.', commands: { coverageFile: 'coverage/lcov.info' }, thresholds: { diffCoverage: 85 } });
+    assert.equal(cmtCov.passed, false);
+    assert.equal(cmtCov.diffLineCoverage, 0);
+
+    fs.writeFileSync(
+      path.join(mutDir, 'reports/mutation/mutation.json'),
+      JSON.stringify({
+        files: {
+          'src/calc.mjs': {
+            mutants: [
+              { id: '1', mutatorName: 'ArithmeticOperator', status: 'Ignored', statusReason: 'perf', location: { start: { line: 2 }, end: { line: 2 } } },
+              { id: '2', mutatorName: 'StringLiteral', status: 'Ignored', statusReason: 'Static mutant (and "ignoreStatic" was enabled)', location: { start: { line: 1 }, end: { line: 1 } } }
+            ]
+          }
+        }
+      }),
+      'utf8'
+    );
+    const customIgn = parseMutationReport(mutDir, { path: '.', thresholds: { mutationScore: 50 } }, { targets: ['src/calc.mjs:1-3'] });
+    assert.equal(customIgn.ignored, 1, 'custom disable reason must count as ignored while Static mutant must not');
   });
 });

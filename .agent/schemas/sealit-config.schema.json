@@ -50,7 +50,7 @@
         "properties": {
           "name": { "type": "string", "minLength": 1, "pattern": "\\S" },
           "path": { "type": "string", "minLength": 1, "pattern": "\\S" },
-          "language": { "type": "string" },
+          "language": { "type": "string", "minLength": 1, "pattern": "\\S" },
           "stack": { "type": "string", "deprecated": true },
           "commands": {
             "type": "object",

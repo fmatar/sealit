@@ -237,17 +237,55 @@ export function parseEnvFile(repoRoot = '.') {
 }
 
 const SHELL_EXECUTABLES = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish', 'cmd', 'cmd.exe', 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe']);
+const ENV_VALUE_FLAGS = new Set(['-u', '--unset', '-C', '--chdir', '-P', '-a', '--argv0', '--default-signal', '--ignore-signal', '--block-signal']);
+const WRAPPER_EXECUTABLES = new Set(['command', 'nohup', 'exec']);
+
+function baseExecName(file) {
+  return path.posix.basename(String(file || '').replace(/\\/g, '/')).toLowerCase();
+}
 
 function assertNotShellInvocation(file, args, rawSpec) {
-  const base = path.basename(String(file || '')).toLowerCase();
-  if (SHELL_EXECUTABLES.has(base)) {
-    throw new Error(`Refusing shell interpreter '${file}' in configuration ('${rawSpec}'): invoke the target binary directly without a shell (INV-04).`);
-  }
-  if (base === 'env' && args.length > 0) {
-    const firstCmd = args.find((a) => a && !a.startsWith('-') && !a.includes('='));
-    if (firstCmd && SHELL_EXECUTABLES.has(path.basename(firstCmd).toLowerCase())) {
-      throw new Error(`Refusing shell interpreter '${firstCmd}' via env in configuration ('${rawSpec}'): invoke the target binary directly (INV-04).`);
+  let curFile = file;
+  let curArgs = args;
+  for (let depth = 0; depth < 8; depth++) {
+    const base = baseExecName(curFile);
+    if (SHELL_EXECUTABLES.has(base)) {
+      throw new Error(`Refusing shell interpreter '${curFile}' in configuration ('${rawSpec}'): invoke the target binary directly without a shell (INV-04).`);
     }
+    if (base === 'env') {
+      let i = 0;
+      while (i < curArgs.length) {
+        const a = curArgs[i];
+        if (a === '--') { i++; break; }
+        if (a === '-S' || a.startsWith('-S') || a === '--split-string' || a.startsWith('--split-string=')) {
+          throw new Error(`Refusing 'env -S' split-string invocation in configuration ('${rawSpec}'): invoke the target binary directly (INV-04).`);
+        }
+        if (ENV_VALUE_FLAGS.has(a)) { i += 2; continue; }
+        if (a.startsWith('-') || a.includes('=')) { i++; continue; }
+        break;
+      }
+      if (i >= curArgs.length) return;
+      curFile = curArgs[i];
+      curArgs = curArgs.slice(i + 1);
+      continue;
+    }
+    if (WRAPPER_EXECUTABLES.has(base) || base === 'nice' || base === 'timeout') {
+      let i = 0;
+      while (i < curArgs.length) {
+        const a = curArgs[i];
+        if (a === '--') { i++; break; }
+        if (base === 'nice' && (a === '-n' || a === '--adjustment')) { i += 2; continue; }
+        if (base === 'timeout' && (a === '-k' || a === '-s' || a === '--kill-after' || a === '--signal')) { i += 2; continue; }
+        if (a.startsWith('-')) { i++; continue; }
+        if (base === 'timeout') { i++; break; } // skip duration positional
+        break;
+      }
+      if (i >= curArgs.length) return;
+      curFile = curArgs[i];
+      curArgs = curArgs.slice(i + 1);
+      continue;
+    }
+    return;
   }
 }
 
@@ -332,7 +370,7 @@ export function parseCommandArgv(cmdSpec) {
 export function resolveWindowsNodeBin(file, args, cwd, platform = process.platform) {
   if (platform !== 'win32') return { file, args };
   const norm = file.replace(/\\/g, '/');
-  if (norm === 'npm' && process.env.npm_execpath && fileExists(process.env.npm_execpath)) {
+  if (norm === 'npm' && process.env.npm_execpath && /npm/i.test(path.basename(process.env.npm_execpath)) && fileExists(process.env.npm_execpath)) {
     return { file: process.execPath, args: [process.env.npm_execpath, ...args] };
   }
   if (norm.startsWith('./node_modules/.bin/') || norm.startsWith('node_modules/.bin/')) {

@@ -7,7 +7,7 @@ description: "Use when changing PRODUCT.md, docs/specs/, .archlens/policy.json, 
 
 ## When to use / When NOT to use
 - **Use when** `sealit drift` reports undeclared drift, before modifying `PRODUCT.md`, `docs/PRD.md`, `docs/SRS.md`, `docs/specs/*.md`, `.archlens/policy.json`, gate policy files, structural manifest dependencies (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, `pom.xml`), DB schemas, or OpenAPI/GraphQL/Protobuf contracts, or when locking a non-obvious architectural trade-off.
-- **Not for** easily reversible internal refactors within existing ring boundaries or non-structural `package.json` metadata edits (`version`, `scripts`, `files`).
+- **Not for** easily reversible internal refactors within existing ring boundaries or non-structural `package.json` metadata edits (`version`, unrelated `scripts`, `files`).
 
 ## Kernel check
 Check for `.agent/sealit-config.json`:

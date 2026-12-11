@@ -157,5 +157,23 @@ describe('Ring 1: lib/arch.mjs — Glob Matching & Concentric Clean Architecture
     assert.equal(bad.passed, false);
     assert.ok(bad.violations.some((v) => v.toFile === 'src/adapters/user.service.ts'), JSON.stringify(bad.violations));
     assert.ok(bad.violations.some((v) => v.toFile === 'src/adapters/view.jsx'), JSON.stringify(bad.violations));
+
+    // Round-2 R2-4: numeric division before URL string, quoted '{' inside template ${...}, and dynamic import inside ${...}
+    fs.unlinkSync(path.join(dir, 'src/core/bad.ts'));
+    fs.writeFileSync(
+      path.join(dir, 'src/core/div.ts'),
+      'const ratio = 1 / 2; const u = "https://example.com/a";\nimport { svc } from "../adapters/user.service";\nexport const v = ratio + u.length + svc;\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src/core/tpl.ts'),
+      'const x = `${"{"}`;\nimport { svc } from "../adapters/user.service";\nconst dyn = `${await import("../adapters/view.jsx")}`;\nexport const y = x + svc + dyn;\n',
+      'utf8'
+    );
+    const r2 = checkArchRings({ repoRoot: dir });
+    assert.equal(r2.passed, false);
+    assert.ok(r2.violations.some((v) => v.fromFile === 'src/core/div.ts' && v.toFile === 'src/adapters/user.service.ts'), JSON.stringify(r2.violations));
+    assert.ok(r2.violations.some((v) => v.fromFile === 'src/core/tpl.ts' && v.toFile === 'src/adapters/user.service.ts'), JSON.stringify(r2.violations));
+    assert.ok(r2.violations.some((v) => v.fromFile === 'src/core/tpl.ts' && v.toFile === 'src/adapters/view.jsx'), JSON.stringify(r2.violations));
   });
 });

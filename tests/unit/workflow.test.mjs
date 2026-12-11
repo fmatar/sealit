@@ -170,8 +170,11 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
     );
     const yml = buildQualityGateWorkflow({ repoRoot: masterDir, runsOn: 'ubuntu:24.04 # custom' });
     assert.match(yml, /git show-ref --verify --quiet refs\/remotes\/origin\/develop/);
-    assert.match(yml, /pnpm\/action-setup/);
+    assert.match(yml, /pnpm\/action-setup@v4\n\s+with:\n\s+version: 9/);
     assert.match(yml, /pnpm install --frozen-lockfile/);
+    // When packageManager is present in package.json, pnpm/action-setup omits hardcoded version
+    fs.writeFileSync(path.join(masterDir, 'package.json'), JSON.stringify({ name: 'p', packageManager: 'pnpm@10.0.0' }), 'utf8');
+    assert.doesNotMatch(buildQualityGateWorkflow({ repoRoot: masterDir }), /pnpm\/action-setup@v4\n\s+with:/);
     assert.match(yml, /llvm-tools-preview/);
     assert.match(yml, /pip install -e/);
     assert.match(yml, /pip install -r requirements\.txt/);

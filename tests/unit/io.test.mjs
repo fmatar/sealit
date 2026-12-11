@@ -177,6 +177,14 @@ describe('Ring 0: lib/io.mjs — Safe I/O, Lockfile, .env & Shell-Free Command E
       'cmd.exe /c dir',
       'powershell -Command ls',
       'env FOO=1 sh -c "true"',
+      'env -u FOO sh -c "true"',
+      'env -C /tmp bash -c "true"',
+      'env env bash -c "true"',
+      'env -S "sh -c true"',
+      'nohup sh -c "true"',
+      'timeout 5 sh -c "true"',
+      ['C:\\Windows\\System32\\cmd.exe', '/c', 'dir'],
+      'C:/Windows/System32/cmd.exe /c dir',
       ['/usr/bin/env', 'bash', '-c', 'true'],
       ['node', 'bad\narg'],
       'node -e "a\nb"'
@@ -196,12 +204,16 @@ describe('Ring 0: lib/io.mjs — Safe I/O, Lockfile, .env & Shell-Free Command E
     assert.equal(resolvedBin.args[0], fakeEntry);
     assert.equal(resolvedBin.args[1], 'run');
     assert.deepEqual(resolveWindowsNodeBin('plain-bin', ['--ok'], winDir, 'win32'), { file: 'plain-bin', args: ['--ok'] });
+    const fakeNpm = path.join(winDir, 'npm-cli.js');
+    fs.writeFileSync(fakeNpm, 'export {};\n', 'utf8');
     const prevNpmExec = process.env.npm_execpath;
-    process.env.npm_execpath = fakeEntry;
+    process.env.npm_execpath = fakeNpm;
     try {
       const resolvedNpm = resolveWindowsNodeBin('npm', ['test'], winDir, 'win32');
       assert.equal(resolvedNpm.file, process.execPath);
-      assert.deepEqual(resolvedNpm.args, [fakeEntry, 'test']);
+      assert.deepEqual(resolvedNpm.args, [fakeNpm, 'test']);
+      process.env.npm_execpath = fakeEntry;
+      assert.deepEqual(resolveWindowsNodeBin('npm', ['test'], winDir, 'win32'), { file: 'npm', args: ['test'] });
     } finally {
       if (prevNpmExec === undefined) delete process.env.npm_execpath;
       else process.env.npm_execpath = prevNpmExec;

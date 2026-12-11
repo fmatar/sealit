@@ -45,8 +45,11 @@ function buildPolyglotInstallSteps(languages, repoRoot) {
   if (hasJs || languages.length === 0) {
     const pm = detectJsPackageManager(repoRoot);
     if (pm === 'pnpm') {
+      let hasPkgMgr = false;
+      try { hasPkgMgr = Boolean(JSON.parse(readFileSafe(path.join(repoRoot, 'package.json')) || '{}')?.packageManager); } catch {}
+      const pnpmWith = hasPkgMgr ? '' : `\n        with:\n          version: 9`;
       steps.push(`      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v4${pnpmWith}
 
       - name: Install Dependencies
         run: pnpm install --frozen-lockfile`);

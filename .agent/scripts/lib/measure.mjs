@@ -381,16 +381,16 @@ export function measureModuleMutation(repoRoot = '.', mod = {}, { full = false, 
   }
   const checked = requireFreshReport(parseMutationReport(repoRoot, mod, { targets: plan.diffScoped ? plan.targets : null, exemptions }), mod, repoRoot, startedAt);
   if (checked.found && !checked.stale) {
+    if (plan.diffScoped && (checked.ignored || 0) > 0) {
+      return { ...checked, passed: false, skipped: false, status: 'diff-ignored-mutants', reason: `${checked.ignored} mutant(s) in changed hunks were disabled/ignored without a base exemption.` };
+    }
+    if (plan.diffScoped && (checked.unmatchedCount || 0) > 0) {
+      return { ...checked, passed: false, skipped: false, status: 'diff-unmatched-mutants', reason: `${checked.unmatchedCount} mutant(s) lacked resolvable source coordinates for diff-scoped verification.` };
+    }
     if (checked.zeroMutants && plan.diffScoped && !runnerErr) {
-      if ((checked.ignored || 0) > 0) {
-        return { ...checked, passed: false, skipped: false, status: 'diff-ignored-mutants', reason: `${checked.ignored} mutant(s) in changed hunks were disabled/ignored without a base exemption.` };
-      }
-      if ((checked.unmatchedCount || 0) > 0) {
-        return { ...checked, passed: false, skipped: false, status: 'diff-unmatched-mutants', reason: `${checked.unmatchedCount} mutant(s) lacked resolvable source coordinates for diff-scoped verification.` };
-      }
       return { ...checked, passed: true, skipped: true, score: null, status: 'diff-zero-mutants', formatted: 'skipped (diff-zero-mutants)' };
     }
-    const isThresholdExit = Boolean(runnerErr && runnerErr.status === 1 && ((checked.survived || 0) > 0 || (checked.exempted || 0) > 0));
+    const isThresholdExit = Boolean(runnerErr && [1, 2, 3].includes(runnerErr.status) && ((checked.survived || 0) > 0 || (checked.exempted || 0) > 0));
     if (!runnerErr || (!checked.zeroMutants && isThresholdExit)) return { ...checked, status: 'measured' };
   }
   if (runnerErr) throw runnerErr;

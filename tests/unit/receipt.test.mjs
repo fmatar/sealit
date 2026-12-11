@@ -12,6 +12,7 @@ import {
   calculateRecordHash,
   signReceiptPayload,
   signReceiptSsh,
+  verifyReceiptSsh,
   verifyReceiptSignature,
   verifyAuditChainContent,
   readSessionStore,
@@ -1118,6 +1119,51 @@ describe('Ring 1: lib/receipt.mjs', () => {
       assert.match(truncStaged.reason, /truncates or rewrites/i);
       fs.writeFileSync(ledgerPath, origLedger, 'utf8');
       git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+
+      // Round-2 R2-1: branch: 'HEAD' is treated as detached/unscoped (case-insensitive)
+      git(dir, 'checkout', '-q', 'feat/orig');
+      assert.equal(verifyGateReceipt({ headSha: origSha, branch: 'HEAD', repoRoot: dir }).valid, true);
+
+      // Round-2 R2-2: pre-merge base branching keyless replay (branch from C0 before S1->S2 revert) is blocked against trust.anchorChain
+      git(dir, 'checkout', '-q', 'develop');
+      const preMergeC0 = git(dir, 'rev-parse', 'HEAD~1').stdout.trim();
+      fs.rmSync(path.join(dir, 'src.mjs'), { force: true });
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-q', '-m', 'revert: remove src.mjs on develop (S2)');
+      const s2Ledger = fs.readFileSync(ledgerPath, 'utf8');
+      git(dir, 'checkout', '-q', '-B', 'feat/orig', preMergeC0);
+      fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src.mjs'), 'export const v = 1;\n', 'utf8');
+      fs.writeFileSync(ledgerPath, s2Ledger, 'utf8');
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-q', '-m', 'replay: branch from C0 with old treeSha and S2 ledger');
+      const c0ReplaySha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      assert.equal(verifyGateReceipt({ headSha: c0ReplaySha, branch: 'feat/orig', baseBranch: 'develop', repoRoot: dir }).valid, false);
     });
+  });
+
+  it('v0.0.5 R2: SSHSIG verify-time handles rotated valid-before keys in UTC (TZ-independent) while rejecting revoked keys on active PRs', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-ssh-rot-'));
+    cleanups.push(() => fs.rmSync(keyDir, { recursive: true, force: true }));
+    const rotKey = path.join(keyDir, 'rot_ed25519');
+    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', rotKey]);
+    const rotPub = fs.readFileSync(`${rotKey}.pub`, 'utf8').trim();
+    const expiredSigners = `@alice valid-before="20250101000000Z" ${rotPub}\n`;
+    const payload = { receiptId: 'R-ROT', headSha: 'a'.repeat(40), reviewer: '@alice', issuedAt: '2024-06-01T12:00:00.000Z' };
+    const sig = signReceiptSsh(payload, rotKey, `@alice ${rotPub}\n`);
+    const signedReceipt = { ...payload, signature: sig };
+
+    // Without verifyTime (active PR): expired/revoked key is REJECTED even with backdated issuedAt!
+    const prevTz = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      assert.equal(verifyReceiptSsh(signedReceipt, expiredSigners), false);
+      // Historical verifyTime (with UTC Z) passes both find-principals and verify even on non-UTC host!
+      assert.equal(verifyReceiptSsh(signedReceipt, expiredSigners, { verifyTime: '2024-06-01T12:00:00.000Z' }), true);
+    } finally {
+      if (prevTz === undefined) delete process.env.TZ;
+      else process.env.TZ = prevTz;
+    }
   });
 });
