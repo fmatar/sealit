@@ -718,7 +718,7 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
           const reason = String(mut.statusReason || '');
           const exclMatch = /^Ignored because of excluded mutation "([^"]+)"$/.exec(reason);
           const isTrustedExcl = Boolean(exclMatch && baseExcludedMutators.has(exclMatch[1]) && mut.mutatorName === exclMatch[1]);
-          const isTrustedStatic = allowStaticIgnored && reason === 'Static mutant (and "ignoreStatic" was enabled)';
+          const isTrustedStatic = allowStaticIgnored && mut.static !== false && reason === 'Static mutant (and "ignoreStatic" was enabled)';
           if (mutIdentity && exemptSet.has(`${relFile}::${mutIdentity}`)) exempted++;
           else if (!isTrustedExcl && !isTrustedStatic) ignored++;
           continue;

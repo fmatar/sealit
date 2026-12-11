@@ -332,7 +332,7 @@ function checkSafeStrykerIncrementalFiles(absRepo, modCwd, plan, strykerCfg = nu
   return { ok: true };
 }
 
-const MUTATION_DISABLE_DIRECTIVE_RE = new RegExp('(?:^|[^\\w"\'`\\\\])(?://|/\\*)\\s*' + 'Stryker\\s+disable\\b|#\\[\\s*mutants::skip\\s*\\]', 'i');
+const MUTATION_DISABLE_DIRECTIVE_RE = new RegExp('(?://|/\\*)\\s*' + 'Stryker\\s+disable\\b|#!?\\[[^\\]]*mutants\\s*::\\s*skip\\b[^\\]]*\\]', 'i');
 
 function findAddedDisableDirectives(cs, absRepo, modCwd) {
   if (!cs?.patches) return [];
@@ -341,6 +341,13 @@ function findAddedDisableDirectives(cs, absRepo, modCwd) {
   for (const [file, patch] of cs.patches.entries()) {
     if (!isTrackableSourceFile(file)) continue;
     if (modPrefix && modPrefix !== '.' && !file.startsWith(`${modPrefix}/`)) continue;
+    const renamedFrom = cs.renames?.get(file);
+    if (renamedFrom && !isTrackableSourceFile(renamedFrom)) {
+      const fullTxt = cs.source === 'commit' && cs.headSha
+        ? readBlobs([`${cs.headSha}:${file}`], absRepo).get(`${cs.headSha}:${file}`) || ''
+        : readFileSafe(path.resolve(absRepo, file)) || '';
+      if (MUTATION_DISABLE_DIRECTIVE_RE.test(fullTxt)) { hits.push(file); continue; }
+    }
     let inHunk = false;
     for (const line of String(patch || '').replace(/\r\n/g, '\n').split('\n')) {
       if (line.startsWith('diff --git ')) { inHunk = false; continue; }

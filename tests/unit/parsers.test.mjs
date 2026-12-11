@@ -562,7 +562,7 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
           'src/calc.mjs': {
             mutants: [
               { id: '1', mutatorName: 'ArithmeticOperator', status: 'Ignored', statusReason: 'perf', static: false, location: { start: { line: 2 }, end: { line: 2 } } },
-              { id: '2', mutatorName: 'StringLiteral', status: 'Ignored', statusReason: 'Static mutant (and "ignoreStatic" was enabled)', static: false, location: { start: { line: 1 }, end: { line: 1 } } },
+              { id: '2', mutatorName: 'StringLiteral', status: 'Ignored', statusReason: 'Static mutant (and "ignoreStatic" was enabled)', location: { start: { line: 1 }, end: { line: 1 } } },
               { id: '3', mutatorName: 'StringLiteral', status: 'Ignored', statusReason: 'Ignored because of excluded mutation "StringLiteral"', static: false, location: { start: { line: 2 }, end: { line: 2 } } },
               { id: '4', mutatorName: 'BooleanLiteral', status: 'Ignored', statusReason: 'Ignored because of excluded mutation "StringLiteral"', static: false, location: { start: { line: 3 }, end: { line: 3 } } },
               { id: '5', mutatorName: 'BooleanLiteral', status: 'Ignored', statusReason: 'Static mutant', static: false, location: { start: { line: 3 }, end: { line: 3 } } }
