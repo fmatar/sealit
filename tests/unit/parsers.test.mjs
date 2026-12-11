@@ -463,4 +463,119 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
     assert.equal(sqJac.passed, true);
     assert.equal(sqJac.repoLineCoverage, 75);
   });
+
+  it('v0.0.5: preserves src/spec/ files, excludes .d.ts & TS interfaces, handles comment-only diffs, self-closing XML, BOM, ignored/multi-line mutants, mutmut emoji, and real go-mutesting paths', () => {
+    // src/spec/ and src/test/ are NOT misclassified as test files
+    assert.equal(isTestFilePath('src/spec/parser.ts'), false);
+    assert.equal(isTestFilePath('src/test/runner.ts'), false);
+    assert.equal(isTestFilePath('tests/unit/a.test.mjs'), true);
+    assert.equal(isTrackableSourceFile('src/types.d.ts'), false);
+
+    // Comment-only & TS interface-only diff returns 100% diff coverage (BOM stripped cleanly)
+    const tsDir = setupBranchWithFile('src/model.ts', 'export interface User {\n  readonly id: string;\n}\n// comment only\n');
+    fs.mkdirSync(path.join(tsDir, 'coverage'), { recursive: true });
+    fs.writeFileSync(path.join(tsDir, 'coverage/lcov.info'), '\uFEFFSF:src/model.ts\nLF:0\nLH:0\nend_of_record\n', 'utf8');
+    const tsCov = parseCoverageReport(tsDir, { name: 'ts', path: '.', commands: { coverageFile: 'coverage/lcov.info' }, thresholds: { diffCoverage: 85 } });
+    assert.equal(tsCov.passed, true);
+    assert.equal(tsCov.diffLineCoverage, 100);
+
+    // Self-closing Cobertura <class/> + XML comments + JaCoCo <sourcefile/> do not swallow subsequent elements
+    const cobDir = setupBranchWithFile('src/b.py', 'def b():\n    return 2\n');
+    fs.mkdirSync(path.join(cobDir, 'coverage'), { recursive: true });
+    fs.writeFileSync(
+      path.join(cobDir, 'coverage/coverage.xml'),
+      `<!-- <class filename="fake.py"><line number="1" hits="9"/></class> --><coverage line-rate="1.0"><packages><package name="p"><classes><class filename="src/empty.py"/><class filename="src/b.py"><lines><line number="1" hits="1"/><line number="2" hits="1"/></lines></class></classes></package></packages></coverage>`,
+      'utf8'
+    );
+    const cobRes = parseCoverageReport(cobDir, { name: 'py', path: '.', commands: { coverageFile: 'coverage/coverage.xml' }, thresholds: { diffCoverage: 85 } });
+    assert.equal(cobRes.passed, true);
+    assert.equal(cobRes.diffLineCoverage, 100);
+
+    // Multi-line mutant span, ignored count, real go-mutesting file:line format, and mutmut emoji text format
+    const mutDir = setupBranchWithFile('src/calc.mjs', 'export const calc = (a, b) => {\n  return a + b;\n};\n');
+    fs.mkdirSync(path.join(mutDir, 'reports/mutation'), { recursive: true });
+    fs.writeFileSync(
+      path.join(mutDir, 'reports/mutation/mutation.json'),
+      JSON.stringify({
+        files: {
+          'src/calc.mjs': {
+            mutants: [
+              { id: '1', mutatorName: 'BlockStatement', status: 'Killed', location: { start: { line: 1 }, end: { line: 3 } } },
+              { id: '2', mutatorName: 'ArithmeticOperator', status: 'Ignored', location: { start: { line: 2 }, end: { line: 2 } } }
+            ]
+          }
+        }
+      }),
+      'utf8'
+    );
+    const mlMut = parseMutationReport(mutDir, { path: '.', thresholds: { mutationScore: 50 } }, { targets: ['src/calc.mjs:2-2'] });
+    assert.equal(mlMut.killed, 1);
+    assert.equal(mlMut.ignored, 1);
+
+    const goDir = setupBranchWithFile('pkg/math.go', 'package pkg\nfunc Add(a, b int) int { return a + b }\n');
+    fs.writeFileSync(path.join(goDir, 'go.mod'), 'module "example.com/quoted"\n', 'utf8');
+    fs.mkdirSync(path.join(goDir, 'reports/mutation'), { recursive: true });
+    fs.writeFileSync(
+      path.join(goDir, 'reports/mutation/go-mutesting.txt'),
+      'PASS "pkg/math.go.0" with checksum abc (pkg/math.go:2:33)\nFAIL "pkg/math.go.1" with checksum def (pkg/math.go:2:35)\n',
+      'utf8'
+    );
+    const goRes = parseMutationReport(goDir, { path: '.', thresholds: { mutationScore: 50 } }, { targets: ['pkg/math.go:2-2'] });
+    assert.equal(goRes.killed, 1);
+    assert.equal(goRes.survived, 1);
+    assert.equal(goRes.score, 50);
+
+    const pyDir = setupBranchWithFile('src/m.py', 'def f(): return 1\n');
+    fs.writeFileSync(pyDir + '/.mutmut-results.txt', '🎉 8 ⏰ 1 🙁 1\nKilled 🎉 (8)\nTimeout ⏰ (1)\nSurvived 🙁 (1)\n', 'utf8');
+    const pyMut = parseMutationReport(pyDir, { path: '.', thresholds: { mutationScore: 80 } });
+    assert.equal(pyMut.killed, 9); // 8 killed + 1 timeout
+    assert.equal(pyMut.survived, 1);
+    assert.equal(pyMut.score, 90);
+
+    // Round-2/3: JVM/monorepo test paths (case-sensitive suffix so Audit.java / Credit.java / Commit.java stay tracked!)
+    assert.equal(isTestFilePath('src/test/java/com/acme/BillingTest.java'), true);
+    assert.equal(isTestFilePath('src/test/kotlin/com/acme/BillingTest.kt'), true);
+    assert.equal(isTestFilePath('packages/api/test/helper.ts'), true);
+    assert.equal(isTestFilePath('src/main/java/com/acme/Audit.java'), false);
+    assert.equal(isTestFilePath('src/main/java/com/acme/Credit.java'), false);
+    assert.equal(isTestFilePath('src/main/java/com/acme/Contest.java'), false);
+    assert.equal(isTestFilePath('src/main/kotlin/com/acme/Commit.kt'), false);
+
+    const ppDir = setupBranchWithFile('src/inc.mjs', 'let c = 0;\n++c;\nexport const u = 1;\n');
+    fs.mkdirSync(path.join(ppDir, 'coverage'), { recursive: true });
+    fs.writeFileSync(path.join(ppDir, 'coverage/lcov.info'), 'SF:src/inc.mjs\nDA:1,1\nDA:2,1\nDA:3,0\nLF:3\nLH:2\nend_of_record\n', 'utf8');
+    const ppCov = parseCoverageReport(ppDir, { name: 'js', path: '.', commands: { coverageFile: 'coverage/lcov.info' }, thresholds: { diffCoverage: 85 } });
+    assert.equal(ppCov.passed, false);
+    assert.ok(ppCov.diffLineCoverage < 70, `Expected ~66.7%, got ${ppCov.diffLineCoverage}`);
+
+    const cmtBypassDir = setupBranchWithFile('src/stealth.mjs', '/* */ export function steal(x) { return x + 1; }\na: steal(1);\n');
+    fs.mkdirSync(path.join(cmtBypassDir, 'coverage'), { recursive: true });
+    fs.writeFileSync(path.join(cmtBypassDir, 'coverage/lcov.info'), 'SF:src/other.mjs\nDA:1,1\nLF:1\nLH:1\nend_of_record\n', 'utf8');
+    const cmtCov = parseCoverageReport(cmtBypassDir, { name: 'js', path: '.', commands: { coverageFile: 'coverage/lcov.info' }, thresholds: { diffCoverage: 85 } });
+    assert.equal(cmtCov.passed, false);
+    assert.equal(cmtCov.diffLineCoverage, 0);
+
+    fs.writeFileSync(
+      path.join(mutDir, 'reports/mutation/mutation.json'),
+      JSON.stringify({
+        files: {
+          'src/calc.mjs': {
+            mutants: [
+              { id: '1', mutatorName: 'ArithmeticOperator', status: 'Ignored', statusReason: 'perf', static: false, location: { start: { line: 2 }, end: { line: 2 } } },
+              { id: '2', mutatorName: 'StringLiteral', status: 'Ignored', statusReason: 'Static mutant (and "ignoreStatic" was enabled)', location: { start: { line: 1 }, end: { line: 1 } } },
+              { id: '3', mutatorName: 'StringLiteral', status: 'Ignored', statusReason: 'Ignored because of excluded mutation "StringLiteral"', static: false, location: { start: { line: 2 }, end: { line: 2 } } },
+              { id: '4', mutatorName: 'BooleanLiteral', status: 'Ignored', statusReason: 'Ignored because of excluded mutation "StringLiteral"', static: false, location: { start: { line: 3 }, end: { line: 3 } } },
+              { id: '5', mutatorName: 'BooleanLiteral', status: 'Ignored', statusReason: 'Static mutant', static: false, location: { start: { line: 3 }, end: { line: 3 } } }
+            ]
+          }
+        }
+      }),
+      'utf8'
+    );
+    const trustedCfg = { ignoreStatic: true, mutator: { excludedMutations: ['StringLiteral'] } };
+    const customIgn = parseMutationReport(mutDir, { path: '.', thresholds: { mutationScore: 50 } }, { targets: ['src/calc.mjs:1-3'], strykerConfig: trustedCfg });
+    assert.equal(customIgn.ignored, 3, 'trusted ignoreStatic & matching excludedMutations pass while custom/mismatched/spoofed ignored mutants fail closed');
+    const strictIgn = parseMutationReport(mutDir, { path: '.', thresholds: { mutationScore: 50 } }, { targets: ['src/calc.mjs:1-3'], strykerConfig: { ignoreStatic: false } });
+    assert.equal(strictIgn.ignored, 5, 'without base ignoreStatic/excludedMutations all 5 ignored mutants fail closed');
+  });
 });

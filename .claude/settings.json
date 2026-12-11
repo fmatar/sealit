@@ -3,10 +3,17 @@
   "permissions": {
     "allow": [
       "Bash(node .agent/scripts/sealit-engine.mjs status)",
+      "Bash(node .agent/scripts/sealit-engine.mjs status --json)",
       "Bash(node .agent/scripts/sealit-engine.mjs doctor)",
+      "Bash(node .agent/scripts/sealit-engine.mjs doctor --json)",
       "Bash(node .agent/scripts/sealit-engine.mjs skill-audit)",
+      "Bash(node .agent/scripts/sealit-engine.mjs skill-audit --json)",
       "Bash(node .agent/scripts/sealit-engine.mjs config check)",
+      "Bash(node .agent/scripts/sealit-engine.mjs config check --json)",
       "Bash(node .agent/scripts/sealit-engine.mjs session status)",
+      "Bash(node .agent/scripts/sealit-engine.mjs session status --json)",
+      "Bash(node .agent/scripts/sealit-engine.mjs audit reindex)",
+      "Bash(node .agent/scripts/sealit-engine.mjs audit reindex --json)",
       "Bash(node .agent/scripts/sealit-engine.mjs drift)",
       "Bash(node .agent/scripts/sealit-engine.mjs drift *)",
       "Bash(node .agent/scripts/sealit-engine.mjs test)",
@@ -23,8 +30,6 @@
       "Bash(node .agent/scripts/sealit-engine.mjs guard verify *)",
       "Bash(node .agent/scripts/sealit-engine.mjs audit verify)",
       "Bash(node .agent/scripts/sealit-engine.mjs audit verify *)",
-      "Bash(node .agent/scripts/sealit-engine.mjs audit reindex)",
-      "Bash(node .agent/scripts/sealit-engine.mjs audit reindex *)",
       "Bash(node .agent/scripts/sealit-engine.mjs review plan)",
       "Bash(node .agent/scripts/sealit-engine.mjs review plan *)",
       "Bash(node .agent/scripts/sealit-engine.mjs review pr-body)",
@@ -44,6 +49,9 @@
       "Read(.agent/.receipt-key)",
       "Edit(.agent/.receipt-key)",
       "Write(.agent/.receipt-key)",
+      "Read(.env)",
+      "Edit(.env)",
+      "Write(.env)",
       "Edit(.agent/.sealit-session.json)",
       "Write(.agent/.sealit-session.json)"
     ]

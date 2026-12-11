@@ -139,7 +139,7 @@ export function detectStack(repoRoot = '.') {
     const nodeGlobs = detectNodeTestGlobs(abs);
 
     const testCmd = scripts.test
-      ? `${pm} test`
+      ? (pm === 'bun' ? 'bun run test' : `${pm} test`)
       : hasVitest
         ? './node_modules/.bin/vitest run'
         : hasJest
@@ -149,11 +149,13 @@ export function detectStack(repoRoot = '.') {
       ? runScript('test:coverage')
       : hasVitestCov
         ? './node_modules/.bin/vitest run --coverage --coverage.reporter=lcov --coverage.reportsDirectory=coverage'
-        : hasJest
-          ? './node_modules/.bin/jest --coverage --coverageReporters=lcov --coverageDirectory=coverage'
-          : hasC8 && scripts.test
-            ? `./node_modules/.bin/c8 --reporter=lcov --reports-dir=coverage ${pm} test`
-            : `node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info --test-reporter=dot --test-reporter-destination=stdout ${nodeGlobs}`;
+        : hasVitest
+          ? null
+          : hasJest
+            ? './node_modules/.bin/jest --coverage --coverageReporters=lcov --coverageDirectory=coverage'
+            : hasC8 && scripts.test
+              ? `./node_modules/.bin/c8 --reporter=lcov --reports-dir=coverage ${pm === 'bun' ? 'bun run test' : `${pm} test`}`
+              : `node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info --test-reporter=dot --test-reporter-destination=stdout ${nodeGlobs}`;
 
     return {
       name: 'root',
@@ -164,11 +166,11 @@ export function detectStack(repoRoot = '.') {
         build: scripts.build ? runScript('build') : null,
         test: testCmd,
         coverage: covCmd,
-        coverageFile: 'coverage/lcov.info',
+        coverageFile: covCmd ? 'coverage/lcov.info' : null,
         mutation: hasStryker ? './node_modules/.bin/stryker run' : null
       },
       thresholds: {
-        diffCoverage: 85,
+        diffCoverage: covCmd ? 85 : null,
         mutationScore: hasStryker ? 80 : null
       }
     };
@@ -178,7 +180,7 @@ export function detectStack(repoRoot = '.') {
     [['Cargo.toml'], 'rust', 'cargo clippy -- -D warnings', 'cargo build', 'cargo test', 'cargo llvm-cov --lcov --output-path coverage/lcov.info', 'coverage/lcov.info'],
     [['go.mod'], 'go', 'go vet ./...', 'go build ./...', 'go test ./...', 'go test -coverprofile=coverage/cover.out ./...', 'coverage/cover.out'],
     [['pyproject.toml', 'requirements.txt'], 'python', null, null, 'pytest', 'pytest --cov --cov-report=xml:coverage/coverage.xml', 'coverage/coverage.xml'],
-    [['pom.xml'], 'java', null, 'mvn test-compile', 'mvn test', 'mvn test jacoco:report', 'target/site/jacoco/jacoco.xml'],
+    [['pom.xml'], 'java', null, 'mvn test-compile', 'mvn test', 'mvn jacoco:prepare-agent test jacoco:report', 'target/site/jacoco/jacoco.xml'],
     [['build.gradle', 'build.gradle.kts'], 'java', null, './gradlew classes', './gradlew test', './gradlew test jacocoTestReport', 'build/reports/jacoco/test/jacocoTestReport.xml']
   ];
   for (const [manifests, language, lint, build, test, coverage, coverageFile] of presets) {

@@ -1,10 +1,10 @@
-# Software Requirements Specification (SRS): `sealit` (v0.0.4)
+# Software Requirements Specification (SRS): `sealit` (v0.0.5)
 
 *Based on IEEE 29148 Standard*
 
 ## 1. Introduction
 ### 1.1 Purpose
-Defines the functional interfaces, 4-ring Concentric Clean Architecture boundaries, non-functional requirements, and capability traceability matrix for `sealit` v0.0.4 ([sealit.dev](https://sealit.dev)).
+Defines the functional interfaces, 4-ring Concentric Clean Architecture boundaries, non-functional requirements, and capability traceability matrix for `sealit` v0.0.5 ([sealit.dev](https://sealit.dev)).
 
 ### 1.2 Scope
 A 16-module, zero-dependency Node.js (`>= 22.0.0`) Alignment and Proof Kernel paired with 6 canonical `sealit*` agent skills enforcing Git Flow session locks, hook chaining, explicit spec/ADR drift checks, [Archlens](https://github.com/fmatar/archlens) concentric ring boundaries, polyglot per-line diff coverage and diff-scoped mutation gates, concurrent-PR ledger reindexing, and dual-mode `SSHSIG` / `HMAC-SHA256` Stage 7 merge receipts.
@@ -12,17 +12,17 @@ A 16-module, zero-dependency Node.js (`>= 22.0.0`) Alignment and Proof Kernel pa
 ### 1.3 References & Traceability Matrix
 - **Product Constitution**: [`PRODUCT.md`](../PRODUCT.md)
 - **Product Requirements Document**: [`docs/PRD.md`](./PRD.md)
-- **Active Architectural Decisions**: [`docs/adr/ADR-019-v0-1-0-alignment-and-proof-kernel-simplification.md`](./adr/ADR-019-v0-1-0-alignment-and-proof-kernel-simplification.md), [`docs/adr/ADR-026-rebrand-to-sealit-sealit-dev-and-reset-version-b.md`](./adr/ADR-026-rebrand-to-sealit-sealit-dev-and-reset-version-b.md), [`docs/adr/ADR-028-v0-0-2-fast-cycle-dual-mode-sshsig-10-module-ker.md`](./adr/ADR-028-v0-0-2-fast-cycle-dual-mode-sshsig-10-module-ker.md), [`docs/adr/ADR-030-v0-0-3-14-module-kernel-hook-chaining-audit-rein.md`](./adr/ADR-030-v0-0-3-14-module-kernel-hook-chaining-audit-rein.md), [`docs/adr/ADR-031-v0-0-4-historical-sshsig-trust-anchor-tamper-saf.md`](./adr/ADR-031-v0-0-4-historical-sshsig-trust-anchor-tamper-saf.md)
+- **Active Architectural Decisions**: [`docs/adr/ADR-019-v0-1-0-alignment-and-proof-kernel-simplification.md`](./adr/ADR-019-v0-1-0-alignment-and-proof-kernel-simplification.md), [`docs/adr/ADR-026-rebrand-to-sealit-sealit-dev-and-reset-version-b.md`](./adr/ADR-026-rebrand-to-sealit-sealit-dev-and-reset-version-b.md), [`docs/adr/ADR-028-v0-0-2-fast-cycle-dual-mode-sshsig-10-module-ker.md`](./adr/ADR-028-v0-0-2-fast-cycle-dual-mode-sshsig-10-module-ker.md), [`docs/adr/ADR-030-v0-0-3-14-module-kernel-hook-chaining-audit-rein.md`](./adr/ADR-030-v0-0-3-14-module-kernel-hook-chaining-audit-rein.md), [`docs/adr/ADR-031-v0-0-4-historical-sshsig-trust-anchor-tamper-saf.md`](./adr/ADR-031-v0-0-4-historical-sshsig-trust-anchor-tamper-saf.md), [`docs/adr/ADR-033-v0-0-5-security-bypass-closures-adoption-hardeni.md`](./adr/ADR-033-v0-0-5-security-bypass-closures-adoption-hardeni.md)
 - **Clean Architecture Policy**: [`.archlens/policy.json`](../.archlens/policy.json)
 
 | Capability ID | Capability Title | Detailed Functional Spec | Governing Ring & Module | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| `CAP-01` | Git Flow, Linked-Worktree Hygiene & 4-Layer Guard | [`docs/specs/cap-01-git-and-worktree-guard.md`](./specs/cap-01-git-and-worktree-guard.md) | Ring 0 `io.mjs`, `git.mjs`, Ring 2 `hooks.mjs`, `guard.mjs` | `ACTIVE (ADR-031)` |
-| `CAP-02` | Schema-Validated Configuration & Shell-Free Execution | [`docs/specs/cap-02-config-and-shell-free-execution.md`](./specs/cap-02-config-and-shell-free-execution.md) | Ring 0 `io.mjs`, `stack.mjs`, `config.mjs`, `git.mjs` | `ACTIVE (ADR-031)` |
-| `CAP-03` | Spec, ADR & Concentric Ring Alignment | [`docs/specs/cap-03-spec-adr-and-ring-alignment.md`](./specs/cap-03-spec-adr-and-ring-alignment.md) | Ring 1 `arch.mjs`, `drift.mjs` | `ACTIVE (ADR-031)` |
-| `CAP-04` | Single-Path Measured Quality Gate | [`docs/specs/cap-04-single-path-measured-gate.md`](./specs/cap-04-single-path-measured-gate.md) | Ring 1 `parsers.mjs`, `session.mjs`, Ring 2 `measure.mjs`, `guard.mjs` | `ACTIVE (ADR-030)` |
-| `CAP-05` | Cryptographic SSHSIG / HMAC-SHA256 Merge Receipts & Audit Chain | [`docs/specs/cap-05-cryptographic-merge-receipts.md`](./specs/cap-05-cryptographic-merge-receipts.md) | Ring 1 `session.mjs`, `ledger.mjs`, `receipt.mjs` | `ACTIVE (ADR-031)` |
-| `CAP-06` | Canonical 6-Skill Suite, Multi-Agent Installer & Doctor | [`docs/specs/cap-06-canonical-skills-and-installer.md`](./specs/cap-06-canonical-skills-and-installer.md) | Ring 2 `workflow.mjs`, `install.mjs`, Ring 3 `sealit-engine.mjs` | `ACTIVE (ADR-031)` |
+| `CAP-01` | Git Flow, Linked-Worktree Hygiene & 4-Layer Guard | [`docs/specs/cap-01-git-and-worktree-guard.md`](./specs/cap-01-git-and-worktree-guard.md) | Ring 0 `io.mjs`, `git.mjs`, Ring 2 `hooks.mjs`, `guard.mjs` | `ACTIVE (ADR-033)` |
+| `CAP-02` | Schema-Validated Configuration & Shell-Free Execution | [`docs/specs/cap-02-config-and-shell-free-execution.md`](./specs/cap-02-config-and-shell-free-execution.md) | Ring 0 `io.mjs`, `stack.mjs`, `config.mjs`, `git.mjs` | `ACTIVE (ADR-033)` |
+| `CAP-03` | Spec, ADR & Concentric Ring Alignment | [`docs/specs/cap-03-spec-adr-and-ring-alignment.md`](./specs/cap-03-spec-adr-and-ring-alignment.md) | Ring 1 `arch.mjs`, `drift.mjs` | `ACTIVE (ADR-033)` |
+| `CAP-04` | Single-Path Measured Quality Gate | [`docs/specs/cap-04-single-path-measured-gate.md`](./specs/cap-04-single-path-measured-gate.md) | Ring 1 `parsers.mjs`, `session.mjs`, Ring 2 `measure.mjs`, `guard.mjs` | `ACTIVE (ADR-033)` |
+| `CAP-05` | Cryptographic SSHSIG / HMAC-SHA256 Merge Receipts & Audit Chain | [`docs/specs/cap-05-cryptographic-merge-receipts.md`](./specs/cap-05-cryptographic-merge-receipts.md) | Ring 1 `session.mjs`, `ledger.mjs`, `receipt.mjs` | `ACTIVE (ADR-033)` |
+| `CAP-06` | Canonical 6-Skill Suite, Multi-Agent Installer & Doctor | [`docs/specs/cap-06-canonical-skills-and-installer.md`](./specs/cap-06-canonical-skills-and-installer.md) | Ring 2 `workflow.mjs`, `install.mjs`, Ring 3 `sealit-engine.mjs` | `ACTIVE (ADR-033)` |
 
 ## 2. Overall Description & Concentric Ring Architecture
 ### 2.1 System Architecture (4 Concentric Rings, 16 Modules)

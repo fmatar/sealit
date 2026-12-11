@@ -64,6 +64,9 @@ export function verifyAuditChainContent(rawContent = '') {
     } catch (err) {
       return { valid: false, errorIndex: i, error: `Malformed JSON at line ${i + 1}: ${err.message}`, recordsCount: lines.length, gateReceiptsCount };
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { valid: false, errorIndex: i, error: `Malformed record at line ${i + 1}: expected JSON object.`, recordsCount: lines.length, gateReceiptsCount };
+    }
     if (parsed.index !== i) {
       return { valid: false, errorIndex: i, error: `Index mismatch at record ${i}: expected ${i}, found ${parsed.index}`, recordsCount: lines.length, gateReceiptsCount };
     }
@@ -83,7 +86,13 @@ export function verifyAuditChainContent(rawContent = '') {
 }
 
 export function verifyAuditChain(repoRoot = '.') {
-  const auditPath = path.resolve(repoRoot, AUDIT_LEDGER_FILE);
+  const absRoot = path.resolve(repoRoot);
+  let auditPath;
+  try {
+    auditPath = assertSafeAuditPath(absRoot);
+  } catch (err) {
+    return { valid: false, errorIndex: 0, error: err.message, recordsCount: 0, gateReceiptsCount: 0 };
+  }
   if (!fileExists(auditPath)) {
     return verifyAuditChainContent('');
   }

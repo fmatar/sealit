@@ -120,4 +120,60 @@ describe('Ring 1: lib/arch.mjs — Glob Matching & Concentric Clean Architecture
     assert.equal(checkArchRings({ repoRoot: dir, sha: cleanSha }).passed, true);
     assert.equal(checkArchRings({ repoRoot: dir }).passed, false);
   });
+
+  it('v0.0.5: lexical JS/TS scanner handles regex literals with /*, ignores imports inside strings/templates, resolves dotted filenames, .jsx, and src/**/foo.ts globs', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    fs.mkdirSync(path.join(dir, '.archlens'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src/core'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src/adapters'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, '.archlens/policy.json'),
+      JSON.stringify({
+        src: 'src',
+        order: ['core', 'adapters'],
+        levels: [['src/**/core/**'], ['src/adapters/**']]
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(dir, 'src/adapters/user.service.ts'), 'export const svc = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'src/adapters/view.jsx'), 'export const View = () => null;\n', 'utf8');
+    // Benign string/template containing fake import MUST NOT produce false violation
+    fs.writeFileSync(
+      path.join(dir, 'src/core/safe.ts'),
+      'const doc = "import \'../adapters/user.service\';";\nconst tpl = `import "../adapters/view.jsx"`;\nexport const ok = doc + tpl;\n',
+      'utf8'
+    );
+    assert.equal(checkArchRings({ repoRoot: dir }).passed, true);
+
+    // Regex literal with /* followed by real import to dotted filename MUST be caught!
+    fs.writeFileSync(
+      path.join(dir, 'src/core/bad.ts'),
+      'const re = /[/*]/g;\nimport { svc } from "../adapters/user.service";\nexport { svc as "x" } from "../adapters/view";\nexport const x = re.test("a") ? svc : 0;\n',
+      'utf8'
+    );
+    const bad = checkArchRings({ repoRoot: dir });
+    assert.equal(bad.passed, false);
+    assert.ok(bad.violations.some((v) => v.toFile === 'src/adapters/user.service.ts'), JSON.stringify(bad.violations));
+    assert.ok(bad.violations.some((v) => v.toFile === 'src/adapters/view.jsx'), JSON.stringify(bad.violations));
+
+    // Round-2 R2-4: numeric division before URL string, quoted '{' inside template ${...}, and dynamic import inside ${...}
+    fs.unlinkSync(path.join(dir, 'src/core/bad.ts'));
+    fs.writeFileSync(
+      path.join(dir, 'src/core/div.ts'),
+      'const ratio = 1 / 2; const u = "https://example.com/a";\nimport { svc } from "../adapters/user.service";\nexport const v = ratio + u.length + svc;\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src/core/tpl.ts'),
+      'const x = `${"{"}`;\nconst rx = `${/\'/.test("a")}`;\nimport { svc } from "../adapters/user.service";\nconst dyn = `${await import("../adapters/view.jsx")}`;\nexport const y = x + rx + svc + dyn;\n',
+      'utf8'
+    );
+    const r2 = checkArchRings({ repoRoot: dir });
+    assert.equal(r2.passed, false);
+    assert.ok(r2.violations.some((v) => v.fromFile === 'src/core/div.ts' && v.toFile === 'src/adapters/user.service.ts'), JSON.stringify(r2.violations));
+    assert.ok(r2.violations.some((v) => v.fromFile === 'src/core/tpl.ts' && v.toFile === 'src/adapters/user.service.ts'), JSON.stringify(r2.violations));
+    assert.ok(r2.violations.some((v) => v.fromFile === 'src/core/tpl.ts' && v.toFile === 'src/adapters/view.jsx'), JSON.stringify(r2.violations));
+  });
 });

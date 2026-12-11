@@ -18,21 +18,23 @@ import {
 
 export function isTestFilePath(relPath = '') {
   const norm = String(relPath || '').replace(/\\/g, '/');
-  return /(?:^|\/)(?:tests?|__tests__|spec)\//i.test(norm) || /\.(?:test|spec)\.[A-Za-z0-9]+$/i.test(norm) || /_test\.(?:go|py|rs)$/i.test(norm);
+  return /(?:^|\/)(?:tests|__tests__)\/|^(?:test|spec)\/|(?:^|\/)src\/test\/(?:java|kotlin)\/|(?:^|\/)(?:packages|apps|services|modules)\/[^/]+\/(?:test|spec)\/|\.(?:test|spec)\.[A-Za-z0-9]+$|_test\.(?:go|py|rs)$/i.test(norm) || /(?:Test|Tests|IT)\.(?:java|kt)$/.test(norm);
 }
 
 export function isTrackableSourceFile(relPath = '') {
   const norm = String(relPath || '').replace(/\\/g, '/');
   if (isTestFilePath(norm)) return false;
+  if (/\.d\.[cm]?ts$/i.test(norm)) return false;
   return /\.(?:[cm]?js|[cm]?ts|tsx|jsx|py|go|rs|java|kt)$/i.test(norm);
 }
 
 function isExecutableSourceLine(lineText = '') {
-  const t = String(lineText || '').trim();
-  if (!t) return false;
-  if (t.startsWith('//') || t.startsWith('#') || t.startsWith('/*') || t.startsWith('*') || t.startsWith('*/')) return false;
-  if (/^[{}()[\];,]+$/.test(t)) return false;
-  if (/^(?:import|export\s+type|type\s+\w+|interface\s+\w+|package\s+\w+|from\s+\S+\s+import)\b/.test(t) && !t.includes('=>') && !t.includes('=')) return false;
+  const stripped = String(lineText || '').replace(/\/\*[\s\S]*?\*\//g, '').trim();
+  if (!stripped) return false;
+  if (stripped.startsWith('//') || stripped.startsWith('#') || stripped.startsWith('/*') || stripped.startsWith('*') || stripped.startsWith('*/')) return false;
+  if (/^[{}()[\];,]+$/.test(stripped)) return false;
+  if (/^(?:import|export\s+(?:type|interface|declare)|type\s+\w+|interface\s+\w+|declare\s+|package\s+\w+|from\s+\S+\s+import)\b/.test(stripped) && !stripped.includes('=>') && !stripped.includes('=')) return false;
+  if (/^(?:readonly\s+)?[A-Za-z_$][\w$]*\??\s*:\s*[A-Za-z_$[{\s"'|&<>.,?[\]]+;?\s*$/.test(stripped) && !/[=()]/.test(stripped)) return false;
   return true;
 }
 
@@ -57,25 +59,32 @@ function tryRealpath(p) {
   try { return fs.realpathSync(p); } catch { return path.resolve(p); }
 }
 
+function isPathUnderDir(cand, dir) {
+  const prefix = dir.endsWith(path.sep) ? dir : dir + path.sep;
+  return process.platform === 'win32'
+    ? cand.toLowerCase().startsWith(prefix.toLowerCase())
+    : cand.startsWith(prefix);
+}
+
 export function normalizeReportPathToRepoRel(rawSf, absRepo, modCwd) {
   const clean = String(rawSf || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
   if (!clean || clean.includes('\0')) return '';
   let absCandidate = path.isAbsolute(clean) ? path.normalize(clean) : path.resolve(modCwd, clean);
   if (!path.isAbsolute(clean) && modCwd !== absRepo) {
-    const inMod = absCandidate.startsWith(absRepo + path.sep);
+    const inMod = isPathUnderDir(absCandidate, absRepo);
     const repoCand = path.resolve(absRepo, clean);
-    if ((!inMod || !fileExists(absCandidate)) && repoCand.startsWith(absRepo + path.sep) && fileExists(repoCand)) {
+    if ((!inMod || !fileExists(absCandidate)) && isPathUnderDir(repoCand, absRepo) && fileExists(repoCand)) {
       absCandidate = repoCand;
     }
   }
   const realRepo = tryRealpath(absRepo);
-  if (absCandidate.startsWith(absRepo + path.sep)) {
+  if (isPathUnderDir(absCandidate, absRepo)) {
     if (!fileExists(absCandidate)) return path.relative(absRepo, absCandidate).replace(/\\/g, '/');
     const realCand = tryRealpath(absCandidate);
-    return realCand.startsWith(realRepo + path.sep) ? path.relative(realRepo, realCand).replace(/\\/g, '/') : '';
+    return isPathUnderDir(realCand, realRepo) ? path.relative(realRepo, realCand).replace(/\\/g, '/') : '';
   }
   const realCand = tryRealpath(absCandidate);
-  if (realCand.startsWith(realRepo + path.sep)) {
+  if (isPathUnderDir(realCand, realRepo)) {
     return path.relative(realRepo, realCand).replace(/\\/g, '/');
   }
   return '';
@@ -110,6 +119,7 @@ function extractAddedLinesByFile(diffMap) {
     let curNewLine = 0;
     let inHunk = false;
     for (const line of lines) {
+      if (line.startsWith('diff --git ')) { inHunk = false; continue; }
       const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
       if (hunk) {
         curNewLine = Number(hunk[1]);
@@ -117,10 +127,10 @@ function extractAddedLinesByFile(diffMap) {
         continue;
       }
       if (!inHunk) continue;
-      if (line.startsWith('+') && !line.startsWith('+++')) {
+      if (line.startsWith('+')) {
         lineMap.set(curNewLine, line.slice(1));
         curNewLine++;
-      } else if (line.startsWith('-') && !line.startsWith('---')) {
+      } else if (line.startsWith('-')) {
         // deleted line does not advance new file line counter
       } else if (line.startsWith(' ')) {
         curNewLine++;
@@ -169,8 +179,12 @@ function parseLcovContent(raw, absRepo, modCwd) {
   return { fileLineHits, ...countLineTotals(fileLineHits) };
 }
 
+function stripXmlComments(xml) {
+  return String(xml || '').replace(/<!--[\s\S]*?-->/g, '');
+}
+
 function parseXmlAttr(tagText, attrName) {
-  const m = new RegExp(`\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(tagText);
+  const m = new RegExp(`(?:^|[\\s<])${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(tagText);
   return m ? (m[1] ?? m[2] ?? null) : null;
 }
 
@@ -180,17 +194,18 @@ function parseXmlTagText(body, tagName) {
 }
 
 function parseCoberturaXml(raw, absRepo, modCwd, sourceSet) {
+  const cleanXml = stripXmlComments(raw);
   const sources = [];
-  for (const m of raw.matchAll(/<source>([^<]*)<\/source>/g)) {
+  for (const m of cleanXml.matchAll(/<source>([^<]*)<\/source>/g)) {
     const trimmed = m[1].trim();
     if (trimmed) sources.push(trimmed);
   }
   const fileLineHits = new Map();
   let hasLineData = false;
 
-  for (const cm of raw.matchAll(/<class\b([^>]*)>([\s\S]*?)<\/class>/g)) {
+  for (const cm of cleanXml.matchAll(/<class\b([^>]*?)(?:\/>|>([\s\S]*?)<\/class>)/g)) {
     const rawFile = parseXmlAttr(cm[1], 'filename');
-    if (!rawFile) continue;
+    if (!rawFile || !cm[2]) continue;
     const relFile = resolvePolyglotReportPath(rawFile, [...sources, 'src'], absRepo, modCwd, sourceSet);
     for (const lm of cm[2].matchAll(/<line\b([^>]*)>/g)) {
       const ln = Number(parseXmlAttr(lm[1], 'number'));
@@ -205,15 +220,17 @@ function parseCoberturaXml(raw, absRepo, modCwd, sourceSet) {
 }
 
 function parseJacocoXml(raw, absRepo, modCwd, sourceSet) {
+  const cleanXml = stripXmlComments(raw);
   const fileLineHits = new Map();
   let hasLineData = false;
   const jvmPrefixes = ['src/main/java', 'src/main/kotlin', 'src'];
 
-  for (const pm of raw.matchAll(/<package\b([^>]*)>([\s\S]*?)<\/package>/g)) {
+  for (const pm of cleanXml.matchAll(/<package\b([^>]*?)(?:\/>|>([\s\S]*?)<\/package>)/g)) {
+    if (!pm[2]) continue;
     const pkgName = (parseXmlAttr(pm[1], 'name') || '').replace(/^\/+|\/+$/g, '');
-    for (const sm of pm[2].matchAll(/<sourcefile\b([^>]*)>([\s\S]*?)<\/sourcefile>/g)) {
+    for (const sm of pm[2].matchAll(/<sourcefile\b([^>]*?)(?:\/>|>([\s\S]*?)<\/sourcefile>)/g)) {
       const sfName = parseXmlAttr(sm[1], 'name');
-      if (!sfName) continue;
+      if (!sfName || !sm[2]) continue;
       const cand = pkgName ? `${pkgName}/${sfName}` : sfName;
       const relFile = resolvePolyglotReportPath(cand, jvmPrefixes, absRepo, modCwd, sourceSet);
       for (const lm of sm[2].matchAll(/<line\b([^>]*)>/g)) {
@@ -233,8 +250,8 @@ function parseJacocoXml(raw, absRepo, modCwd, sourceSet) {
 function readGoModulePath(modCwd, absRepo) {
   for (const dir of [modCwd, absRepo]) {
     const raw = readFileSafe(path.join(dir, 'go.mod'));
-    const m = raw ? /^module\s+(\S+)/m.exec(raw) : null;
-    if (m && m[1]) return m[1].trim();
+    const m = raw ? /^module\s+(?:"([^"]+)"|`([^`]+)`|(\S+))/m.exec(raw) : null;
+    if (m) return (m[1] || m[2] || m[3] || '').trim() || null;
   }
   return null;
 }
@@ -301,7 +318,7 @@ export function parseCoverageReport(repoRoot = '.', mod = {}, { baseBranch = nul
     return { found: false, passed: false, threshold, reason: `No coverage report found in ${mod.path || '.'}.` };
   }
 
-  const raw = fs.readFileSync(resolveInsideRepo(absRepo, path.join(mod.path || '.', relFound)), 'utf8');
+  const raw = fs.readFileSync(resolveInsideRepo(absRepo, path.join(mod.path || '.', relFound)), 'utf8').replace(/^\uFEFF/, '');
   let repoLineCoverage = 0;
   let fileLineHits = null;
   let hasLineFormat = false;
@@ -313,12 +330,7 @@ export function parseCoverageReport(repoRoot = '.', mod = {}, { baseBranch = nul
   const sourceModFiles = modFiles.filter((f) => isTrackableSourceFile(f) && (keepEngine || !isVendoredEnginePath(f)));
   const sourceSet = new Set(sourceModFiles);
 
-  if (relFound.endsWith('.info') || raw.includes('end_of_record')) {
-    const lcov = parseLcovContent(raw, absRepo, modCwd);
-    fileLineHits = lcov.fileLineHits;
-    hasLineFormat = true;
-    repoLineCoverage = lcov.totalLF > 0 ? Number(((lcov.totalLH / lcov.totalLF) * 100).toFixed(2)) : (sourceModFiles.length === 0 ? 100 : 0);
-  } else if (relFound.endsWith('.json')) {
+  if (relFound.endsWith('.json')) {
     const parsed = JSON.parse(raw);
     repoLineCoverage = Number(parsed?.total?.lines?.pct ?? 0);
   } else if (relFound.endsWith('.csv')) {
@@ -344,7 +356,7 @@ export function parseCoverageReport(repoRoot = '.', mod = {}, { baseBranch = nul
     fileLineHits = jac.fileLineHits;
     hasLineFormat = jac.hasLineData;
     const counters = [];
-    for (const cm of raw.matchAll(/<counter\b([^>]*)\/?>/g)) {
+    for (const cm of stripXmlComments(raw).matchAll(/<counter\b([^>]*)\/?>/g)) {
       if (parseXmlAttr(cm[1], 'type') === 'LINE') {
         const missed = Number(parseXmlAttr(cm[1], 'missed'));
         const covered = Number(parseXmlAttr(cm[1], 'covered'));
@@ -362,6 +374,11 @@ export function parseCoverageReport(repoRoot = '.', mod = {}, { baseBranch = nul
     fileLineHits = goCov.fileLineHits;
     hasLineFormat = goCov.hasLineData;
     repoLineCoverage = goCov.repoLineCoverage;
+  } else if (relFound.endsWith('.info') || /^end_of_record$/m.test(raw)) {
+    const lcov = parseLcovContent(raw, absRepo, modCwd);
+    fileLineHits = lcov.fileLineHits;
+    hasLineFormat = true;
+    repoLineCoverage = lcov.totalLF > 0 ? Number(((lcov.totalLH / lcov.totalLF) * 100).toFixed(2)) : (sourceModFiles.length === 0 ? 100 : 0);
   }
 
   if (sourceModFiles.length > 0 && !hasLineFormat && threshold !== null) {
@@ -385,8 +402,26 @@ export function parseCoverageReport(repoRoot = '.', mod = {}, { baseBranch = nul
     let diffTotal = 0;
     let diffHit = 0;
 
-    for (const [file, addedLines] of addedByFile.entries()) {
+    for (const file of sourceModFiles) {
       const reported = fileLineHits.get(file);
+      const renamedFrom = cs.renames?.get(file) || null;
+      const promotedFromNonSource = Boolean(renamedFrom && !isTrackableSourceFile(renamedFrom));
+      if (promotedFromNonSource) {
+        if (reported && reported.size > 0) {
+          for (const hits of reported.values()) {
+            diffTotal++;
+            if (hits > 0) diffHit++;
+          }
+        } else {
+          const fullText = readFileSafe(path.resolve(absRepo, file)) || '';
+          for (const text of fullText.replace(/\r\n/g, '\n').split('\n')) {
+            if (isExecutableSourceLine(text)) diffTotal++;
+          }
+        }
+        continue;
+      }
+      const addedLines = addedByFile.get(file);
+      if (!addedLines) continue;
       if (reported && reported.size > 0) {
         for (const [ln] of addedLines.entries()) {
           if (reported.has(ln)) {
@@ -400,7 +435,7 @@ export function parseCoverageReport(repoRoot = '.', mod = {}, { baseBranch = nul
         }
       }
     }
-    if (diffTotal > 0) diffLineCoverage = Number(((diffHit / diffTotal) * 100).toFixed(2));
+    diffLineCoverage = diffTotal > 0 ? Number(((diffHit / diffTotal) * 100).toFixed(2)) : 100;
   }
 
   const passed = threshold === null ? true : diffLineCoverage >= threshold;
@@ -467,44 +502,53 @@ function findPitestReport(modCwd) {
     const absBase = path.join(modCwd, base);
     if (!fileExists(absBase)) continue;
     if (fileExists(path.join(absBase, 'mutations.xml'))) return `${base}/mutations.xml`;
-    const subs = fs.readdirSync(absBase, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => `${base}/${d.name}/mutations.xml`).filter((rel) => fileExists(path.join(modCwd, rel))).sort();
-    if (subs.length > 0) return subs[subs.length - 1];
+    const subs = fs.readdirSync(absBase, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => `${base}/${d.name}/mutations.xml`)
+      .filter((rel) => fileExists(path.join(modCwd, rel)))
+      .map((rel) => ({ rel, mtimeMs: fs.statSync(path.join(modCwd, rel)).mtimeMs }))
+      .sort((a, b) => a.mtimeMs - b.mtimeMs || a.rel.localeCompare(b.rel));
+    if (subs.length > 0) return subs[subs.length - 1].rel;
   }
   return null;
 }
 
-function matchesRangeFilter(rangeFilter, relFile, lineNo) {
+function matchesRangeFilter(rangeFilter, relFile, startLine, endLine = startLine) {
   if (!rangeFilter) return true;
   if (!relFile) return false;
   const rule = rangeFilter.get(relFile);
   if (!rule) return false;
   if (rule === 'ALL') return true;
-  return Number.isInteger(lineNo) && lineNo > 0 && rule.some((r) => lineNo >= r.start && lineNo <= r.end);
+  if (!Number.isInteger(startLine) || startLine <= 0) return false;
+  const hi = Number.isInteger(endLine) && endLine >= startLine ? endLine : startLine;
+  return rule.some((r) => hi >= r.start && startLine <= r.end);
 }
 
 function parsePitestXml(xml, { absRepo, modCwd, rangeFilter, exemptSet }) {
+  const cleanXml = stripXmlComments(xml);
   const jvmPrefixes = ['src/main/java', 'src/main/kotlin', 'src'];
   const sourceSet = rangeFilter ? new Set(rangeFilter.keys()) : new Set();
   const re = /<mutation\b([^>]*)>/g;
   let killed = 0;
   let survived = 0;
   let exempted = 0;
+  let unmatchedCount = 0;
   let m;
 
-  while ((m = re.exec(xml)) !== null) {
+  while ((m = re.exec(cleanXml)) !== null) {
     const rawAttrs = m[1];
     const selfClosing = rawAttrs.trimEnd().endsWith('/');
     const attrs = selfClosing ? rawAttrs.trimEnd().slice(0, -1) : rawAttrs;
     let body = '';
     if (!selfClosing) {
-      const closeIdx = xml.indexOf('</mutation>', m.index + m[0].length);
+      const closeIdx = cleanXml.indexOf('</mutation>', m.index + m[0].length);
       if (closeIdx === -1) break;
-      body = xml.slice(m.index + m[0].length, closeIdx);
+      body = cleanXml.slice(m.index + m[0].length, closeIdx);
       re.lastIndex = closeIdx + '</mutation>'.length;
     }
     const detected = parseXmlAttr(attrs, 'detected');
     const status = String(parseXmlAttr(attrs, 'status') || '').toUpperCase();
-    if (!detected || !status || status === 'MEMORY_ERROR' || status === 'RUN_ERROR') continue;
+    if (!detected || !status || status === 'MEMORY_ERROR' || status === 'RUN_ERROR' || status === 'NON_VIABLE') continue;
 
     const sfName = parseXmlTagText(body, 'sourceFile');
     const mutClass = parseXmlTagText(body, 'mutatedClass') || '';
@@ -519,7 +563,10 @@ function parsePitestXml(xml, { absRepo, modCwd, rangeFilter, exemptSet }) {
       const cand = pkgParts.length > 0 ? `${pkgParts.join('/')}/${sfName}` : sfName;
       relFile = resolvePolyglotReportPath(cand, jvmPrefixes, absRepo, modCwd, sourceSet);
     }
-    if (rangeFilter && !matchesRangeFilter(rangeFilter, relFile, lineNo)) continue;
+    if (rangeFilter && !matchesRangeFilter(rangeFilter, relFile, lineNo)) {
+      if (!sfName || lineNo <= 0) unmatchedCount++;
+      continue;
+    }
 
     if (relFile && lineNo > 0 && mutatorRaw) {
       const shortMut = mutatorRaw.split('.').pop().replace(/[^A-Za-z0-9_-]/g, '') || 'PitMutator';
@@ -537,7 +584,7 @@ function parsePitestXml(xml, { absRepo, modCwd, rangeFilter, exemptSet }) {
     if (detected === 'true') killed++;
     else survived++;
   }
-  return { killed, survived, exempted };
+  return { killed, survived, exempted, unmatchedCount };
 }
 
 function parseCargoMutantsJson(parsed, { absRepo, modCwd, rangeFilter, exemptSet }) {
@@ -546,19 +593,23 @@ function parseCargoMutantsJson(parsed, { absRepo, modCwd, rangeFilter, exemptSet
   let killed = 0;
   let survived = 0;
   let exempted = 0;
+  let ignored = 0;
 
   for (const o of outcomes) {
     const sum = String(o.summary || o.outcome || '').toLowerCase();
     const isKilled = sum.includes('caught') || sum.includes('killed') || sum.includes('timeout');
     const isSurvived = !isKilled && (sum.includes('missed') || sum.includes('survived'));
-    if (!isKilled && !isSurvived) continue;
+    const isSkipped = sum.includes('skipped');
+    if (!isKilled && !isSurvived && !isSkipped) continue;
 
     const mut = o?.scenario?.Mutant || o?.mutant || null;
     const rawFile = mut?.file || o?.file || '';
     const lineNo = Number(mut?.span?.start?.line ?? mut?.line ?? o?.line ?? 0);
+    const endLineNo = Number(mut?.span?.end?.line ?? lineNo);
     const colNo = Number(mut?.span?.start?.column ?? mut?.column ?? o?.column ?? 0);
     const relFile = rawFile ? resolvePolyglotReportPath(rawFile, [], absRepo, modCwd, sourceSet) : '';
-    if (rangeFilter && !matchesRangeFilter(rangeFilter, relFile, lineNo)) continue;
+    if (rangeFilter && !matchesRangeFilter(rangeFilter, relFile, lineNo, endLineNo)) continue;
+    if (isSkipped) { ignored++; continue; }
 
     if (relFile && lineNo > 0) {
       const mutId = formatMutantIdentity({
@@ -575,36 +626,48 @@ function parseCargoMutantsJson(parsed, { absRepo, modCwd, rangeFilter, exemptSet
     if (isKilled) killed++;
     else survived++;
   }
-  return { killed, survived, exempted };
+  return { killed, survived, exempted, ignored };
 }
 
 function parseGoMutestingText(txt, { absRepo, modCwd, rangeFilter }) {
   const sourceSet = rangeFilter ? new Set(rangeFilter.keys()) : new Set();
   let killed = 0;
   let survived = 0;
+  let unmatchedCount = 0;
   for (const line of String(txt || '').replace(/\r\n/g, '\n').split('\n')) {
     const trimmed = line.trim();
     const isPass = /^PASS\b/.test(trimmed);
     const isFail = /^FAIL\b/.test(trimmed);
     if (!isPass && !isFail) continue;
-    const coord = trimmed.match(/["']?([^\s"':]+\.go):(\d+)(?::\d+)?["']?/);
+    const coord = trimmed.match(/["']?((?:[A-Za-z]:)?[^\s"']+\.go)(?::(\d+)(?::\d+)?)?["']?/);
     if (rangeFilter) {
-      if (!coord) continue;
+      if (!coord) { unmatchedCount++; continue; }
       const relFile = resolvePolyglotReportPath(coord[1], [], absRepo, modCwd, sourceSet);
-      if (!matchesRangeFilter(rangeFilter, relFile, Number(coord[2]))) continue;
+      if (coord[2]) {
+        if (!matchesRangeFilter(rangeFilter, relFile, Number(coord[2]))) continue;
+      } else if (!relFile || !rangeFilter.has(relFile)) {
+        continue;
+      }
     }
     if (isPass) killed++;
     else survived++;
   }
-  return { killed, survived, exempted: 0 };
+  return { killed, survived, exempted: 0, unmatchedCount };
 }
 
-export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, exemptions = null } = {}) {
+export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, exemptions = null, strykerConfig = null } = {}) {
   const absRepo = path.resolve(repoRoot);
   const modCwd = mod?.path && mod.path !== '.' ? resolveInsideRepo(absRepo, mod.path) : absRepo;
   const threshold = mod?.thresholds?.mutationScore === null ? null : (mod?.thresholds?.mutationScore ?? 80);
   const { activeSet: exemptSet, warnings } = resolveActiveExemptions(exemptions ?? listExemptions(absRepo));
   const rangeFilter = parseTargetRangeFilter(targets, absRepo, modCwd);
+  let effStryker = strykerConfig;
+  if (!effStryker) {
+    const cfgAbs = path.join(modCwd, 'stryker.config.json');
+    if (fileExists(cfgAbs)) { try { effStryker = JSON.parse(fs.readFileSync(cfgAbs, 'utf8')); } catch {} }
+  }
+  const baseExcludedMutators = new Set(Array.isArray(effStryker?.mutator?.excludedMutations) ? effStryker.mutator.excludedMutations : []);
+  const allowStaticIgnored = effStryker?.ignoreStatic === true;
 
   const [strykerRel, cargoRel, mutmutJsonRel, mutmutTxtRel, goMutRel] = [
     'reports/mutation/mutation.json', 'mutants.out/outcomes.json', '.mutmut-results.json', '.mutmut-results.txt', 'reports/mutation/go-mutesting.txt'
@@ -617,15 +680,15 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
     } catch { return null; }
   };
 
-  const finalize = ({ relFile, killed, survived, exempted = 0 }) => {
+  const finalize = ({ relFile, killed, survived, exempted = 0, ignored = 0, unmatchedCount = 0 }) => {
     const denom = killed + survived;
     if (denom === 0 && exempted === 0) {
-      return { found: true, passed: false, zeroMutants: true, file: relFile, threshold, warnings, score: 0, formatted: '0.0%', reason: 'EMPTY_REPORT: 0 evaluable mutants found.' };
+      return { found: true, passed: false, zeroMutants: true, ignored, unmatchedCount, file: relFile, threshold, warnings, score: 0, formatted: '0.0%', reason: 'EMPTY_REPORT: 0 evaluable mutants found.' };
     }
     const score = denom === 0 ? 100 : Number(((killed / denom) * 100).toFixed(2));
     const passed = threshold === null ? true : score >= threshold;
     const reason = passed ? null : `Mutation score ${score.toFixed(1)}% is below threshold ${threshold}%.`;
-    return { found: true, passed, zeroMutants: false, file: relFile, threshold, warnings, killed, survived, exempted, total: denom + exempted, score, formatted: `${score.toFixed(1)}%`, reason };
+    return { found: true, passed, zeroMutants: false, ignored, unmatchedCount, file: relFile, threshold, warnings, killed, survived, exempted, total: denom + exempted, score, formatted: `${score.toFixed(1)}%`, reason };
   };
 
   const strykerAbs = safeModReportPath(strykerRel);
@@ -634,6 +697,7 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
     let killed = 0;
     let survived = 0;
     let exempted = 0;
+    let ignored = 0;
 
     for (const [rawFile, fileObj] of Object.entries(parsed.files || {})) {
       const relFile = normalizeReportPathToRepoRel(rawFile, absRepo, modCwd);
@@ -643,11 +707,22 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
 
       for (const mut of fileObj.mutants || []) {
         if (filterRule && filterRule !== 'ALL') {
-          const line = Number(mut?.location?.start?.line || 0);
-          if (!filterRule.some((r) => line >= r.start && line <= r.end)) continue;
+          const startLine = Number(mut?.location?.start?.line || 0);
+          const endLine = Number(mut?.location?.end?.line || startLine);
+          if (!filterRule.some((r) => endLine >= r.start && startLine <= r.end)) continue;
         }
         const status = String(mut.status || '');
-        if (status === 'Ignored' || status === 'CompileError') continue;
+        if (status === 'CompileError') continue;
+        if (status === 'Ignored') {
+          const mutIdentity = formatMutantIdentity(mut);
+          const reason = String(mut.statusReason || '');
+          const exclMatch = /^Ignored because of excluded mutation "([^"]+)"$/.exec(reason);
+          const isTrustedExcl = Boolean(exclMatch && baseExcludedMutators.has(exclMatch[1]) && mut.mutatorName === exclMatch[1]);
+          const isTrustedStatic = allowStaticIgnored && mut.static !== false && reason === 'Static mutant (and "ignoreStatic" was enabled)';
+          if (mutIdentity && exemptSet.has(`${relFile}::${mutIdentity}`)) exempted++;
+          else if (!isTrustedExcl && !isTrustedStatic) ignored++;
+          continue;
+        }
         const mutIdentity = formatMutantIdentity(mut);
         if (mutIdentity && exemptSet.has(`${relFile}::${mutIdentity}`)) {
           exempted++;
@@ -657,7 +732,7 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
         else if (status === 'Survived' || status === 'NoCoverage' || status === 'RuntimeError') survived++;
       }
     }
-    return finalize({ relFile: strykerRel, killed, survived, exempted });
+    return finalize({ relFile: strykerRel, killed, survived, exempted, ignored });
   }
 
   const pitAbs = pitRel ? safeModReportPath(pitRel) : null;
@@ -678,10 +753,13 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
   const mutmutTxtAbs = safeModReportPath(mutmutTxtRel);
   if (mutmutTxtAbs) {
     const txt = fs.readFileSync(mutmutTxtAbs, 'utf8');
-    const km = txt.match(/(?:Killed|🎉):?[ \t]*(\d+)/i);
-    const tm = txt.match(/(?:Timeout|⏰):?[ \t]*(\d+)/i);
-    const sm = txt.match(/(?:Survived|🙁):?[ \t]*(\d+)/i);
-    return finalize({ relFile: mutmutTxtRel, killed: (km ? Number(km[1]) : 0) + (tm ? Number(tm[1]) : 0), survived: sm ? Number(sm[1]) : 0 });
+    const lastMatchNum = (re) => {
+      const all = [...txt.matchAll(re)];
+      return all.length > 0 ? Number(all[all.length - 1][1]) : 0;
+    };
+    const killed = lastMatchNum(/(?:Killed(?:\s*🎉)?|🎉)\s*[:(]?\s*(\d+)/gi) + lastMatchNum(/(?:Timeout(?:\s*⏰)?|⏰)\s*[:(]?\s*(\d+)/gi);
+    const survived = lastMatchNum(/(?:Survived(?:\s*🙁)?|🙁)\s*[:(]?\s*(\d+)/gi);
+    return finalize({ relFile: mutmutTxtRel, killed, survived });
   }
   const goMutAbs = safeModReportPath(goMutRel);
   if (goMutAbs) {

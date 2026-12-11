@@ -12,6 +12,7 @@ import {
   calculateRecordHash,
   signReceiptPayload,
   signReceiptSsh,
+  verifyReceiptSsh,
   verifyReceiptSignature,
   verifyAuditChainContent,
   readSessionStore,
@@ -25,7 +26,8 @@ import {
   readGateCache,
   writeGateCache,
   issueGateReceipt,
-  verifyGateReceipt
+  verifyGateReceipt,
+  verifyStagedMergeAuditChain
 } from '../../.agent/scripts/lib/receipt.mjs';
 
 const cleanups = [];
@@ -1044,5 +1046,135 @@ describe('Ring 1: lib/receipt.mjs', () => {
         else process.env.SEALIT_SIGNING_KEY = prevKeyEnv;
       }
     });
+  });
+
+  it('v0.0.5: blocks keyless historical treeSha replay, orphan ledger truncation, raw tree OIDs, and tampered staged merge-index AUDIT_CHAIN', () => {
+    withoutReceiptEnv(() => {
+      const { dir, cleanup } = createTempGitRepo();
+      cleanups.push(cleanup);
+      const key = loadReceiptKey(dir, { create: true });
+      process.env.SEALIT_RECEIPT_KEY = key.toString('utf8');
+
+      // Base commit with a valid receipt on develop
+      git(dir, 'checkout', '-q', '-b', 'feat/orig', 'develop');
+      fs.writeFileSync(path.join(dir, 'src.mjs'), 'export const v = 1;\n', 'utf8');
+      git(dir, 'add', 'src.mjs');
+      git(dir, 'commit', '-q', '-m', 'feat: orig');
+      const origSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      seedPassingSession(dir, 'feat/orig', origSha, 'code');
+      const rec = issueGateReceipt({ repoRoot: dir });
+      assert.equal(rec.success, true, rec.reason);
+      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+      git(dir, 'commit', '-q', '-m', 'chore(audit): orig receipt');
+      git(dir, 'checkout', '-q', 'develop');
+      git(dir, 'merge', '-q', '--no-ff', 'feat/orig', '-m', 'merge orig');
+
+      // Attack C1: new feature branch modifies src.mjs then reverts content back to historical treeSha without signing a fresh receipt
+      git(dir, 'checkout', '-q', '-b', 'feat/replay', 'develop');
+      fs.writeFileSync(path.join(dir, 'src.mjs'), 'export const v = 2;\n', 'utf8');
+      git(dir, 'add', 'src.mjs');
+      git(dir, 'commit', '-q', '-m', 'feat: temp');
+      fs.writeFileSync(path.join(dir, 'src.mjs'), 'export const v = 1;\n', 'utf8');
+      git(dir, 'add', 'src.mjs');
+      git(dir, 'commit', '-q', '-m', 'feat: revert to old tree');
+      const replaySha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      const replayVer = verifyGateReceipt({ headSha: replaySha, branch: 'feat/replay', repoRoot: dir });
+      assert.equal(replayVer.valid, false, 'keyless replay of historical base receipt must be rejected');
+
+      // Attack C9a: raw tree OID passed as headSha is rejected (commit-only canonicalization)
+      const rawTree = git(dir, 'rev-parse', 'HEAD^{tree}').stdout.trim();
+      const treeVer = verifyGateReceipt({ headSha: rawTree, repoRoot: dir });
+      assert.equal(treeVer.valid, false);
+      assert.match(treeVer.reason, /Cannot resolve commit/i);
+
+      // Attack C9b: orphan branch truncating established anchor ledger is rejected
+      git(dir, 'checkout', '--orphan', 'feat/orphan-wipe');
+      git(dir, 'rm', '-rf', '-q', '.');
+      fs.writeFileSync(path.join(dir, 'x.mjs'), 'export const x = 1;\n', 'utf8');
+      git(dir, 'add', 'x.mjs');
+      git(dir, 'commit', '-q', '-m', 'orphan');
+      const orphanSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      const orphanVer = verifyGateReceipt({ headSha: orphanSha, repoRoot: dir });
+      assert.equal(orphanVer.valid, false);
+      assert.match(orphanVer.reason, /disjoint|orphan|history/i);
+
+      // Attack C8: verifyStagedMergeAuditChain passes clean staged ledger and rejects tampered/truncated staged ledger
+      git(dir, 'checkout', '-q', 'develop');
+      const cleanTree = git(dir, 'write-tree').stdout.trim();
+      assert.equal(verifyStagedMergeAuditChain({ indexTree: cleanTree, headRef: 'HEAD', p2Ref: 'HEAD', receiptSig: rec.receipt.signature.value, repoRoot: dir }).valid, true);
+      assert.equal(verifyStagedMergeAuditChain({ indexTree: cleanTree, headRef: 'HEAD', p2Ref: 'HEAD', receiptSig: 'nonexistent-sig', repoRoot: dir }).valid, false);
+      const ledgerPath = path.join(dir, 'docs/AUDIT_CHAIN.jsonl');
+      const origLedger = fs.readFileSync(ledgerPath, 'utf8');
+      fs.writeFileSync(ledgerPath, '{"index":0,"previousHash":"bad","currentHash":"bad"}\n', 'utf8');
+      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+      const badTree = git(dir, 'write-tree').stdout.trim();
+      const badStaged = verifyStagedMergeAuditChain({ indexTree: badTree, headRef: 'HEAD', p2Ref: 'HEAD', repoRoot: dir });
+      assert.equal(badStaged.valid, false);
+      assert.match(badStaged.reason, /missing or corrupted/i);
+      fs.writeFileSync(ledgerPath, '', 'utf8');
+      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+      const truncTree = git(dir, 'write-tree').stdout.trim();
+      const truncStaged = verifyStagedMergeAuditChain({ indexTree: truncTree, headRef: 'HEAD', p2Ref: 'HEAD', repoRoot: dir });
+      assert.equal(truncStaged.valid, false);
+      assert.match(truncStaged.reason, /truncates or rewrites/i);
+      fs.writeFileSync(ledgerPath, origLedger, 'utf8');
+      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+
+      // Round-2 R2-1: branch: 'HEAD' is treated as detached/unscoped (case-insensitive)
+      git(dir, 'checkout', '-q', 'feat/orig');
+      assert.equal(verifyGateReceipt({ headSha: origSha, branch: 'HEAD', repoRoot: dir }).valid, true);
+
+      // Round-2 R2-2: pre-merge base branching keyless replay (branch from C0 before S1->S2 revert) is blocked against trust.anchorChain
+      git(dir, 'checkout', '-q', 'develop');
+      const preMergeC0 = git(dir, 'rev-parse', 'HEAD~1').stdout.trim();
+      fs.rmSync(path.join(dir, 'src.mjs'), { force: true });
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-q', '-m', 'revert: remove src.mjs on develop (S2)');
+      const s2Ledger = fs.readFileSync(ledgerPath, 'utf8');
+      git(dir, 'checkout', '-q', '-B', 'feat/orig', preMergeC0);
+      fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src.mjs'), 'export const v = 1;\n', 'utf8');
+      fs.writeFileSync(ledgerPath, s2Ledger, 'utf8');
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-q', '-m', 'replay: branch from C0 with old treeSha and S2 ledger');
+      const c0ReplaySha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      assert.equal(verifyGateReceipt({ headSha: c0ReplaySha, branch: 'feat/orig', baseBranch: 'develop', repoRoot: dir }).valid, false);
+
+      // Round-3: 2-parent merge commit replaying a receipt already in p1 (S2) is also rejected
+      git(dir, 'checkout', '-q', '-b', 'feat/evil-merge', 'develop');
+      const mRes = git(dir, 'merge', '--no-ff', '--no-commit', 'feat/orig');
+      if (mRes.status === 0) {
+        fs.writeFileSync(ledgerPath, s2Ledger, 'utf8');
+        git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+        git(dir, 'commit', '-q', '-m', 'evil: 2-parent replay merge');
+        const mEvilSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+        assert.equal(verifyGateReceipt({ headSha: mEvilSha, baseBranch: 'develop', repoRoot: dir }).valid, false);
+      }
+    });
+  });
+
+  it('v0.0.5 R2: SSHSIG verify-time handles rotated valid-before keys in UTC (TZ-independent) while rejecting revoked keys on active PRs', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-ssh-rot-'));
+    cleanups.push(() => fs.rmSync(keyDir, { recursive: true, force: true }));
+    const rotKey = path.join(keyDir, 'rot_ed25519');
+    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', rotKey]);
+    const rotPub = fs.readFileSync(`${rotKey}.pub`, 'utf8').trim();
+    const expiredSigners = `@alice valid-before="20250101000000Z" ${rotPub}\n`;
+    const payload = { receiptId: 'R-ROT', headSha: 'a'.repeat(40), reviewer: '@alice', issuedAt: '2024-06-01T12:00:00.000Z' };
+    const sig = signReceiptSsh(payload, rotKey, `@alice ${rotPub}\n`);
+    const signedReceipt = { ...payload, signature: sig };
+
+    // Without verifyTime (active PR): expired/revoked key is REJECTED even with backdated issuedAt!
+    const prevTz = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      assert.equal(verifyReceiptSsh(signedReceipt, expiredSigners), false);
+      // Historical verifyTime (with UTC Z) passes both find-principals and verify even on non-UTC host!
+      assert.equal(verifyReceiptSsh(signedReceipt, expiredSigners, { verifyTime: '2024-06-01T12:00:00.000Z' }), true);
+    } finally {
+      if (prevTz === undefined) delete process.env.TZ;
+      else process.env.TZ = prevTz;
+    }
   });
 });

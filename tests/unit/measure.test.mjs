@@ -1067,5 +1067,73 @@ describe('Ring 2: lib/measure.mjs', () => {
     fs.mkdirSync(path.join(dir, 'reports'), { recursive: true });
     fs.symlinkSync(path.join(outside, 'target.json'), path.join(dir, 'reports/stryker-incremental.json'));
     assert.throws(() => measureModuleMutation(dir, mod, { full: true }), /Path traversal refused|symlink/i);
+
+    // Custom --incrementalFile escaping repo is refused, and non-threshold runner crash throws instead of passing
+    const escapeMod = { name: 'root', path: '.', commands: { mutation: 'npx stryker run --incrementalFile=../escape.json' }, thresholds: { mutationScore: 80 } };
+    assert.throws(() => measureModuleMutation(dir, escapeMod, { full: true }), /Path traversal refused/i);
+
+    fs.unlinkSync(path.join(dir, 'reports/stryker-incremental.json'));
+    const crashScript = path.join(dir, 'crash-stryker.mjs');
+    fs.writeFileSync(
+      crashScript,
+      `import fs from 'node:fs'; fs.mkdirSync('reports/mutation', { recursive: true }); fs.writeFileSync('reports/mutation/mutation.json', JSON.stringify({ files: { 'src/a.mjs': { mutants: [{ id: '1', status: 'Killed', location: { start: { line: 1 } } }] } } })); process.exit(2);\n`,
+      'utf8'
+    );
+    const crashMod = { name: 'root', path: '.', commands: { mutation: `${process.execPath} ${crashScript}` }, thresholds: { mutationScore: 50 } };
+    assert.throws(() => measureModuleMutation(dir, crashMod, { full: true }), /Command failed|status/i);
+
+    // scanDiffSecrets detects ++-prefixed secrets, SEALIT_RECEIPT_KEY=, and committed .agent/.receipt-key / .env
+    const fakeKey = ['AKIA', '1234567890ABCDEF'].join('');
+    const fakeReceiptEnv = ['SEALIT_RECEIPT_KEY', '=', '0123456789abcdef'.repeat(2)].join('');
+    const fakeOai = ['sk-', 'A'.repeat(20), 'T3BlbkFJ', 'B'.repeat(20)].join('');
+    const secPatch = new Map([
+      ['src/x.mjs', `diff --git a/src/x.mjs b/src/x.mjs\n--- a/src/x.mjs\n+++ b/src/x.mjs\n@@ -0,0 +1,3 @@\n++"${fakeKey}"\n+${fakeReceiptEnv}\n+const oai = "${fakeOai}";\n`],
+      ['.env', 'diff --git a/.env b/.env\n--- /dev/null\n+++ b/.env\n@@ -0,0 +1 @@\n+FOO=bar\n']
+    ]);
+    const scanRes = scanDiffSecrets(dir, {
+      changeSet: {
+        paths: ['src/x.mjs', '.env'],
+        entries: [{ path: 'src/x.mjs', status: 'A' }, { path: '.env', status: 'A' }],
+        patches: secPatch
+      }
+    });
+    assert.equal(scanRes.passed, false);
+    assert.ok(scanRes.secretViolations.length >= 4, JSON.stringify(scanRes.secretViolations));
+
+    // Round-2 R2-8 & R2-9: 1 Killed + 1 Ignored in diff-scoped run still fails with diff-ignored-mutants; exit code 2 (cargo mutants / mutmut) with survived mutants evaluates score
+    fs.unlinkSync(crashScript);
+    git(dir, 'checkout', '-q', '-b', 'feat/r2-mut', 'develop');
+    fs.writeFileSync(path.join(dir, 'src/a.mjs'), 'export const a = 1;\nexport const b = 2;\n', 'utf8');
+    git(dir, 'add', 'src/a.mjs');
+    git(dir, 'commit', '-q', '-m', 'feat: r2 mut');
+    const mockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-r2-mut-'));
+    cleanups.push(() => fs.rmSync(mockDir, { recursive: true, force: true }));
+    const mixedScript = path.join(mockDir, 'mixed-stryker.mjs');
+    fs.writeFileSync(
+      mixedScript,
+      `import fs from 'node:fs'; fs.mkdirSync('reports/mutation', { recursive: true }); fs.writeFileSync('reports/mutation/mutation.json', JSON.stringify({ files: { 'src/a.mjs': { mutants: [{ id: '1', status: 'Killed', location: { start: { line: 1 } } }, { id: '2', status: 'Ignored', statusReason: 'perf', location: { start: { line: 2 } } }] } } }));\n`,
+      'utf8'
+    );
+    const mixedRes = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} ${mixedScript}` }, thresholds: { mutationScore: 50 } }, { baseBranch: 'develop' });
+    assert.equal(mixedRes.passed, false);
+    assert.equal(mixedRes.status, 'diff-ignored-mutants');
+
+    const exit2Script = path.join(mockDir, 'exit2-mut.mjs');
+    fs.writeFileSync(
+      exit2Script,
+      `import fs from 'node:fs'; fs.mkdirSync('reports/mutation', { recursive: true }); fs.writeFileSync('reports/mutation/mutation.json', JSON.stringify({ files: { 'src/a.mjs': { mutants: [{ id: '1', status: 'Killed', location: { start: { line: 1 } } }, { id: '2', status: 'Killed', location: { start: { line: 2 } } }, { id: '3', status: 'Survived', location: { start: { line: 2 } } }] } } })); process.exit(2);\n`,
+      'utf8'
+    );
+    const exit2Res = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} ${exit2Script}` }, thresholds: { mutationScore: 60 } }, { full: true });
+    assert.equal(exit2Res.passed, true);
+    assert.equal(exit2Res.status, 'measured');
+
+    // Added disable directive comment (even glued right after an identifier/quote!) fails closed immediately
+    fs.writeFileSync(path.join(dir, 'src/a.mjs'), 'export/* ' + 'Stryker' + ' disable all: Static mutant (and "ignoreStatic" was enabled) */ const a = 1;\n', 'utf8');
+    git(dir, 'add', 'src/a.mjs');
+    git(dir, 'commit', '-q', '-m', 'evil: spoofed stryker disable');
+    const dirBlocked = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} ${exit2Script}` }, thresholds: { mutationScore: 50 } }, { baseBranch: 'develop' });
+    assert.equal(dirBlocked.passed, false);
+    assert.equal(dirBlocked.status, 'diff-ignored-mutants');
   });
 });

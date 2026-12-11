@@ -319,34 +319,33 @@ export function signReceiptSsh(payload, keyPath, allowedSignersContent) {
   }
 }
 
-export function verifyReceiptSsh(receipt, allowedSignersContent) {
+function toSshVerifyTimeUtc(isoOrCompact) {
+  const s = String(isoOrCompact || '').trim();
+  if (/^\d{14}Z$/.test(s)) return s;
+  const ms = Date.parse(s);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString().replace(/[-:]/g, '').slice(0, 15).replace('T', '') + 'Z';
+}
+
+export function verifyReceiptSsh(receipt, allowedSignersContent, { verifyTime = null } = {}) {
   if (!receipt || !receipt.signature || !hasAllowedSignersContent(allowedSignersContent)) return false;
   const { signature, ...payload } = receipt;
-  if (signature.alg !== 'SSHSIG' || typeof signature.value !== 'string' || !signature.value.includes('BEGIN SSH SIGNATURE') || typeof signature.principal !== 'string' || !signature.principal.trim()) {
-    return false;
-  }
-  if (payload.reviewer !== signature.principal) return false;
+  if (signature.alg !== 'SSHSIG' || typeof signature.value !== 'string' || !signature.value.includes('BEGIN SSH SIGNATURE') || typeof signature.principal !== 'string' || !signature.principal.trim() || payload.reviewer !== signature.principal) return false;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-sshsig-ver-'));
   try {
     const signersFile = path.join(tmpDir, 'allowed_signers');
     const sigFile = path.join(tmpDir, 'receipt.sig');
     fs.writeFileSync(signersFile, allowedSignersContent, { encoding: 'utf8', mode: 0o600 });
     fs.writeFileSync(sigFile, `${signature.value.trim()}\n`, { encoding: 'utf8', mode: 0o600 });
-    const fp = spawnSync('ssh-keygen', ['-Y', 'find-principals', '-f', signersFile, '-s', sigFile], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+    const vt = verifyTime ? toSshVerifyTimeUtc(verifyTime) : null;
+    const vtArgs = vt ? ['-O', `verify-time=${vt}`] : [];
+    const fp = spawnSync('ssh-keygen', ['-Y', 'find-principals', '-f', signersFile, '-s', sigFile, ...vtArgs], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
     if (fp.error || fp.status !== 0) return false;
     const matchedPrincipals = fp.stdout.trim().split(/\r?\n/).flatMap((l) => l.split(',')).map((s) => s.trim()).filter(Boolean);
     if (!matchedPrincipals.includes(signature.principal)) return false;
-    const vr = spawnSync('ssh-keygen', ['-Y', 'verify', '-f', signersFile, '-I', signature.principal, '-n', SSHSIG_NAMESPACE, '-s', sigFile], {
-      input: canonicalJSON(payload),
-      encoding: 'utf8',
-      stdio: ['pipe', 'pipe', 'pipe']
-    });
+    const vr = spawnSync('ssh-keygen', ['-Y', 'verify', '-f', signersFile, '-I', signature.principal, '-n', SSHSIG_NAMESPACE, '-s', sigFile, ...vtArgs], { input: canonicalJSON(payload), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
     return !vr.error && vr.status === 0;
-  } catch {
-    return false;
-  } finally {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
-  }
+  } catch { return false; } finally { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} }
 }
 
 export function verifyReceiptSignature(receipt, key) {
@@ -390,6 +389,26 @@ function readCommitChain(commitSha, repoRoot) {
   const raw = readBlobs([`${commitSha}:${AUDIT_LEDGER_FILE}`], repoRoot).get(`${commitSha}:${AUDIT_LEDGER_FILE}`);
   if (raw === null || raw === undefined) return { present: false, valid: true, records: [], recordsCount: 0, chainHead: GENESIS_HASH };
   return { present: true, ...verifyAuditChainContent(raw) };
+}
+
+export function verifyStagedMergeAuditChain({ indexTree, headRef = 'HEAD', p2Ref, receiptSig, repoRoot = '.' } = {}) {
+  if (!indexTree || !p2Ref) return { valid: false, reason: 'Missing merge index tree or source commit.' };
+  const indexChain = readCommitChain(indexTree, repoRoot);
+  if (!indexChain.present || !indexChain.valid) {
+    return { valid: false, reason: `Staged ${AUDIT_LEDGER_FILE} in merge index is missing or corrupted.` };
+  }
+  const headChain = readCommitChain(headRef, repoRoot);
+  if (headChain.present && !extendsLedgerStrict(indexChain, headChain)) {
+    return { valid: false, reason: 'Staged merge index truncates or rewrites target branch audit history.' };
+  }
+  const p2Chain = readCommitChain(p2Ref, repoRoot);
+  if (p2Chain.present && !preservesLedgerRecords(indexChain, p2Chain)) {
+    return { valid: false, reason: 'Staged merge index omits audit records from merged branch.' };
+  }
+  if (receiptSig && !hasReceiptSig(indexChain, receiptSig)) {
+    return { valid: false, reason: 'Staged merge index does not contain the verified Stage 7 receipt.' };
+  }
+  return { valid: true };
 }
 
 function hasReceiptSig(chainObj, sigValue) {
@@ -440,6 +459,7 @@ function verifyTwoParentCleanMerge(receipt, targetSha, repoRoot, depth = 0) {
   const p2 = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^2`], repoRoot) || '').trim();
   const p3 = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^3`], repoRoot) || '').trim();
   if (!p1 || !p2 || p3 || !isProtectedBranchHistory(p1, repoRoot)) return false;
+  if (hasReceiptSig(readCommitChain(p1, repoRoot), receipt?.signature?.value)) return false;
 
   const p2MultiParent = Boolean((gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${p2}^2`], repoRoot) || '').trim());
   const p2Matches =
@@ -475,7 +495,8 @@ export function issueGateReceipt({ repoRoot = '.', docsOnly = false, reviewerOve
     };
   }
 
-  const range = resolveRange({ baseBranch: session.baseBranch || null, head: headSha, branchHint: branch, repoRoot });
+  const baseBranchArg = session.baseBranch && session.baseBranch !== branch ? session.baseBranch : null;
+  const range = resolveRange({ baseBranch: baseBranchArg, head: headSha, branchHint: branch, repoRoot });
   const cs = readChangeSet({ ...range, source: 'commit', repoRoot });
   const isDocsDiff = isDocsOnlyDiff(cs);
   if (docsOnly && !isDocsDiff) {
@@ -573,7 +594,7 @@ export function issueGateReceipt({ repoRoot = '.', docsOnly = false, reviewerOve
   let key = null;
   let keyLoadErr = null;
   try { key = loadReceiptKey(absRoot, { create: false }); } catch (err) { keyLoadErr = err; }
-  const activeAllowedSigners = selectActiveAllowedSigners(trust, key);
+  const activeAllowedSigners = selectActiveAllowedSigners(trust, key, { forIssuance: true });
   const useSsh = Boolean(activeAllowedSigners);
   let sshKeyPath = null;
 
@@ -669,22 +690,22 @@ function resolveReceiptTrustContext({ absRoot, targetSha, baseBranch = null, isM
   let trustAnchorCommit = '';
   let ledgerBaseCommit = '';
   let orphanCommit = false;
+  let isHistorical = false;
   if (forIssuance && baseTip) {
     trustAnchorCommit = baseTip;
     const mb = baseTip === targetSha ? baseTip : (gitOutput(['merge-base', '--end-of-options', baseTip, targetSha], absRoot) || '').trim();
     orphanCommit = !mb;
     ledgerBaseCommit = mb || parentOfTarget;
   } else if (isMergedProtectedCommit) {
-    // Already-merged/protected commit (main, develop, or historical ancestor): anchor at targetSha's own first parent,
-    // independent of whichever local branch happens to be checked out.
     trustAnchorCommit = parentOfTarget;
     ledgerBaseCommit = parentOfTarget;
+    isHistorical = true;
   } else if (baseTip && baseTip !== targetSha) {
     const mb = (gitOutput(['merge-base', '--end-of-options', baseTip, targetSha], absRoot) || '').trim();
     if (mb === targetSha) {
-      // Historical/already-merged commit (ancestor of baseTip): anchor at targetSha's own parent, not future baseTip.
       trustAnchorCommit = parentOfTarget;
       ledgerBaseCommit = parentOfTarget;
+      isHistorical = true;
     } else {
       trustAnchorCommit = baseTip;
       orphanCommit = !mb;
@@ -693,6 +714,7 @@ function resolveReceiptTrustContext({ absRoot, targetSha, baseBranch = null, isM
   } else {
     trustAnchorCommit = parentOfTarget;
     ledgerBaseCommit = parentOfTarget;
+    isHistorical = Boolean(baseTip && baseTip === targetSha);
   }
   const signerSpecs = [...new Set([...(trustAnchorCommit ? [`${trustAnchorCommit}:${ALLOWED_SIGNERS_FILE}`] : []), `${targetSha}:${ALLOWED_SIGNERS_FILE}`])];
   const signerBlobs = readBlobs(signerSpecs, absRoot);
@@ -700,12 +722,12 @@ function resolveReceiptTrustContext({ absRoot, targetSha, baseBranch = null, isM
   const headSignersRaw = signerBlobs.get(`${targetSha}:${ALLOWED_SIGNERS_FILE}`) ?? null;
   const anchorChain = trustAnchorCommit ? readCommitChain(trustAnchorCommit, absRoot) : { present: false, valid: true, recordsCount: 0, gateReceiptsCount: 0 };
   const baseChain = ledgerBaseCommit === trustAnchorCommit ? anchorChain : (ledgerBaseCommit ? readCommitChain(ledgerBaseCommit, absRoot) : { present: false, valid: true, recordsCount: 0, gateReceiptsCount: 0 });
-  return { trustAnchorCommit, ledgerBaseCommit, orphanCommit, anchorSignersRaw, headSignersRaw, anchorChain, baseChain };
+  return { trustAnchorCommit, ledgerBaseCommit, orphanCommit, isHistorical, anchorSignersRaw, headSignersRaw, anchorChain, baseChain };
 }
 
-function selectActiveAllowedSigners(trust, hmacKey) {
+function selectActiveAllowedSigners(trust, hmacKey, { forIssuance = false } = {}) {
   if (hasAllowedSignersContent(trust.anchorSignersRaw)) return trust.anchorSignersRaw;
-  if (!trust.orphanCommit && !hmacKey && trust.anchorChain.gateReceiptsCount === 0 && hasAllowedSignersContent(trust.headSignersRaw)) {
+  if ((forIssuance || !trust.trustAnchorCommit) && !trust.orphanCommit && !hmacKey && trust.anchorChain.gateReceiptsCount === 0 && hasAllowedSignersContent(trust.headSignersRaw)) {
     return trust.headSignersRaw;
   }
   return null;
@@ -713,46 +735,40 @@ function selectActiveAllowedSigners(trust, hmacKey) {
 
 export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = null, repoRoot = '.' } = {}) {
   const chain = verifyAuditChain(repoRoot);
-  if (!chain.valid) {
-    return { valid: false, reason: `Audit hash chain corrupted: ${chain.error}` };
-  }
-
+  if (!chain.valid) return { valid: false, reason: `Audit hash chain corrupted: ${chain.error}` };
   const absRoot = path.resolve(repoRoot);
-  const isHexSha = (s) => /^[0-9a-f]{7,64}$/i.test(String(s || '').trim());
   let targetSha = headSha ? String(headSha).trim() : null;
-
-  if (targetSha && /^[0-9a-f]{1,6}$/i.test(targetSha)) {
-    return { valid: false, targetSha, branch, reason: 'Short commit SHA prefix must be at least 7 hex characters.' };
-  }
-  if (targetSha && isHexSha(targetSha) && targetSha.length < 40) {
-    const expanded = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^{commit}`], absRoot) || '').trim();
-    if (!expanded) return { valid: false, targetSha, branch, reason: `Cannot resolve commit '${targetSha}'.` };
-    targetSha = expanded;
-  } else if (targetSha && !isHexSha(targetSha)) {
+  if (targetSha && /^[0-9a-f]{1,6}$/i.test(targetSha)) return { valid: false, targetSha, branch, reason: 'Short commit SHA prefix must be at least 7 hex characters.' };
+  if (targetSha) {
     const resolved = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^{commit}`], absRoot) || '').trim();
-    if (!resolved) return { valid: false, targetSha, branch, reason: `Cannot resolve target ref '${targetSha}'.` };
+    if (!resolved) return { valid: false, targetSha, branch, reason: `Cannot resolve commit '${targetSha}'.` };
     targetSha = resolved;
-  } else if (!targetSha && branch && branch !== 'HEAD') {
+  } else if (branch && branch !== 'HEAD') {
     for (const candidate of [branch, `refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
-      const resolved = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', candidate], absRoot) || '').trim();
+      const resolved = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${candidate}^{commit}`], absRoot) || '').trim();
       if (resolved) { targetSha = resolved; break; }
     }
-  } else if (!targetSha) {
-    targetSha = (gitOutput(['rev-parse', '--verify', '-q', 'HEAD'], absRoot) || '').trim() || null;
+  } else {
+    targetSha = (gitOutput(['rev-parse', '--verify', '-q', 'HEAD^{commit}'], absRoot) || '').trim() || null;
   }
   if (!targetSha) return { valid: false, targetSha: null, branch, reason: 'No target commit SHA or branch ref resolved for receipt verification.' };
 
-  const effectiveBranch = branch && !['HEAD', 'develop', 'main', 'master'].includes(branch) ? String(branch).trim() : null;
+  const normBranchArg = branch ? String(branch).trim().replace(/^refs\/(?:heads|remotes\/origin)\//, '').replace(/^origin\//, '') : '';
+  const effectiveBranch = normBranchArg && !['head', 'develop', 'main', 'master'].includes(normBranchArg.toLowerCase()) ? normBranchArg : null;
   const targetTreeSha = computeContentTreeSha(targetSha, absRoot);
   const isMultiParent = Boolean((gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^2`], absRoot) || '').trim());
   const trust = resolveReceiptTrustContext({ absRoot, targetSha, baseBranch, isMultiParent });
   const baseCommit = trust.ledgerBaseCommit;
   const baseChain = trust.baseChain;
 
+  if (trust.orphanCommit && trust.anchorChain.recordsCount > 0) {
+    return { valid: false, targetSha, branch, reason: 'Audit ledger continuity broken: orphan commit has no common ancestor with base branch.' };
+  }
+
   let key = null;
   let keyLoadErr = null;
   try { key = loadReceiptKey(absRoot, { create: false }); } catch (err) { keyLoadErr = err; }
-  const activeAllowedSigners = selectActiveAllowedSigners(trust, key);
+  const activeAllowedSigners = selectActiveAllowedSigners(trust, key, { forIssuance: false });
 
   if (!activeAllowedSigners) {
     if (keyLoadErr) return { valid: false, targetSha, branch, reason: keyLoadErr.message };
@@ -762,7 +778,15 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
     }
   }
 
-  const verifySig = (m) => (activeAllowedSigners ? verifyReceiptSsh(m, activeAllowedSigners) : verifyReceiptSignature(m, key));
+  const commitDateMs = trust.isHistorical ? Date.parse((gitOutput(['show', '-s', '--format=%cI', '--end-of-options', targetSha], absRoot) || '').trim()) : NaN;
+  const verifySig = (m) => {
+    if (!activeAllowedSigners) return verifyReceiptSignature(m, key);
+    if (!trust.isHistorical) return verifyReceiptSsh(m, activeAllowedSigners);
+    const issuedMs = Date.parse(m.issuedAt || '');
+    const vtMs = Number.isFinite(issuedMs) && Number.isFinite(commitDateMs) ? Math.min(issuedMs, commitDateMs) : (Number.isFinite(commitDateMs) ? commitDateMs : issuedMs);
+    return verifyReceiptSsh(m, activeAllowedSigners, { verifyTime: Number.isFinite(vtMs) ? new Date(vtMs).toISOString() : null });
+  };
+  const isReplayedReceipt = (sig) => Boolean((trust.trustAnchorCommit && hasReceiptSig(trust.anchorChain, sig)) || (baseCommit && hasReceiptSig(baseChain, sig)));
 
   let activeChain = chain;
   const findMatchingReceipt = (recordsList) =>
@@ -774,6 +798,7 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
         if (effectiveBranch && m.branch !== effectiveBranch) return false;
         const driftOk = m.driftPassed === true || m.driftCheckPassed === true;
         if (m.peerReviewApproved !== true || !driftOk || !verifySig(m)) return false;
+        if (isReplayedReceipt(m.signature?.value)) return false;
         if (sameShaPrefix(m.headSha, targetSha) && m.headSha.length === targetSha.length) return true;
         if (isAuditOnlyCommitRange(m.headSha, targetSha, absRoot)) return true;
         if (!isMultiParent && m.treeSha && targetTreeSha && m.treeSha === targetTreeSha) return true;
