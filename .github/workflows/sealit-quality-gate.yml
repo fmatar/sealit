@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   quality-gate:
-    name: "Universal Quality Gate, Spec-Drift & Merkle Receipt Defense"
+    name: "Sealit Quality Gate & Merge Receipt Verification"
     runs-on: ${{ vars.SEALIT_RUNS_ON || vars.SDLC_RUNS_ON || 'ubuntu-latest' }}
 
     steps:

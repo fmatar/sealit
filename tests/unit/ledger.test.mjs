@@ -1,0 +1,219 @@
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createTempGitRepo, git, withoutReceiptEnv } from '../helpers/test-harness.mjs';
+import {
+  AUDIT_LEDGER_FILE,
+  appendAuditRecord,
+  mergeAuditChainFiles,
+  reindexAuditChain,
+  verifyAuditChain,
+  verifyAuditChainContent
+} from '../../.agent/scripts/lib/ledger.mjs';
+import { signReceiptPayload, verifyReceiptSignature } from '../../.agent/scripts/lib/receipt.mjs';
+import { runCLI } from '../../.agent/scripts/sealit-engine.mjs';
+
+const cleanups = [];
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()();
+});
+
+function makeSignedReceipt(issueId, headSha, key) {
+  const payload = {
+    receiptId: `GATE-RECEIPT-${issueId}-${headSha.slice(0, 8)}`,
+    version: '0.1.0',
+    issueId,
+    branch: `feat/${issueId}`,
+    headSha,
+    treeSha: 'a'.repeat(64),
+    mode: 'code',
+    peerReviewApproved: true,
+    reviewer: '@fmatar',
+    driftPassed: true,
+    archPassed: true,
+    issuedAt: new Date().toISOString()
+  };
+  return {
+    ...payload,
+    signature: {
+      alg: 'HMAC-SHA256',
+      keyId: '0123456789abcdef',
+      value: signReceiptPayload(payload, key)
+    }
+  };
+}
+
+describe('Ring 1: lib/ledger.mjs — Concurrent-PR Audit Reindex & 3-Way Git Merge Driver', () => {
+  it('reindexAuditChain cleanly re-links branch-local records onto an updated base chain while preserving receipt signatures', async () => {
+    await withoutReceiptEnv(async () => {
+      const { dir, cleanup } = createTempGitRepo();
+      cleanups.push(cleanup);
+      const key = Buffer.from('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'utf8');
+
+      // Base commit on develop with record 0
+      appendAuditRecord({ event: 'ADR_APPROVED', metadata: { id: 'ADR-001' }, repoRoot: dir });
+      git(dir, 'add', AUDIT_LEDGER_FILE);
+      git(dir, 'commit', '-q', '-m', 'chore: base ledger');
+
+      // Branch B forks from develop
+      git(dir, 'checkout', '-q', '-b', 'feat/branch-b', 'develop');
+      const recB = makeSignedReceipt('L-2', '2'.repeat(40), key);
+      appendAuditRecord({ event: 'STAGE_7_GATE_RECEIPT_SIGNED', metadata: recB, repoRoot: dir });
+      git(dir, 'add', AUDIT_LEDGER_FILE);
+      git(dir, 'commit', '-q', '-m', 'chore: seal branch B');
+
+      // Meanwhile Branch A merges into develop, advancing develop's ledger
+      git(dir, 'checkout', '-q', 'develop');
+      const recA = makeSignedReceipt('L-1', '1'.repeat(40), key);
+      appendAuditRecord({ event: 'STAGE_7_GATE_RECEIPT_SIGNED', metadata: recA, repoRoot: dir });
+      git(dir, 'add', AUDIT_LEDGER_FILE);
+      git(dir, 'commit', '-q', '-m', 'chore: merge branch A into develop');
+
+      // Switch back to Branch B: its index 1 conflicts with develop's index 1
+      git(dir, 'checkout', '-q', 'feat/branch-b');
+
+      // Dry-run reports change without modifying file
+      const dry = reindexAuditChain({ baseBranch: 'develop', repoRoot: dir, write: false });
+      assert.equal(dry.success, true);
+      assert.equal(dry.changed, true);
+      assert.equal(dry.written, false);
+      assert.equal(dry.recordsCount, 3);
+      assert.equal(dry.appendedCount, 1);
+      assert.equal(verifyAuditChain(dir).recordsCount, 2);
+
+      // Apply via CLI `audit reindex --write`
+      const cliRes = await runCLI(['audit', 'reindex', '--base', 'develop', '--write', '--json'], null, dir);
+      assert.equal(cliRes.success, true);
+      assert.equal(cliRes.audit.written, true);
+      assert.equal(cliRes.audit.recordsCount, 3);
+
+      // Resulting chain is valid, extends develop, and preserves BOTH cryptographic signatures!
+      const chain = verifyAuditChain(dir);
+      assert.equal(chain.valid, true);
+      assert.equal(chain.recordsCount, 3);
+      assert.equal(chain.gateReceiptsCount, 2);
+      assert.equal(verifyReceiptSignature(chain.records[1].metadata, key), true);
+      assert.equal(verifyReceiptSignature(chain.records[2].metadata, key), true);
+
+      // Second run is a clean idempotent no-op
+      const again = reindexAuditChain({ baseBranch: 'develop', repoRoot: dir, write: true });
+      assert.equal(again.success, true);
+      assert.equal(again.changed, false);
+    });
+  });
+
+  it('reindexAuditChain fails closed on missing base branch or corrupted local ledger', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    const missingBase = reindexAuditChain({ baseBranch: 'nonexistent-branch', repoRoot: dir });
+    assert.equal(missingBase.success, false);
+    assert.match(missingBase.error, /Cannot resolve base branch/);
+
+    fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, AUDIT_LEDGER_FILE), '{"index":0,"previousHash":"bad","currentHash":"bad"}\n', 'utf8');
+    const corrupt = reindexAuditChain({ baseBranch: 'develop', repoRoot: dir });
+    assert.equal(corrupt.success, false);
+    assert.match(corrupt.error, /Local audit ledger is corrupted/);
+  });
+
+  it('mergeAuditChainFiles cleanly merges diverged ledgers, handles fast-forward, and fails closed on corruption or truncation', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-merge-drv-'));
+    cleanups.push(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const key = Buffer.from('abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789', 'utf8');
+
+    const { dir: baseRepo, cleanup: cleanBase } = createTempGitRepo();
+    cleanups.push(cleanBase);
+    appendAuditRecord({ event: 'ADR_CREATED', metadata: { id: 'ADR-001' }, repoRoot: baseRepo });
+    const baseText = fs.readFileSync(path.join(baseRepo, AUDIT_LEDGER_FILE), 'utf8');
+
+    const baseFile = path.join(tmp, 'base.jsonl');
+    const oursFile = path.join(tmp, 'ours.jsonl');
+    const theirsFile = path.join(tmp, 'theirs.jsonl');
+    fs.writeFileSync(baseFile, baseText, 'utf8');
+
+    // Create diverged ours & theirs from base
+    const { dir: oursRepo, cleanup: cleanOurs } = createTempGitRepo();
+    cleanups.push(cleanOurs);
+    fs.mkdirSync(path.join(oursRepo, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(oursRepo, AUDIT_LEDGER_FILE), baseText, 'utf8');
+    appendAuditRecord({ event: 'STAGE_7_GATE_RECEIPT_SIGNED', metadata: makeSignedReceipt('L-10', 'a'.repeat(40), key), repoRoot: oursRepo });
+    fs.writeFileSync(oursFile, fs.readFileSync(path.join(oursRepo, AUDIT_LEDGER_FILE), 'utf8'), 'utf8');
+
+    const { dir: theirsRepo, cleanup: cleanTheirs } = createTempGitRepo();
+    cleanups.push(cleanTheirs);
+    fs.mkdirSync(path.join(theirsRepo, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(theirsRepo, AUDIT_LEDGER_FILE), baseText, 'utf8');
+    appendAuditRecord({ event: 'STAGE_7_GATE_RECEIPT_SIGNED', metadata: makeSignedReceipt('L-11', 'b'.repeat(40), key), repoRoot: theirsRepo });
+    fs.writeFileSync(theirsFile, fs.readFileSync(path.join(theirsRepo, AUDIT_LEDGER_FILE), 'utf8'), 'utf8');
+
+    // Run via CLI `audit merge-driver <base> <ours> <theirs>`
+    const cliMerged = await runCLI(['audit', 'merge-driver', baseFile, oursFile, theirsFile, '--json'], null, baseRepo);
+    assert.equal(cliMerged.success, true);
+    assert.equal(cliMerged.audit.recordsCount, 3);
+    assert.equal(cliMerged.audit.appendedCount, 1);
+
+    const mergedChain = verifyAuditChainContent(fs.readFileSync(oursFile, 'utf8'));
+    assert.equal(mergedChain.valid, true);
+    assert.equal(mergedChain.recordsCount, 3);
+    assert.equal(verifyReceiptSignature(mergedChain.records[1].metadata, key), true);
+    assert.equal(verifyReceiptSignature(mergedChain.records[2].metadata, key), true);
+
+    // Strict fast-forward: ours == base, theirs has 2 records -> preserves theirs verbatim
+    fs.writeFileSync(oursFile, baseText, 'utf8');
+    const ff = mergeAuditChainFiles({ basePath: baseFile, oursPath: oursFile, theirsPath: theirsFile });
+    assert.equal(ff.success, true);
+    assert.equal(fs.readFileSync(oursFile, 'utf8'), fs.readFileSync(theirsFile, 'utf8'));
+
+    // Fail closed on missing args
+    assert.equal(mergeAuditChainFiles({}).success, false);
+    const badCli = await runCLI(['audit', 'merge-driver', baseFile, oursFile, '--json'], null, baseRepo);
+    assert.equal(badCli.success, false);
+    assert.equal(badCli.exitCode, 2);
+
+    // Fail closed on truncated ancestor history
+    const emptyOurs = path.join(tmp, 'empty.jsonl');
+    fs.writeFileSync(emptyOurs, '', 'utf8');
+    const trunc = mergeAuditChainFiles({ basePath: baseFile, oursPath: emptyOurs, theirsPath: theirsFile });
+    assert.equal(trunc.success, false);
+    assert.match(trunc.error, /truncated or rewrote ancestor history/);
+
+    // Fail closed on corrupted input
+    const badFile = path.join(tmp, 'bad.jsonl');
+    fs.writeFileSync(badFile, '{not-json\n', 'utf8');
+    assert.equal(mergeAuditChainFiles({ basePath: baseFile, oursPath: oursFile, theirsPath: badFile }).success, false);
+
+    // Fail closed on theirs truncating ancestor history & missing input paths
+    assert.equal(mergeAuditChainFiles({ basePath: baseFile, oursPath: oursFile, theirsPath: emptyOurs }).success, false);
+    assert.equal(mergeAuditChainFiles({ basePath: path.join(tmp, 'missing.jsonl'), oursPath: oursFile, theirsPath: theirsFile }).success, false);
+  });
+
+  it('reindexAuditChain fails closed when local ledger truncates merge-base history or docs/AUDIT_CHAIN.jsonl is a symlink', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    appendAuditRecord({ event: 'ADR_APPROVED', metadata: { id: 'ADR-001' }, repoRoot: dir });
+    git(dir, 'add', AUDIT_LEDGER_FILE);
+    git(dir, 'commit', '-q', '-m', 'chore: ancestor ledger');
+
+    git(dir, 'checkout', '-q', '-b', 'feat/tamper', 'develop');
+    // Truncate local ledger and forge a fresh self-consistent chain from GENESIS
+    fs.writeFileSync(path.join(dir, AUDIT_LEDGER_FILE), '', 'utf8');
+    appendAuditRecord({ event: 'ADR_APPROVED', metadata: { id: 'ADR-FAKE' }, repoRoot: dir });
+    const tampered = reindexAuditChain({ baseBranch: 'develop', repoRoot: dir, write: false });
+    assert.equal(tampered.success, false);
+    assert.match(tampered.error, /truncated or rewrote merge-base history/);
+
+    // Symlink at docs/AUDIT_CHAIN.jsonl is refused
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-ledger-ext-'));
+    cleanups.push(() => fs.rmSync(outside, { recursive: true, force: true }));
+    const extTarget = path.join(outside, 'victim.jsonl');
+    fs.writeFileSync(extTarget, '', 'utf8');
+    fs.unlinkSync(path.join(dir, AUDIT_LEDGER_FILE));
+    fs.symlinkSync(extTarget, path.join(dir, AUDIT_LEDGER_FILE));
+    assert.throws(() => appendAuditRecord({ event: 'ADR_CREATED', metadata: { id: 'ADR-9' }, repoRoot: dir }), /Refusing symlink/);
+    assert.throws(() => reindexAuditChain({ baseBranch: 'develop', repoRoot: dir, write: true }), /Refusing symlink/);
+  });
+});

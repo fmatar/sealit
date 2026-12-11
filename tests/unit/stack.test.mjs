@@ -1,0 +1,125 @@
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  DEFAULT_CI_RUNS_ON,
+  DEFAULT_QUALITY_GATE_CHECK,
+  detectStack,
+  generateConfig,
+  migrateConfigObject,
+  upgradeConfigToV010
+} from '../../.agent/scripts/lib/stack.mjs';
+
+const cleanups = [];
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()();
+});
+
+function makeTmpDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-stack-'));
+  cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+describe('Ring 0: lib/stack.mjs — Polyglot Stack Detection & Config Migration', () => {
+  it('detects JS/TS package managers, runners (vitest/jest/c8/node), and test roots', () => {
+    const vitestDir = makeTmpDir();
+    fs.writeFileSync(path.join(vitestDir, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n', 'utf8');
+    fs.writeFileSync(path.join(vitestDir, 'tsconfig.json'), '{}', 'utf8');
+    fs.writeFileSync(
+      path.join(vitestDir, 'package.json'),
+      JSON.stringify({
+        name: 'v-app',
+        devDependencies: { typescript: '^5.0.0', vitest: '^2.0.0', '@vitest/coverage-v8': '^2.0.0' },
+        scripts: { lint: 'eslint .', build: 'tsc' }
+      }),
+      'utf8'
+    );
+    const vStack = detectStack(vitestDir);
+    assert.equal(vStack.language, 'typescript');
+    assert.equal(vStack.commands.lint, 'pnpm run lint');
+    assert.equal(vStack.commands.build, 'pnpm run build');
+    assert.equal(vStack.commands.test, './node_modules/.bin/vitest run');
+    assert.match(vStack.commands.coverage, /vitest run --coverage/);
+    assert.equal(vStack.thresholds.diffCoverage, 85);
+
+    const jestDir = makeTmpDir();
+    fs.writeFileSync(path.join(jestDir, 'yarn.lock'), '# yarn\n', 'utf8');
+    fs.writeFileSync(path.join(jestDir, 'package.json'), JSON.stringify({ devDependencies: { jest: '^29.0.0' } }), 'utf8');
+    const jStack = detectStack(jestDir);
+    assert.equal(jStack.language, 'javascript');
+    assert.equal(jStack.commands.test, './node_modules/.bin/jest');
+    assert.match(jStack.commands.coverage, /jest --coverage/);
+
+    const c8Dir = makeTmpDir();
+    fs.writeFileSync(path.join(c8Dir, 'bun.lock'), '', 'utf8');
+    fs.writeFileSync(path.join(c8Dir, 'package.json'), JSON.stringify({ scripts: { test: 'node test.js' }, devDependencies: { c8: '^10.0.0' } }), 'utf8');
+    const cStack = detectStack(c8Dir);
+    assert.equal(cStack.commands.test, 'bun test');
+    assert.match(cStack.commands.coverage, /c8 --reporter=lcov --reports-dir=coverage bun test/);
+
+    const nodeDir = makeTmpDir();
+    fs.mkdirSync(path.join(nodeDir, 'test'), { recursive: true });
+    fs.writeFileSync(path.join(nodeDir, 'package.json'), JSON.stringify({ name: 'plain' }), 'utf8');
+    const nStack = detectStack(nodeDir);
+    assert.match(nStack.commands.test, /"test\/\*\*\/\*\.test\.\*"/);
+    assert.match(nStack.commands.coverage, /"test\/\*\*\/\*\.test\.\*"/);
+  });
+
+  it('detects Rust (cargo llvm-cov), Go, Python, Java (Maven/Gradle), and generic fallback', () => {
+    const rsDir = makeTmpDir();
+    fs.writeFileSync(path.join(rsDir, 'Cargo.toml'), '[package]\nname="demo"\n', 'utf8');
+    const rs = detectStack(rsDir);
+    assert.equal(rs.language, 'rust');
+    assert.equal(rs.commands.coverage, 'cargo llvm-cov --lcov --output-path coverage/lcov.info');
+    assert.equal(rs.commands.coverageFile, 'coverage/lcov.info');
+
+    const goDir = makeTmpDir();
+    fs.writeFileSync(path.join(goDir, 'go.mod'), 'module example.com/demo\n', 'utf8');
+    assert.equal(detectStack(goDir).language, 'go');
+
+    const pyDir = makeTmpDir();
+    fs.writeFileSync(path.join(pyDir, 'pyproject.toml'), '[project]\nname="demo"\n', 'utf8');
+    assert.equal(detectStack(pyDir).language, 'python');
+
+    const mvnDir = makeTmpDir();
+    fs.writeFileSync(path.join(mvnDir, 'pom.xml'), '<project/>', 'utf8');
+    assert.equal(detectStack(mvnDir).commands.coverageFile, 'target/site/jacoco/jacoco.xml');
+
+    const grDir = makeTmpDir();
+    fs.writeFileSync(path.join(grDir, 'build.gradle.kts'), '', 'utf8');
+    assert.equal(detectStack(grDir).commands.coverageFile, 'build/reports/jacoco/test/jacocoTestReport.xml');
+
+    const genDir = makeTmpDir();
+    const gen = generateConfig(genDir);
+    assert.equal(gen.modules[0].language, 'generic');
+    assert.equal(gen.modules[0].thresholds.diffCoverage, null);
+    assert.equal(gen.ci.checkName, DEFAULT_QUALITY_GATE_CHECK);
+  });
+
+  it('migrates and upgrades legacy v0 config objects cleanly', () => {
+    assert.equal(migrateConfigObject(null).config, null);
+    assert.equal(upgradeConfigToV010(null), null);
+
+    const legacy = {
+      version: '0.0.1',
+      gates: { minDiffCoverage: 90, minMutationScore: 70 },
+      testing: { testCommand: 'npm test', coverageCommand: 'npm run cov', mutationCommand: './node_modules/.bin/stryker run' },
+      ci: { runsOn: "${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}" },
+      modules: [{ name: 'root', path: '.', language: 'javascript' }]
+    };
+    const mig = migrateConfigObject(legacy);
+    assert.equal(mig.migrated, true);
+    assert.equal(mig.warnings.length, 2);
+    assert.equal(mig.config.modules[0].thresholds.diffCoverage, 90);
+    assert.equal(mig.config.modules[0].thresholds.mutationScore, 70);
+
+    const upgraded = upgradeConfigToV010(legacy);
+    assert.equal(upgraded.version, '0.1.0');
+    assert.equal(upgraded.ci.runsOn, DEFAULT_CI_RUNS_ON);
+    assert.equal(upgraded.ci.checkName, DEFAULT_QUALITY_GATE_CHECK);
+    assert.equal(upgraded.gates, undefined);
+  });
+});

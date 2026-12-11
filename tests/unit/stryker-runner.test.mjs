@@ -52,7 +52,7 @@ describe('Stryker in-process node:test runner parity & configuration', () => {
     const cfg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'stryker.config.json'), 'utf8'));
     assert.equal((cfg.tap?.nodeArgs || []).includes('--test-isolation=none'), false);
     const allFiles = cfg.tap?.testFiles || [];
-    assert.equal(allFiles.length, 11);
+    assert.equal(allFiles.length, 15);
     assert.equal((cfg.mutator?.excludedMutations || []).includes('Regex'), false, 'Regex mutations must be enabled');
 
     // Run every configured Stryker test file through SdlcNodeTestRunner.init() + dryRun() in parallel OS shards

@@ -8,7 +8,7 @@ import {
   resolveRange, writeFileAtomic
 } from './git.mjs';
 import { loadEffectivePolicy } from './config.mjs';
-import { appendAuditRecord } from './receipt.mjs';
+import { appendAuditRecord } from './ledger.mjs';
 
 export { computeAlignmentHashes };
 

@@ -331,7 +331,7 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
 
     const verRes = await capture(['--version']);
     assert.equal(verRes.code, 0);
-    assert.equal(verRes.out.trim(), '0.0.2');
+    assert.equal(verRes.out.trim(), '0.0.3');
     assert.equal(verRes.err, '');
 
     const jsonRes = await capture(['config', 'check', '--json'], async (_argv, _cfg, _root, opts) => {
@@ -403,6 +403,37 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       assert.equal(rec.receipt.verified, true);
       assert.ok(rec.receipt.prBody?.markdown);
       assert.match(formatCLIResult('receipt', rec), /Sealed and verified Stage 7 receipt/);
+
+      // Formatters for v0.0.3 doctor SSHSIG, chainedHooks, and audit reindex
+      const docSshText = formatCLIResult('doctor', {
+        command: 'doctor',
+        doctor: {
+          passed: true, nodeVersion: 'v22.0.0', nodeOk: true, gitVersion: '2.45.0', gitOk: true,
+          config: { valid: true }, policyOk: true, gitignore: { upToDate: true },
+          hooks: { upToDate: true, chainedHooks: ['pre-commit'] },
+          workflow: { exists: true, legacyNeedsUpgrade: false },
+          receiptKey: { source: 'sshsig', usable: true, signersCount: 1, sshKeyConfigured: true },
+          skills: { passed: true, skillsCount: 6 },
+          auditChain: { valid: true, recordsCount: 1, gateReceiptsCount: 1 }
+        }
+      });
+      assert.match(docSshText, /1 chained/);
+      assert.match(docSshText, /sshsig \(\.agent\/allowed_signers, 1 signer\(s\), signing key configured\)/);
+
+      const docSshUnconf = formatCLIResult('doctor', {
+        command: 'doctor',
+        doctor: {
+          passed: true, nodeVersion: 'v22.0.0', nodeOk: true, gitVersion: '2.45.0', gitOk: true,
+          config: { valid: true }, policyOk: true, gitignore: { upToDate: true },
+          hooks: { upToDate: true, chainedHooks: [] },
+          workflow: { exists: true, legacyNeedsUpgrade: false },
+          receiptKey: { source: 'sshsig', usable: true, signersCount: 2, sshKeyConfigured: false },
+          skills: { passed: true, skillsCount: 6 },
+          auditChain: { valid: true, recordsCount: 1, gateReceiptsCount: 1 }
+        }
+      });
+      assert.match(docSshUnconf, /set SEALIT_SIGNING_KEY or git user\.signingkey/);
+      assert.equal(formatCLIResult('audit', { command: 'audit', success: true, audit: { message: 'Reindexed cleanly.' } }), 'Reindexed cleanly.');
     });
   });
 });

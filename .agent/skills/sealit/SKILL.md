@@ -1,6 +1,6 @@
 ---
 name: sealit
-description: "Direct 1:1 router for explicit /sealit CLI subcommands (init, doctor, config, skill-audit, begin, status, drift, adr, test, coverage, mutation, exemption, gate, review, pr-body, receipt, verify, end)."
+description: "Direct 1:1 router for explicit /sealit CLI subcommands (init, doctor, config, skill-audit, begin, status, drift, adr, test, coverage, mutation, exemption, gate, review, pr-body, receipt, verify, audit, end)."
 disable-model-invocation: true
 ---
 
@@ -37,6 +37,7 @@ Check whether `.agent/sealit-config.json` exists in the repository:
 | `/sealit pr-body` | `node .agent/scripts/sealit-engine.mjs pr-body` |
 | `/sealit receipt` | `node .agent/scripts/sealit-engine.mjs receipt` |
 | `/sealit verify` | `node .agent/scripts/sealit-engine.mjs verify` |
+| `/sealit audit <verify\|reindex>` | `node .agent/scripts/sealit-engine.mjs audit <verify\|reindex\|merge-driver> [flags]` |
 | `/sealit end` | `node .agent/scripts/sealit-engine.mjs end --issue <id>` |
 
 ## CI Signing Key Walkthrough (`init` / `doctor`)

@@ -170,8 +170,13 @@ function parseLcovContent(raw, absRepo, modCwd) {
 }
 
 function parseXmlAttr(tagText, attrName) {
-  const m = new RegExp(`\\b${attrName}="([^"]*)"`).exec(tagText);
-  return m ? m[1] : null;
+  const m = new RegExp(`\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(tagText);
+  return m ? (m[1] ?? m[2] ?? null) : null;
+}
+
+function parseXmlTagText(body, tagName) {
+  const m = new RegExp(`<${tagName}\\b[^>]*>([^<]*)</${tagName}>`).exec(body);
+  return m ? m[1].trim() : null;
 }
 
 function parseCoberturaXml(raw, absRepo, modCwd, sourceSet) {
@@ -328,21 +333,27 @@ export function parseCoverageReport(repoRoot = '.', mod = {}, { baseBranch = nul
     }
     repoLineCoverage = missed + covered > 0 ? Number(((covered / (missed + covered)) * 100).toFixed(2)) : 0;
   } else if (raw.includes('<coverage') && (raw.includes('line-rate=') || raw.includes('<class'))) {
-    const m = raw.match(/<coverage[^>]*\bline-rate="([0-9.]+)"/);
+    const covTag = /<coverage\b([^>]*)>/.exec(raw);
+    const rateAttr = covTag ? parseXmlAttr(covTag[1], 'line-rate') : null;
     const cob = parseCoberturaXml(raw, absRepo, modCwd, sourceSet);
     fileLineHits = cob.fileLineHits;
     hasLineFormat = cob.hasLineData;
-    repoLineCoverage = m ? Number((Number(m[1]) * 100).toFixed(2)) : (cob.totalLF > 0 ? Number(((cob.totalLH / cob.totalLF) * 100).toFixed(2)) : 0);
-  } else if (raw.includes('<report') && (raw.includes('type="LINE"') || raw.includes('<sourcefile'))) {
+    repoLineCoverage = rateAttr !== null && Number.isFinite(Number(rateAttr)) ? Number((Number(rateAttr) * 100).toFixed(2)) : (cob.totalLF > 0 ? Number(((cob.totalLH / cob.totalLF) * 100).toFixed(2)) : 0);
+  } else if (raw.includes('<report') && (/type\s*=\s*["']LINE["']/.test(raw) || raw.includes('<sourcefile'))) {
     const jac = parseJacocoXml(raw, absRepo, modCwd, sourceSet);
     fileLineHits = jac.fileLineHits;
     hasLineFormat = jac.hasLineData;
-    const counters = [...raw.matchAll(/<counter\s+type="LINE"\s+missed="(\d+)"\s+covered="(\d+)"\s*\/>/g)];
+    const counters = [];
+    for (const cm of raw.matchAll(/<counter\b([^>]*)\/?>/g)) {
+      if (parseXmlAttr(cm[1], 'type') === 'LINE') {
+        const missed = Number(parseXmlAttr(cm[1], 'missed'));
+        const covered = Number(parseXmlAttr(cm[1], 'covered'));
+        if (Number.isFinite(missed) && Number.isFinite(covered)) counters.push({ missed, covered });
+      }
+    }
     if (counters.length > 0) {
       const last = counters[counters.length - 1];
-      const missed = Number(last[1]);
-      const covered = Number(last[2]);
-      repoLineCoverage = missed + covered > 0 ? Number(((covered / (missed + covered)) * 100).toFixed(2)) : 100;
+      repoLineCoverage = last.missed + last.covered > 0 ? Number(((last.covered / (last.missed + last.covered)) * 100).toFixed(2)) : 100;
     } else if (jac.totalLF > 0) {
       repoLineCoverage = Number(((jac.totalLH / jac.totalLF) * 100).toFixed(2));
     }
@@ -462,11 +473,138 @@ function findPitestReport(modCwd) {
   return null;
 }
 
+function matchesRangeFilter(rangeFilter, relFile, lineNo) {
+  if (!rangeFilter) return true;
+  if (!relFile) return false;
+  const rule = rangeFilter.get(relFile);
+  if (!rule) return false;
+  if (rule === 'ALL') return true;
+  return Number.isInteger(lineNo) && lineNo > 0 && rule.some((r) => lineNo >= r.start && lineNo <= r.end);
+}
+
+function parsePitestXml(xml, { absRepo, modCwd, rangeFilter, exemptSet }) {
+  const jvmPrefixes = ['src/main/java', 'src/main/kotlin', 'src'];
+  const sourceSet = rangeFilter ? new Set(rangeFilter.keys()) : new Set();
+  const re = /<mutation\b([^>]*)>/g;
+  let killed = 0;
+  let survived = 0;
+  let exempted = 0;
+  let m;
+
+  while ((m = re.exec(xml)) !== null) {
+    const rawAttrs = m[1];
+    const selfClosing = rawAttrs.trimEnd().endsWith('/');
+    const attrs = selfClosing ? rawAttrs.trimEnd().slice(0, -1) : rawAttrs;
+    let body = '';
+    if (!selfClosing) {
+      const closeIdx = xml.indexOf('</mutation>', m.index + m[0].length);
+      if (closeIdx === -1) break;
+      body = xml.slice(m.index + m[0].length, closeIdx);
+      re.lastIndex = closeIdx + '</mutation>'.length;
+    }
+    const detected = parseXmlAttr(attrs, 'detected');
+    const status = String(parseXmlAttr(attrs, 'status') || '').toUpperCase();
+    if (!detected || !status || status === 'MEMORY_ERROR' || status === 'RUN_ERROR') continue;
+
+    const sfName = parseXmlTagText(body, 'sourceFile');
+    const mutClass = parseXmlTagText(body, 'mutatedClass') || '';
+    const lineNo = Number(parseXmlTagText(body, 'lineNumber') || 0);
+    const mutatorRaw = parseXmlTagText(body, 'mutator') || '';
+    const mutMethod = parseXmlTagText(body, 'mutatedMethod') || '';
+    const mutIndex = parseXmlTagText(body, 'index') || '';
+    let relFile = '';
+    if (sfName) {
+      const pkgParts = mutClass.replace(/\$.*$/, '').split('.');
+      pkgParts.pop();
+      const cand = pkgParts.length > 0 ? `${pkgParts.join('/')}/${sfName}` : sfName;
+      relFile = resolvePolyglotReportPath(cand, jvmPrefixes, absRepo, modCwd, sourceSet);
+    }
+    if (rangeFilter && !matchesRangeFilter(rangeFilter, relFile, lineNo)) continue;
+
+    if (relFile && lineNo > 0 && mutatorRaw) {
+      const shortMut = mutatorRaw.split('.').pop().replace(/[^A-Za-z0-9_-]/g, '') || 'PitMutator';
+      const mutId = formatMutantIdentity({
+        mutatorName: shortMut,
+        location: { start: { line: lineNo, column: 0 } },
+        replacement: mutIndex ? `${mutClass}#${mutMethod}@${mutIndex}` : `${mutClass}#${mutMethod}`
+      });
+      if (mutId && exemptSet.has(`${relFile}::${mutId}`)) {
+        exempted++;
+        continue;
+      }
+    }
+
+    if (detected === 'true') killed++;
+    else survived++;
+  }
+  return { killed, survived, exempted };
+}
+
+function parseCargoMutantsJson(parsed, { absRepo, modCwd, rangeFilter, exemptSet }) {
+  const outcomes = Array.isArray(parsed.outcomes) ? parsed.outcomes : Array.isArray(parsed) ? parsed : [];
+  const sourceSet = rangeFilter ? new Set(rangeFilter.keys()) : new Set();
+  let killed = 0;
+  let survived = 0;
+  let exempted = 0;
+
+  for (const o of outcomes) {
+    const sum = String(o.summary || o.outcome || '').toLowerCase();
+    const isKilled = sum.includes('caught') || sum.includes('killed') || sum.includes('timeout');
+    const isSurvived = !isKilled && (sum.includes('missed') || sum.includes('survived'));
+    if (!isKilled && !isSurvived) continue;
+
+    const mut = o?.scenario?.Mutant || o?.mutant || null;
+    const rawFile = mut?.file || o?.file || '';
+    const lineNo = Number(mut?.span?.start?.line ?? mut?.line ?? o?.line ?? 0);
+    const colNo = Number(mut?.span?.start?.column ?? mut?.column ?? o?.column ?? 0);
+    const relFile = rawFile ? resolvePolyglotReportPath(rawFile, [], absRepo, modCwd, sourceSet) : '';
+    if (rangeFilter && !matchesRangeFilter(rangeFilter, relFile, lineNo)) continue;
+
+    if (relFile && lineNo > 0) {
+      const mutId = formatMutantIdentity({
+        mutatorName: 'CargoMutant',
+        location: { start: { line: lineNo, column: Math.max(0, colNo) } },
+        replacement: String(mut?.replacement ?? '')
+      });
+      if (mutId && exemptSet.has(`${relFile}::${mutId}`)) {
+        exempted++;
+        continue;
+      }
+    }
+
+    if (isKilled) killed++;
+    else survived++;
+  }
+  return { killed, survived, exempted };
+}
+
+function parseGoMutestingText(txt, { absRepo, modCwd, rangeFilter }) {
+  const sourceSet = rangeFilter ? new Set(rangeFilter.keys()) : new Set();
+  let killed = 0;
+  let survived = 0;
+  for (const line of String(txt || '').replace(/\r\n/g, '\n').split('\n')) {
+    const trimmed = line.trim();
+    const isPass = /^PASS\b/.test(trimmed);
+    const isFail = /^FAIL\b/.test(trimmed);
+    if (!isPass && !isFail) continue;
+    const coord = trimmed.match(/["']?([^\s"':]+\.go):(\d+)(?::\d+)?["']?/);
+    if (rangeFilter) {
+      if (!coord) continue;
+      const relFile = resolvePolyglotReportPath(coord[1], [], absRepo, modCwd, sourceSet);
+      if (!matchesRangeFilter(rangeFilter, relFile, Number(coord[2]))) continue;
+    }
+    if (isPass) killed++;
+    else survived++;
+  }
+  return { killed, survived, exempted: 0 };
+}
+
 export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, exemptions = null } = {}) {
   const absRepo = path.resolve(repoRoot);
   const modCwd = mod?.path && mod.path !== '.' ? resolveInsideRepo(absRepo, mod.path) : absRepo;
   const threshold = mod?.thresholds?.mutationScore === null ? null : (mod?.thresholds?.mutationScore ?? 80);
   const { activeSet: exemptSet, warnings } = resolveActiveExemptions(exemptions ?? listExemptions(absRepo));
+  const rangeFilter = parseTargetRangeFilter(targets, absRepo, modCwd);
 
   const [strykerRel, cargoRel, mutmutJsonRel, mutmutTxtRel, goMutRel] = [
     'reports/mutation/mutation.json', 'mutants.out/outcomes.json', '.mutmut-results.json', '.mutmut-results.txt', 'reports/mutation/go-mutesting.txt'
@@ -493,7 +631,6 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
   const strykerAbs = safeModReportPath(strykerRel);
   if (strykerAbs) {
     const parsed = JSON.parse(fs.readFileSync(strykerAbs, 'utf8'));
-    const rangeFilter = parseTargetRangeFilter(targets, absRepo, modCwd);
     let killed = 0;
     let survived = 0;
     let exempted = 0;
@@ -526,25 +663,12 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
   const pitAbs = pitRel ? safeModReportPath(pitRel) : null;
   if (pitAbs) {
     const xml = fs.readFileSync(pitAbs, 'utf8');
-    let killed = 0; let survived = 0;
-    for (const m of xml.matchAll(/<mutation\b[^>]*\bdetected="(true|false)"[^>]*\bstatus="([^"]+)"/g)) {
-      const status = m[2].toUpperCase();
-      if (status === 'MEMORY_ERROR' || status === 'RUN_ERROR') continue;
-      if (m[1] === 'true') killed++; else survived++;
-    }
-    return finalize({ relFile: pitRel, killed, survived });
+    return finalize({ relFile: pitRel, ...parsePitestXml(xml, { absRepo, modCwd, rangeFilter, exemptSet }) });
   }
   const cargoAbs = safeModReportPath(cargoRel);
   if (cargoAbs) {
     const parsed = JSON.parse(fs.readFileSync(cargoAbs, 'utf8'));
-    const outcomes = Array.isArray(parsed.outcomes) ? parsed.outcomes : Array.isArray(parsed) ? parsed : [];
-    let killed = 0; let survived = 0;
-    for (const o of outcomes) {
-      const sum = String(o.summary || o.outcome || '').toLowerCase();
-      if (sum.includes('caught') || sum.includes('killed') || sum.includes('timeout')) killed++;
-      else if (sum.includes('missed') || sum.includes('survived')) survived++;
-    }
-    return finalize({ relFile: cargoRel, killed, survived });
+    return finalize({ relFile: cargoRel, ...parseCargoMutantsJson(parsed, { absRepo, modCwd, rangeFilter, exemptSet }) });
   }
   const mutmutJsonAbs = safeModReportPath(mutmutJsonRel);
   if (mutmutJsonAbs) {
@@ -562,7 +686,7 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
   const goMutAbs = safeModReportPath(goMutRel);
   if (goMutAbs) {
     const txt = fs.readFileSync(goMutAbs, 'utf8');
-    return finalize({ relFile: goMutRel, killed: [...txt.matchAll(/^PASS:/gm)].length, survived: [...txt.matchAll(/^FAIL:/gm)].length });
+    return finalize({ relFile: goMutRel, ...parseGoMutestingText(txt, { absRepo, modCwd, rangeFilter }) });
   }
 
   return { found: false, passed: false, threshold, reason: 'No mutation report found on disk.' };

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.3] - 2026-12-10
+
+### Added
+- **Git Hook Chaining & `core.hooksPath` Coexistence (`hooks.mjs`, `ADR-030`)**: `installHooks` now injects and updates marker-delimited `# SEALIT-HOOK:START/END` blocks without overwriting pre-existing Husky, Lefthook, or custom user hooks; `inspectHooks` and `doctor` verify the managed block's SHA-256 digest while reporting chained hooks.
+- **Concurrent-PR Audit Chain Reindex & 3-Way Git Merge Driver (`ledger.mjs`)**: Added `sealit audit reindex [--base <branch>] [--write]` and `sealit audit merge-driver <base> <ours> <theirs>` to deterministically re-link branch-local records onto an updated base `docs/AUDIT_CHAIN.jsonl` while preserving `SSHSIG` / `HMAC-SHA256` receipt signatures and failing closed on corruption or history truncation.
+- **Polyglot Diff-Scoped Mutation & Polyglot CI Generation (`parsers.mjs`, `measure.mjs`, `workflow.mjs`)**: Extended diff-hunk range filtering and stable mutant identity exemptions beyond Stryker to PITest (`mutations.xml`), `cargo-mutants` (`outcomes.json`), and `go-mutesting` (`go-mutesting.txt`); hardened XML attribute parsing to be quote- and order-agnostic; upgraded `buildQualityGateWorkflow` to emit Python, Go, Rust, and Java toolchain setup steps strictly after pre-install Stage 7 receipt verification.
+- **Dogfood OpenSSH `SSHSIG` & Clean Check Name**: Added `.agent/allowed_signers` for `@fmatar` on `fmatar/sealit`, surfaced `SSHSIG` status cleanly in `sealit doctor`, and renamed the dogfood CI check to `"Sealit Quality Gate & Merge Receipt Verification"`.
+
+### Changed
+- **14-Module Concentric Kernel (`stack.mjs`, `ledger.mjs`, `hooks.mjs`, `workflow.mjs`)**: Extracted 4 focused modules with full re-export backward compatibility so all 14 runtime files sit cleanly within the `<= 850` LOC cap with zero ring or cycle violations.
+- **Portable Rust Coverage Default & Docs Polish**: Switched `detectStack` Rust coverage default to `cargo llvm-cov --lcov --output-path coverage/lcov.info`, updated `GLOSSARY.md` and `buildRulesBlock()` for the 14-module kernel and dual-mode `SSHSIG` / `HMAC-SHA256`, and clarified the first-adoption ADR step in `README.md`.
+
 ## [0.0.2] - 2026-11-26
 
 ### Added

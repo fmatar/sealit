@@ -21,12 +21,23 @@ import {
   readFileSafe,
   resolveEffectiveDiffBase,
   resolveGitCommonRepoRoot,
+  resolveInsideRepo,
   resolveRange,
   sameShaPrefix,
-  verifyCleanThreeWayMergeTrees,
-  withFileLock
+  verifyCleanThreeWayMergeTrees
 } from './git.mjs';
 import { loadEffectivePolicy } from './config.mjs';
+import {
+  AUDIT_LEDGER_FILE,
+  GENESIS_HASH,
+  appendAuditRecord,
+  calculateRecordHash,
+  canonicalJSON,
+  mergeAuditChainFiles,
+  reindexAuditChain,
+  verifyAuditChain,
+  verifyAuditChainContent
+} from './ledger.mjs';
 import {
   computeKernelDigest,
   computeTreeHash,
@@ -38,25 +49,26 @@ import {
 } from './session.mjs';
 
 export {
+  AUDIT_LEDGER_FILE,
+  GENESIS_HASH,
+  appendAuditRecord,
+  calculateRecordHash,
   computeKernelDigest,
   computeTreeHash,
+  mergeAuditChainFiles,
   readActiveSession,
   readGateCache,
   readSessionStore,
+  reindexAuditChain,
+  verifyAuditChain,
+  verifyAuditChainContent,
   writeActiveSession,
   writeGateCache
 };
 
-export const AUDIT_LEDGER_FILE = 'docs/AUDIT_CHAIN.jsonl';
-export const GENESIS_HASH = '0000000000000000000000000000000000000000000000000000000000000000';
 export const RECEIPT_KEY_FILE = '.agent/.receipt-key';
 export const ALLOWED_SIGNERS_FILE = '.agent/allowed_signers';
 export const SSHSIG_NAMESPACE = 'sealit-receipt';
-
-export function calculateRecordHash({ index, timestamp, event, metadata, previousHash }) {
-  const payload = JSON.stringify({ index, timestamp, event, metadata, previousHash });
-  return crypto.createHash('sha256').update(payload).digest('hex');
-}
 
 function keyFileCommitState(checkRoot, relFile = RECEIPT_KEY_FILE, atRef = 'HEAD') {
   const ls = spawnSync('git', ['-C', checkRoot, 'ls-files', '--error-unmatch', '--', relFile], {
@@ -145,11 +157,51 @@ export function loadReceiptKey(repoRoot = '.', { create = false } = {}) {
   }
 }
 
+const SSH_KEY_TYPE_RE = /\b(?:ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)\s+[A-Za-z0-9+/=]{16,}/;
+
 export function inspectReceiptKeyStatus(repoRoot = '.') {
+  const absRoot = path.resolve(repoRoot);
+  let signersPath = null;
+  try {
+    signersPath = resolveInsideRepo(absRoot, ALLOWED_SIGNERS_FILE);
+  } catch {
+    signersPath = null;
+  }
+  if (signersPath && fileExists(signersPath)) {
+    const rawSigners = readFileSafe(signersPath) || '';
+    const signerLines = rawSigners
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#') && SSH_KEY_TYPE_RE.test(l));
+    if (signerLines.length > 0) {
+      const commonRoot = resolveGitCommonRepoRoot(absRoot);
+      const localKeyPath = path.resolve(absRoot, RECEIPT_KEY_FILE);
+      const sharedKeyPath = path.resolve(commonRoot, RECEIPT_KEY_FILE);
+      const keyPath = fileExists(localKeyPath) ? localKeyPath : sharedKeyPath;
+      const checkRoot = keyPath === sharedKeyPath ? commonRoot : absRoot;
+      if (fileExists(keyPath)) {
+        const keyState = keyFileCommitState(checkRoot);
+        if (keyState === 'committed') {
+          return { source: 'sshsig', usable: false, committed: true, mode: null, signersCount: signerLines.length, error: makeUnusableKeyError('committed').message };
+        }
+      }
+      if (readKeyFromObj(parseEnvFile(absRoot)) && keyFileCommitState(absRoot, '.env') === 'committed') {
+        return { source: 'sshsig', usable: false, committed: true, mode: null, signersCount: signerLines.length, error: makeUnusableKeyError('committed', '.env').message };
+      }
+      return {
+        source: 'sshsig',
+        usable: true,
+        committed: false,
+        mode: null,
+        signersCount: signerLines.length,
+        sshKeyConfigured: Boolean(resolveSshSigningKey(absRoot)),
+        error: null
+      };
+    }
+  }
   if (readKeyFromObj(process.env)) {
     return { source: 'env', usable: true, committed: false, mode: null, error: null };
   }
-  const absRoot = path.resolve(repoRoot);
   if (readKeyFromObj(parseEnvFile(absRoot))) {
     const envState = keyFileCommitState(absRoot, '.env');
     if (envState !== 'clean') {
@@ -189,20 +241,6 @@ export function inspectReceiptKeyStatus(repoRoot = '.') {
     mode,
     error: hasContent ? null : `${RECEIPT_KEY_FILE} is empty.`
   };
-}
-
-function canonicalJSON(value) {
-  if (Array.isArray(value)) {
-    return `[${value.map((v) => (v === undefined ? 'null' : canonicalJSON(v))).join(',')}]`;
-  }
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value)
-      .sort()
-      .filter((k) => value[k] !== undefined)
-      .map((k) => `${JSON.stringify(k)}:${canonicalJSON(value[k])}`)
-      .join(',')}}`;
-  }
-  return JSON.stringify(value === undefined ? null : value);
 }
 
 export function signReceiptPayload(payload, key) {
@@ -321,85 +359,6 @@ export function verifyReceiptSignature(receipt, key) {
   const b = Buffer.from(signature.value, 'hex');
   if (a.length !== b.length || a.length === 0) return false;
   return crypto.timingSafeEqual(a, b);
-}
-
-export function verifyAuditChainContent(rawContent = '') {
-  const content = String(rawContent || '').trim();
-  if (!content) {
-    return { valid: true, recordsCount: 0, gateReceiptsCount: 0, chainHead: GENESIS_HASH, merkleRoot: GENESIS_HASH, records: [], message: 'Audit chain is empty.' };
-  }
-
-  const lines = content.replace(/\r\n/g, '\n').split('\n').filter(Boolean);
-  let expectedPrevHash = GENESIS_HASH;
-  let gateReceiptsCount = 0;
-  const records = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    let parsed;
-    try {
-      parsed = JSON.parse(lines[i]);
-    } catch (err) {
-      return { valid: false, errorIndex: i, error: `Malformed JSON at line ${i + 1}: ${err.message}`, recordsCount: lines.length, gateReceiptsCount };
-    }
-    if (parsed.index !== i) {
-      return { valid: false, errorIndex: i, error: `Index mismatch at record ${i}: expected ${i}, found ${parsed.index}`, recordsCount: lines.length, gateReceiptsCount };
-    }
-    if (parsed.previousHash !== expectedPrevHash) {
-      return { valid: false, errorIndex: i, error: `Cryptographic chain broken at record ${i}: previousHash mismatch.`, recordsCount: lines.length, gateReceiptsCount };
-    }
-    const recalculated = calculateRecordHash({ index: parsed.index, timestamp: parsed.timestamp, event: parsed.event, metadata: parsed.metadata, previousHash: parsed.previousHash });
-    if (recalculated !== parsed.currentHash) {
-      return { valid: false, errorIndex: i, error: `SHA-256 tampering detected at record ${i}.`, recordsCount: lines.length, gateReceiptsCount };
-    }
-    if (parsed.event === 'STAGE_7_GATE_RECEIPT_SIGNED' || parsed.event === 'GATE_RECEIPT_ISSUED') gateReceiptsCount++;
-    expectedPrevHash = parsed.currentHash;
-    records.push(parsed);
-  }
-
-  return { valid: true, recordsCount: records.length, gateReceiptsCount, chainHead: expectedPrevHash, merkleRoot: expectedPrevHash, records, message: `Audit chain verified (${records.length} records, ${gateReceiptsCount} signed gate receipts).` };
-}
-
-export function verifyAuditChain(repoRoot = '.') {
-  const auditPath = path.resolve(repoRoot, AUDIT_LEDGER_FILE);
-  if (!fileExists(auditPath)) {
-    return verifyAuditChainContent('');
-  }
-  return verifyAuditChainContent(fs.readFileSync(auditPath, 'utf8'));
-}
-
-export function appendAuditRecord({ event, metadata = {}, repoRoot = '.' } = {}) {
-  const lockPath = path.join(resolveGitCommonRepoRoot(repoRoot), '.agent', '.audit-chain.lock');
-  return withFileLock(lockPath, () => {
-    const auditPath = path.resolve(repoRoot, AUDIT_LEDGER_FILE);
-    fs.mkdirSync(path.dirname(auditPath), { recursive: true });
-
-    let previousHash = GENESIS_HASH;
-    let index = 0;
-    let separator = '';
-
-    if (fileExists(auditPath)) {
-      const rawContent = fs.readFileSync(auditPath, 'utf8');
-      const content = rawContent.trim();
-      if (rawContent.length > 0 && !rawContent.endsWith('\n')) separator = '\n';
-      if (content) {
-        const integrity = verifyAuditChain(repoRoot);
-        if (!integrity.valid) {
-          throw new Error(`Refusing to append to corrupted audit ledger (${AUDIT_LEDGER_FILE}): ${integrity.error}`);
-        }
-        const last = integrity.records[integrity.records.length - 1];
-        if (last) {
-          index = last.index + 1;
-          previousHash = last.currentHash;
-        }
-      }
-    }
-
-    const timestamp = new Date().toISOString();
-    const currentHash = calculateRecordHash({ index, timestamp, event, metadata, previousHash });
-    const record = { index, timestamp, event, metadata, previousHash, currentHash };
-    fs.appendFileSync(auditPath, `${separator}${JSON.stringify(record)}\n`, 'utf8');
-    return { success: true, record, auditPath };
-  });
 }
 
 function isAuditOnlyCommitRange(fromSha, toSha, repoRoot) {
