@@ -4,7 +4,7 @@ Canonical terminology for the Sealit Alignment + Proof Kernel ([sealit.dev](http
 
 ## Core Concepts
 
-- **Proof Kernel**: The 14-module zero-dependency runtime in `.agent/scripts/` enforcing branch guards, spec/ADR alignment, concentric ring topology, measured diff gates, and cryptographic receipts.
+- **Proof Kernel**: The 16-module zero-dependency runtime in `.agent/scripts/` enforcing branch guards, spec/ADR alignment, concentric ring topology, measured diff gates, and cryptographic receipts.
   _Avoid_: workbench server, workflow engine, backlog manager.
 - **Session**: A branch-bound work unit persisted in `.agent/.sealit-session.json` (`sealit begin` $\rightarrow$ `sealit end`), optionally isolated in a linked git worktree against a configured `baseBranch`.
   _Avoid_: sprint, kanban card.

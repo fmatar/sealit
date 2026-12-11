@@ -28,7 +28,7 @@ export function buildManagedHookBlock(sub) {
   if (sub === 'pre-push') {
     return [
       start,
-      `# sealit v0.0.3 4-Layer Git Guard (${sub})`,
+      `# sealit v0.0.4 4-Layer Git Guard (${sub})`,
       '_SEALIT_STDIN_FILE="$(mktemp "${TMPDIR:-/tmp}/sealit-pre-push.XXXXXX")"',
       'cat > "$_SEALIT_STDIN_FILE"',
       '_sealit_rc=0',
@@ -50,7 +50,7 @@ export function buildManagedHookBlock(sub) {
   }
   return [
     start,
-    `# sealit v0.0.3 4-Layer Git Guard (${sub})`,
+    `# sealit v0.0.4 4-Layer Git Guard (${sub})`,
     'if [ -f ".agent/scripts/sealit-engine.mjs" ]; then',
     `  node .agent/scripts/sealit-engine.mjs guard ${sub} || exit $?`,
     'elif [ -f "$HOME/.sealit/scripts/sealit-engine.mjs" ]; then',

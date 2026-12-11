@@ -493,6 +493,7 @@ export function verifyMergeGuard({ targetBranch = null, sourceBranch = null, sou
   const receiptCheck = verifyGateReceipt({
     headSha: resolvedSha,
     branch: currentTarget === 'main' && resolvedBranch === 'develop' ? null : resolvedBranch,
+    baseBranch: currentTarget,
     repoRoot
   });
 

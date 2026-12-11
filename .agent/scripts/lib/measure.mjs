@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
-  EMPTY_TREE_SHA, TRUE_BINARY_EXT_RE, computeContentTreeSha, fileExists, getCurrentGitBranch, gitExecBuffer,
+  EMPTY_TREE_SHA, TRUE_BINARY_EXT_RE, assertNoSymlinkAncestors, computeContentTreeSha, fileExists, getCurrentGitBranch, gitExecBuffer, gitOutput,
   hasDirtyNonGovernanceFiles, isDocsOnlyDiff, parseCommandArgv, readBlobs, readChangeSet,
   readFileSafe, resolveInsideRepo, resolveRange, runConfiguredCommand, writeFileAtomic
 } from './git.mjs';
@@ -271,6 +271,42 @@ export function measureModuleCoverage(repoRoot = '.', mod = {}, { verbose = fals
   return requireFreshReport(parseCoverageReport(repoRoot, mod, { baseBranch, changeSet }), mod, repoRoot, startedAt);
 }
 
+function checkSafeStrykerIncrementalFiles(absRepo, modCwd, plan) {
+  const incPaths = new Set();
+  const extractInc = (argv) => {
+    if (!Array.isArray(argv)) return;
+    for (let i = 0; i < argv.length - 1; i++) {
+      if (argv[i] === '--incrementalFile' && argv[i + 1]) incPaths.add(argv[i + 1]);
+    }
+  };
+  extractInc(plan.commandArgv);
+  for (const s of plan.shards || []) extractInc(s.commandArgv);
+  const usesStryker = incPaths.size > 0 || (Array.isArray(plan.commandArgv) && plan.commandArgv.some((t) => /stryker/i.test(String(t))));
+  if (!usesStryker) return { ok: true };
+  if (incPaths.size === 0) incPaths.add('reports/stryker-incremental.json');
+
+  const trackedCandidates = new Set();
+  const modPrefix = path.relative(absRepo, modCwd).replace(/\\/g, '/').replace(/^\.$/, '');
+  trackedCandidates.add(modPrefix ? `${modPrefix}/reports/stryker*-incremental.json` : 'reports/stryker*-incremental.json');
+  for (const relInc of incPaths) {
+    const absInc = path.resolve(modCwd, relInc);
+    assertNoSymlinkAncestors(modCwd, absInc);
+    const repoRel = path.relative(absRepo, absInc).replace(/\\/g, '/');
+    if (repoRel && !repoRel.startsWith('..')) trackedCandidates.add(repoRel);
+  }
+  const tracked = (gitOutput(['ls-files', '--', ...trackedCandidates], absRepo) || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (tracked.length > 0) {
+    return {
+      ok: false,
+      reason: `Refusing git-tracked Stryker incremental cache file(s) (${tracked.join(', ')}): incremental caches must be untracked (gitignored) to prevent mutation cache poisoning.`
+    };
+  }
+  return { ok: true };
+}
+
 export function measureModuleMutation(repoRoot = '.', mod = {}, { full = false, forceMutation = false, verbose = false, baseBranch = null, changeSet = null, strykerConfig = null, exemptions = null, onProgress = null } = {}) {
   const plan = buildMutationPlan(repoRoot, mod, { full, forceMutation, baseBranch, changeSet, strykerConfig });
   if (plan.status === 'diff-unmutated-sources') {
@@ -280,7 +316,12 @@ export function measureModuleMutation(repoRoot = '.', mod = {}, { full = false, 
     const status = plan.reason || 'not-configured';
     return { found: false, passed: true, skipped: true, score: null, status, formatted: `skipped (${status})` };
   }
-  const modCwd = mod.path && mod.path !== '.' ? resolveInsideRepo(repoRoot, mod.path) : path.resolve(repoRoot);
+  const absRepo = path.resolve(repoRoot);
+  const modCwd = mod.path && mod.path !== '.' ? resolveInsideRepo(repoRoot, mod.path) : absRepo;
+  const incSafety = checkSafeStrykerIncrementalFiles(absRepo, modCwd, plan);
+  if (!incSafety.ok) {
+    return { found: false, passed: false, threshold: mod?.thresholds?.mutationScore ?? 80, reason: incSafety.reason };
+  }
   const startedAt = Date.now();
   let runnerErr = null;
   if (Array.isArray(plan.shards) && plan.shards.length > 0) {

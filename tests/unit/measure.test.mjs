@@ -1,6 +1,7 @@
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createTempGitRepo, git } from '../helpers/test-harness.mjs';
 import { readChangeSet, resolveRange } from '../../.agent/scripts/lib/git.mjs';
@@ -1036,5 +1037,35 @@ describe('Ring 2: lib/measure.mjs', () => {
     assert.equal(planNoCache.commandArgv.includes('--force'), false);
     const planForced = buildMutationPlan(adoptDir, { name: 'root', path: '.', commands: { mutation: 'npx stryker run' } }, { forceMutation: true });
     assert.equal(planForced.commandArgv.includes('--force'), true);
+  });
+
+  it('refuses git-tracked or symlinked Stryker incremental cache files in measureModuleMutation', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src/a.mjs'), 'export const a = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'stryker.config.json'), JSON.stringify({ mutate: ['src/a.mjs'], incremental: true }), 'utf8');
+    git(dir, 'add', 'src/a.mjs', 'stryker.config.json');
+    git(dir, 'commit', '-q', '-m', 'chore: init');
+
+    fs.mkdirSync(path.join(dir, 'reports'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'reports/stryker-incremental.json'), '{"files":{}}\n', 'utf8');
+    git(dir, 'add', '-f', 'reports/stryker-incremental.json');
+    git(dir, 'commit', '-q', '-m', 'evil: commit forged stryker cache');
+
+    const mod = { name: 'root', path: '.', commands: { mutation: 'npx stryker run' }, thresholds: { mutationScore: 80 } };
+    const trackedRes = measureModuleMutation(dir, mod, { full: true });
+    assert.equal(trackedRes.passed, false);
+    assert.match(trackedRes.reason, /Refusing git-tracked Stryker incremental cache/);
+
+    // Remove tracked file and replace with a symlink pointing outside repo
+    git(dir, 'rm', '-f', '-q', 'reports/stryker-incremental.json');
+    git(dir, 'commit', '-q', '-m', 'chore: untrack cache');
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-sym-inc-'));
+    cleanups.push(() => fs.rmSync(outside, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(dir, 'reports'), { recursive: true });
+    fs.symlinkSync(path.join(outside, 'target.json'), path.join(dir, 'reports/stryker-incremental.json'));
+    assert.throws(() => measureModuleMutation(dir, mod, { full: true }), /Path traversal refused|symlink/i);
   });
 });
