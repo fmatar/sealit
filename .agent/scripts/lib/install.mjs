@@ -99,7 +99,7 @@ function safeCopyDir(srcDir, dstDir, { chmodExecutable = false, errors = [], fsI
   }
 }
 
-export function buildRulesBlock() {
+export function buildRulesBlock(engineCmd = 'node .agent/scripts/sealit-engine.mjs') {
   return [
     '<!-- SEALIT-RULES:START -->',
     '# Sealit Alignment + Proof Kernel Rules (v0.0.5)',
@@ -107,16 +107,16 @@ export function buildRulesBlock() {
     '',
     '## 1. Git Flow & Active Session Guard (INV-01)',
     '- Never commit, merge, or push directly to `main` or `develop`.',
-    '- Every commit requires an active session in `.agent/.sealit-session.json` matching the current branch (`node .agent/scripts/sealit-engine.mjs begin --checkout --title "<desc>"`).',
+    `- Every commit requires an active session in \`.agent/.sealit-session.json\` matching the current branch (\`${engineCmd} begin --checkout --title "<desc>"\`).`,
     '- Feature, fix, and chore PRs target `develop` (or `main` on trunk-only repos without `develop`); PRs targeting `main` originate exclusively from `develop` when `develop` exists.',
     '- Merges into `develop` or `main` require a signed Stage 7 `SSHSIG` or `HMAC-SHA256` Gate Receipt in `docs/AUDIT_CHAIN.jsonl`.',
     '',
     '## 2. Single-Path Measured Gate & Architecture Rings (INV-02 & INV-04)',
-    '- `node .agent/scripts/sealit-engine.mjs gate` evaluates `docs-only` vs `code` diffs, enforces `.archlens/policy.json` concentric rings, scans diffs for leaked secrets, and measures configured lint, build, test, diff coverage, and diff mutation thresholds.',
+    `- \`${engineCmd} gate\` evaluates \`docs-only\` vs \`code\` diffs, enforces \`.archlens/policy.json\` concentric rings, scans diffs for leaked secrets, and measures configured lint, build, test, diff coverage, and diff mutation thresholds.`,
     '- All configured commands execute without shell interpolation (`INV-04`).',
     '',
     '## 3. Spec & ADR Alignment (INV-03)',
-    '- Changes to `PRODUCT.md`, `docs/specs/*`, `.archlens/policy.json`, CI workflows, gate scripts, dependencies, schemas, or API contracts require an accepted ADR (`node .agent/scripts/sealit-engine.mjs adr create` -> `adr decide --status approve`).',
+    `- Changes to \`PRODUCT.md\`, \`docs/specs/*\`, \`.archlens/policy.json\`, CI workflows, gate scripts, dependencies, schemas, or API contracts require an accepted ADR (\`${engineCmd} adr create\` -> \`adr decide --status approve\`).`,
     '',
     '## 4. Canonical Skills Suite (6 Skills)',
     '- `/sealit`: Direct 1:1 CLI router (`init`, `doctor`, `config`, `skill-audit`, `begin`, `status`, `drift`, `adr`, `test`, `coverage`, `mutation`, `exemption`, `gate`, `review`, `pr-body`, `receipt`, `verify`, `audit`, `end`).',
@@ -362,7 +362,7 @@ export function runDoctor({ repoRoot = '.', fix = false, gitVersionRaw = null } 
       pruneRetiredSkillsInDir(path.join(absRoot, d), absRoot);
     }
     const rb = buildRulesBlock();
-    for (const rf of ['AGENTS.md', 'CLAUDE.md', '.github/copilot-instructions.md']) {
+    for (const rf of ['AGENTS.md', 'CLAUDE.md', '.github/copilot-instructions.md', '.cursor/rules/sealit.mdc']) {
       const rp = path.join(absRoot, rf);
       if (fileExists(rp) && RULES_MARKER_RE.test(readFileSafe(rp) || '')) upsertMarkedRulesFile(rp, rb, absRoot);
     }
@@ -375,7 +375,15 @@ export function runDoctor({ repoRoot = '.', fix = false, gitVersionRaw = null } 
     assertNoSymlinkAncestors(absRoot, path.dirname(policyPath));
     scaffoldArchlensPolicy(absRoot, { force: false });
   }
-  const policyOk = fileExists(policyPath);
+  let policyOk = false;
+  if (fileExists(policyPath)) {
+    try {
+      const parsedPolicy = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
+      policyOk = Boolean(parsedPolicy && typeof parsedPolicy === 'object' && !Array.isArray(parsedPolicy));
+    } catch {
+      policyOk = false;
+    }
+  }
 
   if (fix) upsertGitignore(absRoot);
   const gitignore = inspectGitignore(absRoot);
@@ -466,9 +474,9 @@ function updateClaudeSettingsJson(settingsPath, warnings, baseRoot = null, { for
   const missingAllowArray = allow === undefined || allow === null;
   if (!matchedLegacy && !missingAllowArray && !force) {
     const curDeny = Array.isArray(parsed?.permissions?.deny) ? parsed.permissions.deny : [];
-    const missingDeny = CLAUDE_SEALIT_DENY_RULES.some((r) => !curDeny.includes(r));
-    if (missingDeny) {
-      warnings.push(`Left existing '${settingsPath}' untouched; rerun with --force to merge Sealit allow/deny rules (including .agent/.receipt-key and .env protection).`);
+    const missingDeny = CLAUDE_SEALIT_DENY_RULES.filter((r) => !curDeny.includes(r));
+    if (missingDeny.length > 0) {
+      warnings.push(`Left existing '${settingsPath}' untouched; add these permissions.deny rules manually to protect receipt keys: ${missingDeny.join(', ')}.`);
     }
     return;
   }
@@ -523,7 +531,9 @@ export async function installFramework({
       process.platform !== 'win32' && resolvedHome === defaultHome
         ? '$HOME/.sealit/scripts/sealit-engine.mjs'
         : path.join(globalRoot, 'scripts', 'sealit-engine.mjs');
-    const globalAllowRules = buildClaudeAllowRules(`node "${globalEnginePath}"`);
+    const globalEngineCmd = `node "${globalEnginePath}"`;
+    const globalAllowRules = buildClaudeAllowRules(globalEngineCmd);
+    const globalRulesBlock = buildRulesBlock(globalEngineCmd);
 
     const agentSkillDirs = {
       antigravity: path.join(resolvedHome, '.gemini/config/skills'),
@@ -552,7 +562,7 @@ export async function installFramework({
       }
       if (skipped.length > 0) warnings.push(`Skipped installing ${skipped.join(', ')} into '${dstBase}': managed by npx skills (~/.agents/skills/).`);
       if (agent === 'claude') {
-        upsertMarkedRulesFile(path.join(resolvedHome, '.claude/CLAUDE.md'), rulesBlock, resolvedHome, warnings);
+        upsertMarkedRulesFile(path.join(resolvedHome, '.claude/CLAUDE.md'), globalRulesBlock, resolvedHome, warnings);
         updateClaudeSettingsJson(path.join(resolvedHome, '.claude/settings.json'), warnings, resolvedHome, { force, allowRules: globalAllowRules });
       }
     }

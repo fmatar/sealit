@@ -4,35 +4,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileExists, resolveGitToplevel, resolveInsideRepo, runConfiguredCommand } from './lib/git.mjs';
 import { ENGINE_OWNER_NAMES, addExemption, listExemptions, loadConfig, validateConfigFile } from './lib/config.mjs';
-import {
-  issueGateReceipt,
-  mergeAuditChainFiles,
-  readActiveSession,
-  reindexAuditChain,
-  verifyAuditChain,
-  verifyGateReceipt
-} from './lib/receipt.mjs';
+import { issueGateReceipt, mergeAuditChainFiles, readActiveSession, reindexAuditChain, verifyAuditChain, verifyGateReceipt } from './lib/receipt.mjs';
 import { checkArchRings, checkSpecDrift, createADR, decideADR, listADRs } from './lib/drift.mjs';
+import { measureModuleCoverage, measureModuleMutation, resolveAffectedTests, runGate } from './lib/measure.mjs';
 import {
-  measureModuleCoverage,
-  measureModuleMutation,
-  resolveAffectedTests,
-  runGate
-} from './lib/measure.mjs';
-import {
-  applyBranchProtection,
-  beginSession,
-  buildPrSummary,
-  buildReviewPlan,
-  commitAndVerifyAuditReceipt,
-  endSession,
-  getSessionStatus,
-  installHooks,
-  postMergeCleanup,
-  recordReviewVerdict,
-  verifyCommitGuard,
-  verifyMergeGuard,
-  verifyPushGuard
+  applyBranchProtection, beginSession, buildPrSummary, buildReviewPlan, commitAndVerifyAuditReceipt,
+  endSession, getSessionStatus, installHooks, postMergeCleanup, recordReviewVerdict,
+  verifyCommitGuard, verifyMergeGuard, verifyPushGuard
 } from './lib/guard.mjs';
 import { auditSkills, installCIWorkflow, installFramework, runDoctor } from './lib/install.mjs';
 
@@ -258,9 +236,9 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
       }
       if (action === 'begin') {
         const p = parseFlags(subArgs, {
-          bools: ['--checkout', '--local'],
+          bools: ['--checkout'],
           values: ['--issue', '--title', '--type', '--branch', '--base', '--worktree'],
-          deprecatedBools: ['--ui', '--create-issue']
+          deprecatedBools: ['--local', '--ui', '--create-issue']
         });
         if (p.error) return failInvalid(result, p.error, p.exitCode);
         result.warnings.push(...p.warnings);
@@ -280,7 +258,7 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
         if (!begun.success) result.error = begun.error;
         return result;
       }
-      const p = parseFlags(subArgs, { values: ['--issue', '--pr'] });
+      const p = parseFlags(subArgs, { values: ['--issue'] });
       if (p.error) return failInvalid(result, p.error, p.exitCode);
       const ended = endSession({ issueId: p.flags['--issue'] || p.positionals[0] || null, repoRoot });
       result.command = 'end';
@@ -329,6 +307,8 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
       const sub = (cmdArgs[0] || 'list').toLowerCase();
       const subArgs = cmdArgs.slice(1);
       if (sub === 'list') {
+        const p = parseFlags(subArgs, {});
+        if (p.error) return failInvalid(result, p.error, p.exitCode);
         result.adrs = listADRs(repoRoot);
         return result;
       }
@@ -401,8 +381,9 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
     }
 
     case 'coverage': {
-      const p = parseFlags(cmdArgs, { bools: ['--no-cache'] });
+      const p = parseFlags(cmdArgs, { deprecatedBools: ['--no-cache'] });
       if (p.error) return failInvalid(result, p.error, p.exitCode);
+      result.warnings.push(...p.warnings);
       const { config } = loadConfig(repoRoot, customConfigPath);
       const sessBase = readActiveSession(repoRoot)?.baseBranch || null;
       const reports = config.modules.map((mod) => ({
@@ -423,7 +404,7 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
         module: mod.name,
         ...measureModuleMutation(repoRoot, mod, {
           full: Boolean(p.flags['--full']),
-          forceMutation: Boolean(p.flags['--force']),
+          forceMutation: Boolean(p.flags['--force'] || p.flags['--no-cache']),
           verbose: verbose && !jsonMode,
           baseBranch: sessBase,
           onProgress: progressFn
@@ -439,6 +420,8 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
       const sub = (cmdArgs[0] || 'list').toLowerCase();
       const subArgs = cmdArgs.slice(1);
       if (sub === 'list') {
+        const p = parseFlags(subArgs, {});
+        if (p.error) return failInvalid(result, p.error, p.exitCode);
         result.exemptions = listExemptions(repoRoot);
         return result;
       }
@@ -597,6 +580,8 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
       const sub = (cmdArgs[0] || 'verify').toLowerCase();
       const subArgs = cmdArgs.slice(1);
       if (sub === 'pre-commit') {
+        const p = parseFlags(subArgs, {});
+        if (p.error) return failInvalid(result, p.error, p.exitCode);
         const g = verifyCommitGuard({ repoRoot });
         result.guard = g;
         result.success = g.allowed;
@@ -618,22 +603,23 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
         return result;
       }
       if (sub === 'pre-push') {
+        const p = parseFlags(subArgs, {});
+        if (p.error) return failInvalid(result, p.error, p.exitCode);
         let stdinText = '';
         let stdinError = null;
-        if (readStdinFn || (customArgs === null && !process.stdin.isTTY)) {
-          try {
-            stdinText = readStdinFn ? readStdinFn() : fs.readFileSync(0, 'utf8');
-          } catch (err) {
-            stdinError = err;
-          }
+        const stdinProvided = Boolean(readStdinFn || (customArgs === null && !process.stdin.isTTY));
+        if (stdinProvided) {
+          try { stdinText = readStdinFn ? readStdinFn() : fs.readFileSync(0, 'utf8'); } catch (err) { stdinError = err; }
         }
-        const g = verifyPushGuard({ stdinText, stdinError, repoRoot });
+        const g = verifyPushGuard({ stdinText, stdinError, stdinProvided, repoRoot });
         result.guard = g;
         result.success = g.allowed;
         if (!g.allowed) result.error = g.message;
         return result;
       }
       if (sub === 'post-merge') {
+        const p = parseFlags(subArgs, {});
+        if (p.error) return failInvalid(result, p.error, p.exitCode);
         result.guard = postMergeCleanup({ repoRoot });
         return result;
       }
@@ -649,6 +635,8 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
     case 'hooks': {
       const sub = (cmdArgs[0] || 'install').toLowerCase();
       if (sub !== 'install') return failInvalid(result, `Unknown hooks subcommand '${sub}'. Expected 'install'.`);
+      const p = parseFlags(cmdArgs.slice(1), {});
+      if (p.error) return failInvalid(result, p.error, p.exitCode);
       result.hooks = installHooks({ repoRoot });
       return result;
     }
@@ -659,7 +647,7 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
       if (p.flags['--approvals'] !== undefined && !/^\d+$/.test(String(p.flags['--approvals']).trim())) {
         return failInvalid(result, `Invalid --approvals '${p.flags['--approvals']}': expected non-negative integer.`, 2);
       }
-      const branches = p.positionals.length > 0 ? p.positionals : ['main', 'develop'];
+      const branches = p.positionals.length > 0 ? p.positionals : null;
       const prot = applyBranchProtection({
         branches,
         enforceAdmins: !p.flags['--no-admins'],

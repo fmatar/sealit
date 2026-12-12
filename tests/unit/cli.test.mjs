@@ -439,6 +439,20 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       assert.equal((await runCLI(['config', 'check', '--bogus'], null, dir)).exitCode, 2);
       assert.equal((await runCLI(['protect', '--approvals', 'abc'], null, dir)).exitCode, 2);
       assert.equal((await runCLI(['exemption', 'add', '--id', 'bad'], null, dir)).exitCode, 2);
+      // Bug 19: dead flags rejected/warned and unvalidated subcommands reject unknown flags with exit 2
+      assert.equal((await runCLI(['end', '--pr', '123'], null, dir)).exitCode, 2);
+      for (const badCmd of [
+        ['adr', 'list', '--bogus'],
+        ['exemption', 'list', '--bogus'],
+        ['guard', 'pre-commit', '--bogus'],
+        ['guard', 'pre-push', '--bogus'],
+        ['guard', 'post-merge', '--bogus'],
+        ['hooks', 'install', '--bogus']
+      ]) {
+        assert.equal((await runCLI(badCmd, null, dir)).exitCode, 2, `Expected exit 2 for ${badCmd.join(' ')}`);
+      }
+      const beginLocalWarn = await runCLI(['begin', '--local', '--title', 'warn check'], null, dir);
+      assert.ok(beginLocalWarn.warnings.some((w) => w.includes('--local')), JSON.stringify(beginLocalWarn.warnings));
       const auditSha = await runCLI(['audit', 'verify', '--sha', 'deadbeef'], null, dir);
       assert.equal(auditSha.success, false);
       assert.match(auditSha.error || '', /Cannot resolve commit|No valid/i);

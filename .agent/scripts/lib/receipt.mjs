@@ -4,67 +4,27 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
-  assertNoSymlinkAncestors,
-  cleanGitEnv,
-  computeAlignmentHashes,
-  computeContentTreeSha,
-  fileExists,
-  getCurrentGitBranch,
-  gitExec,
-  gitOutput,
-  hasDirtyNonGovernanceFiles,
-  isDocsOnlyDiff,
-  parseEnvFile,
-  parseTicketId,
-  readBlobs,
-  readChangeSet,
-  readCiTargetBranch,
-  readFileSafe,
-  resolveEffectiveDiffBase,
-  resolveGitCommonRepoRoot,
-  resolveInsideRepo,
-  resolveRange,
-  sameShaPrefix,
-  verifyCleanThreeWayMergeTrees
+  assertNoSymlinkAncestors, cleanGitEnv, computeAlignmentHashes, computeContentTreeSha,
+  fileExists, getCurrentGitBranch, gitExec, gitOutput, hasDirtyNonGovernanceFiles,
+  isDocsOnlyDiff, parseEnvFile, parseTicketId, readBlobs, readChangeSet, readCiTargetBranch,
+  readFileSafe, resolveEffectiveDiffBase, resolveGitCommonRepoRoot, resolveInsideRepo,
+  resolveRange, sameShaPrefix, verifyCleanThreeWayMergeTrees
 } from './git.mjs';
 import { loadEffectivePolicy } from './config.mjs';
 import {
-  AUDIT_LEDGER_FILE,
-  GENESIS_HASH,
-  appendAuditRecord,
-  calculateRecordHash,
-  canonicalJSON,
-  mergeAuditChainFiles,
-  reindexAuditChain,
-  verifyAuditChain,
-  verifyAuditChainContent
+  AUDIT_LEDGER_FILE, GENESIS_HASH, appendAuditRecord, calculateRecordHash, canonicalJSON,
+  mergeAuditChainFiles, reindexAuditChain, verifyAuditChain, verifyAuditChainContent
 } from './ledger.mjs';
 import {
-  computeKernelDigest,
-  computeTreeHash,
-  readActiveSession,
-  readGateCache,
-  readSessionStore,
-  writeActiveSession,
-  writeGateCache
+  computeKernelDigest, computeTreeHash, readActiveSession, readGateCache,
+  readSessionStore, writeActiveSession, writeGateCache
 } from './session.mjs';
 
 export {
-  AUDIT_LEDGER_FILE,
-  GENESIS_HASH,
-  appendAuditRecord,
-  calculateRecordHash,
-  computeKernelDigest,
-  computeTreeHash,
-  mergeAuditChainFiles,
-  readActiveSession,
-  readGateCache,
-  readSessionStore,
-  reindexAuditChain,
-  verifyAuditChain,
-  verifyAuditChainContent,
-  writeActiveSession,
-  writeGateCache
+  AUDIT_LEDGER_FILE, GENESIS_HASH, appendAuditRecord, calculateRecordHash,
+  computeKernelDigest, computeTreeHash, mergeAuditChainFiles, readActiveSession,
+  readGateCache, readSessionStore, reindexAuditChain, verifyAuditChain,
+  verifyAuditChainContent, writeActiveSession, writeGateCache
 };
 
 export const RECEIPT_KEY_FILE = '.agent/.receipt-key';
@@ -72,21 +32,27 @@ export const ALLOWED_SIGNERS_FILE = '.agent/allowed_signers';
 export const SSHSIG_NAMESPACE = 'sealit-receipt';
 
 function keyFileCommitState(checkRoot, relFile = RECEIPT_KEY_FILE, atRef = 'HEAD') {
-  const ls = spawnSync('git', ['-C', checkRoot, 'ls-files', '--error-unmatch', '--', relFile], {
-    cwd: checkRoot,
-    env: cleanGitEnv(),
-    stdio: 'pipe'
+  const ls = spawnSync('git', ['-C', checkRoot, 'ls-files', '--error-unmatch', '--', `:(icase)${relFile}`], {
+    cwd: checkRoot, env: cleanGitEnv(), stdio: 'pipe'
   });
   if (ls.error || (ls.status !== 0 && ls.status !== 1)) return 'unknown';
   if (ls.status === 0) return 'committed';
 
-  const head = spawnSync('git', ['-C', checkRoot, 'cat-file', '-e', '--end-of-options', `${atRef}:${relFile}`], {
-    cwd: checkRoot,
-    env: cleanGitEnv(),
-    stdio: 'pipe'
+  const tree = spawnSync('git', ['-C', checkRoot, 'ls-tree', '-r', '--name-only', '-z', '--end-of-options', atRef], {
+    cwd: checkRoot, env: cleanGitEnv(), encoding: 'utf8', stdio: 'pipe', maxBuffer: 64 * 1024 * 1024
   });
-  if (head.error || (head.status !== 0 && head.status !== 128)) return 'unknown';
-  return head.status === 0 ? 'committed' : 'clean';
+  if (tree.error) return 'unknown';
+  if (tree.status === 0) {
+    const targetLower = String(relFile).toLowerCase();
+    return String(tree.stdout || '').split('\0').some((p) => p.toLowerCase() === targetLower) ? 'committed' : 'clean';
+  }
+  if (tree.status === 128) {
+    const rev = spawnSync('git', ['-C', checkRoot, 'rev-parse', '--verify', '-q', '--end-of-options', `${atRef}^{commit}`], {
+      cwd: checkRoot, env: cleanGitEnv(), stdio: 'pipe'
+    });
+    if (!rev.error && rev.status === 1) return 'clean';
+  }
+  return 'unknown';
 }
 
 function makeUnusableKeyError(state, relFile = RECEIPT_KEY_FILE) {
@@ -278,11 +244,11 @@ function findPrincipalForPubKey(keyPath, allowedSignersRaw) {
   const needle = `${parts[0]} ${parts[1]}`;
   for (const line of String(allowedSignersRaw || '').split(/\r?\n/)) {
     const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    if (trimmed.includes(needle)) {
-      const principal = trimmed.split(/\s+/)[0].split(',')[0].trim();
-      if (principal) return { principal, keyId: crypto.createHash('sha256').update(needle).digest('hex').slice(0, 16) };
-    }
+    if (!trimmed || trimmed.startsWith('#') || !trimmed.includes(needle)) continue;
+    const nsMatch = trimmed.match(/\bnamespaces="([^"]+)"/);
+    if (nsMatch && !nsMatch[1].split(',').map((x) => x.trim()).some((n) => n === SSHSIG_NAMESPACE || n === '*')) continue;
+    const principal = trimmed.split(/\s+/)[0].split(',')[0].trim();
+    if (principal) return { principal, keyId: crypto.createHash('sha256').update(needle).digest('hex').slice(0, 16) };
   }
   return null;
 }
@@ -297,20 +263,28 @@ export function signReceiptSsh(payload, keyPath, allowedSignersContent) {
       fs.writeFileSync(keyArg, `${keyPath.slice(5).trim()}\n`, { encoding: 'utf8', mode: 0o600 });
     }
     const sig = execFileSync('ssh-keygen', ['-Y', 'sign', '-f', keyArg, '-n', SSHSIG_NAMESPACE], {
-      input: canonical,
-      encoding: 'utf8',
-      stdio: ['pipe', 'pipe', 'pipe']
+      input: canonical, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']
     }).trim();
     const signersFile = path.join(tmpDir, 'allowed_signers');
     const sigFile = path.join(tmpDir, 'receipt.sig');
     fs.writeFileSync(signersFile, allowedSignersContent, { encoding: 'utf8', mode: 0o600 });
     fs.writeFileSync(sigFile, `${sig}\n`, { encoding: 'utf8', mode: 0o600 });
-    const principalsOut = execFileSync('ssh-keygen', ['-Y', 'find-principals', '-f', signersFile, '-s', sigFile], {
-      encoding: 'utf8',
-      stdio: ['pipe', 'pipe', 'pipe']
-    }).trim();
-    const principal = principalsOut.split(/\r?\n/)[0]?.split(',')[0]?.trim();
-    if (!principal) throw new Error(`Signing key '${keyPath}' is not authorized in ${ALLOWED_SIGNERS_FILE}.`);
+    const fp = spawnSync('ssh-keygen', ['-Y', 'find-principals', '-f', signersFile, '-s', sigFile], {
+      encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']
+    });
+    const fpPrincipals = !fp.error && fp.status === 0 ? fp.stdout.trim().split(/\r?\n/).flatMap((l) => l.split(',')) : [];
+    const filePrincipals = String(allowedSignersContent || '').split(/\r?\n/)
+      .map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))
+      .flatMap((l) => l.split(/\s+/)[0].split(','));
+    const candidates = [...new Set([...fpPrincipals, ...filePrincipals].map((s) => s.trim()).filter(Boolean))];
+    let principal = '';
+    for (const cand of candidates) {
+      const ver = spawnSync('ssh-keygen', ['-Y', 'verify', '-f', signersFile, '-I', cand, '-n', SSHSIG_NAMESPACE, '-s', sigFile], {
+        input: canonical, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']
+      });
+      if (!ver.error && ver.status === 0) { principal = cand; break; }
+    }
+    if (!principal) throw new Error(`Signing key '${keyPath}' is not authorized for namespace '${SSHSIG_NAMESPACE}' in ${ALLOWED_SIGNERS_FILE}.`);
     const pubMatch = findPrincipalForPubKey(keyPath, allowedSignersContent);
     const keyId = pubMatch?.keyId || crypto.createHash('sha256').update(principal).digest('hex').slice(0, 16);
     return { alg: 'SSHSIG', principal, keyId, value: sig };
@@ -339,10 +313,6 @@ export function verifyReceiptSsh(receipt, allowedSignersContent, { verifyTime = 
     fs.writeFileSync(sigFile, `${signature.value.trim()}\n`, { encoding: 'utf8', mode: 0o600 });
     const vt = verifyTime ? toSshVerifyTimeUtc(verifyTime) : null;
     const vtArgs = vt ? ['-O', `verify-time=${vt}`] : [];
-    const fp = spawnSync('ssh-keygen', ['-Y', 'find-principals', '-f', signersFile, '-s', sigFile, ...vtArgs], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
-    if (fp.error || fp.status !== 0) return false;
-    const matchedPrincipals = fp.stdout.trim().split(/\r?\n/).flatMap((l) => l.split(',')).map((s) => s.trim()).filter(Boolean);
-    if (!matchedPrincipals.includes(signature.principal)) return false;
     const vr = spawnSync('ssh-keygen', ['-Y', 'verify', '-f', signersFile, '-I', signature.principal, '-n', SSHSIG_NAMESPACE, '-s', sigFile, ...vtArgs], { input: canonicalJSON(payload), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
     return !vr.error && vr.status === 0;
   } catch { return false; } finally { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} }
@@ -385,9 +355,9 @@ function isProtectedBranchHistory(commitSha, repoRoot) {
 }
 
 function readCommitChain(commitSha, repoRoot) {
-  if (!commitSha) return { present: false, valid: true, records: [], recordsCount: 0, chainHead: GENESIS_HASH };
+  if (!commitSha) return { present: false, valid: true, records: [], recordsCount: 0, gateReceiptsCount: 0, chainHead: GENESIS_HASH };
   const raw = readBlobs([`${commitSha}:${AUDIT_LEDGER_FILE}`], repoRoot).get(`${commitSha}:${AUDIT_LEDGER_FILE}`);
-  if (raw === null || raw === undefined) return { present: false, valid: true, records: [], recordsCount: 0, chainHead: GENESIS_HASH };
+  if (raw === null || raw === undefined) return { present: false, valid: true, records: [], recordsCount: 0, gateReceiptsCount: 0, chainHead: GENESIS_HASH };
   return { present: true, ...verifyAuditChainContent(raw) };
 }
 
@@ -597,7 +567,7 @@ export function issueGateReceipt({ repoRoot = '.', docsOnly = false, reviewerOve
   let key = null;
   let keyLoadErr = null;
   try { key = loadReceiptKey(absRoot, { create: false }); } catch (err) { keyLoadErr = err; }
-  const activeAllowedSigners = selectActiveAllowedSigners(trust, key, { forIssuance: true });
+  const activeAllowedSigners = selectActiveAllowedSigners(trust, key);
   const useSsh = Boolean(activeAllowedSigners);
   let sshKeyPath = null;
 
@@ -729,9 +699,9 @@ function resolveReceiptTrustContext({ absRoot, targetSha, baseBranch = null, isM
   return { effBase, trustAnchorCommit, ledgerBaseCommit, orphanCommit, isHistorical, anchorSignersRaw, headSignersRaw, anchorChain, baseChain };
 }
 
-function selectActiveAllowedSigners(trust, hmacKey, { forIssuance = false } = {}) {
+function selectActiveAllowedSigners(trust, hmacKey) {
   if (hasAllowedSignersContent(trust.anchorSignersRaw)) return trust.anchorSignersRaw;
-  if ((forIssuance || !trust.trustAnchorCommit) && !trust.orphanCommit && !hmacKey && trust.anchorChain.gateReceiptsCount === 0 && hasAllowedSignersContent(trust.headSignersRaw)) {
+  if (!trust.orphanCommit && !hmacKey && trust.anchorChain.gateReceiptsCount === 0 && hasAllowedSignersContent(trust.headSignersRaw)) {
     return trust.headSignersRaw;
   }
   return null;
@@ -758,7 +728,7 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
   if (!targetSha) return { valid: false, targetSha: null, branch, reason: 'No target commit SHA or branch ref resolved for receipt verification.' };
 
   const normBranchArg = branch ? String(branch).trim().replace(/^refs\/(?:heads|remotes\/origin)\//, '').replace(/^origin\//, '') : '';
-  const effectiveBranch = normBranchArg && !['head', 'develop', 'main', 'master'].includes(normBranchArg.toLowerCase()) ? normBranchArg : null;
+  const effectiveBranch = normBranchArg && !['HEAD', 'develop', 'main', 'master'].includes(normBranchArg) ? normBranchArg : null;
   const targetTreeSha = computeContentTreeSha(targetSha, absRoot);
   const isMultiParent = Boolean((gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^2`], absRoot) || '').trim());
   const trust = resolveReceiptTrustContext({ absRoot, targetSha, baseBranch, isMultiParent });
@@ -772,7 +742,7 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
   let key = null;
   let keyLoadErr = null;
   try { key = loadReceiptKey(absRoot, { create: false }); } catch (err) { keyLoadErr = err; }
-  const activeAllowedSigners = selectActiveAllowedSigners(trust, key, { forIssuance: false });
+  const activeAllowedSigners = selectActiveAllowedSigners(trust, key);
 
   if (!activeAllowedSigners) {
     if (keyLoadErr) return { valid: false, targetSha, branch, reason: keyLoadErr.message };

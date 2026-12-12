@@ -647,9 +647,15 @@ describe('Ring 0: lib/config.mjs', () => {
     assert.equal(isEngineOwnerRepo({ repoRoot: r.dir }), false);
 
     assert.equal(isVendoredEnginePath('.agent/scripts/sealit-engine.mjs'), true);
+    assert.equal(isVendoredEnginePath('.agent/Scripts/sealit-engine.mjs'), true);
     assert.equal(isVendoredEnginePath('.\\.agent\\scripts\\lib\\git.mjs'), true);
     assert.equal(isVendoredEnginePath('packages/api/.agent/scripts/worker.mjs'), false);
     assert.equal(isVendoredEnginePath(''), false);
+
+    // Bug 2: case-variant .agent/Allowed_Signers and .agent/Scripts/* still trigger GATE_POLICY_DRIFT
+    const casePol = loadEffectivePolicy({ repoRoot: r.dir, baseSha: sha2, headSha: sha2, changedPaths: ['.agent/Allowed_Signers', '.agent/Scripts/sealit-engine.mjs'] });
+    assert.ok(casePol.policyTriggers.some((t) => t.file === '.agent/Allowed_Signers' && t.type === 'GATE_POLICY_DRIFT'));
+    assert.ok(casePol.policyTriggers.some((t) => t.file === '.agent/Scripts/sealit-engine.mjs' && t.type === 'GATE_POLICY_DRIFT'));
 
     // L1: Smart JS/TS stack discovery (vitest + coverage, jest, c8 + pnpm, test/ root)
     const vitestDir = makeTempDir();
@@ -701,10 +707,13 @@ describe('Ring 0: lib/config.mjs', () => {
     assert.ok(invalid.errors.some((e) => /language must be a non-empty string/i.test(e)));
     assert.ok(invalid.errors.some((e) => /coverageFile invalid|Path traversal refused/i.test(e)), JSON.stringify(invalid.errors));
 
-    // Brace expansion in matchesMutatePatterns
+    // Brace expansion in matchesMutatePatterns (including ? and * inside braces — Bug 8a)
     assert.equal(matchesMutatePatterns('src/a.js', ['src/*.{js,ts}']), true);
     assert.equal(matchesMutatePatterns('src/a.ts', ['src/*.{js,ts}']), true);
     assert.equal(matchesMutatePatterns('src/a.py', ['src/*.{js,ts}']), false);
+    assert.equal(matchesMutatePatterns('src/xa.ts', ['src/{?a,b}.ts']), true);
+    assert.equal(matchesMutatePatterns('src/a.ts', ['src/{?a,b}.ts']), false);
+    assert.equal(matchesMutatePatterns('src/foo-bar.ts', ['src/{*bar,baz}.ts']), true);
 
     // Monotonic Stryker merge pins excludedMutations & ignorePatterns from base and preserves base glob order
     const repo = createTempGitRepo();
@@ -794,5 +803,54 @@ describe('Ring 0: lib/config.mjs', () => {
     git(repo.dir, 'commit', '-q', '-m', 'evil: add postinstall without npm gate cmd');
     const h4 = git(repo.dir, 'rev-parse', 'HEAD').stdout.trim();
     assert.ok(loadEffectivePolicy({ repoRoot: repo.dir, baseSha: b4, headSha: h4 }).policyTriggers.some((t) => t.file === 'package.json'));
+
+    // Bug 7c: value-taking PM flags (--prefix, --filter, --loglevel=silent) resolve the real script name
+    git(repo.dir, 'checkout', '-q', 'develop');
+    fs.writeFileSync(
+      path.join(repo.dir, '.agent/sealit-config.json'),
+      JSON.stringify({ version: '0.1.0', modules: [{ name: 'root', path: '.', commands: { test: 'npm --prefix . --loglevel=silent run test:unit', lint: 'pnpm --filter @app/web check:lint' }, thresholds: { diffCoverage: null, mutationScore: null } }] }),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(repo.dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { 'test:unit': 'npm --loglevel=silent run test:leaf', 'test:leaf': 'node -e 1', 'check:lint': 'node -e 1' } }), 'utf8');
+    git(repo.dir, 'add', '.agent/sealit-config.json', 'package.json');
+    git(repo.dir, 'commit', '-q', '-m', 'chore: base pm value flags');
+    const b5 = git(repo.dir, 'rev-parse', 'develop').stdout.trim();
+    git(repo.dir, 'checkout', '-q', '-b', 'feat/pm-value-flag-tamper', 'develop');
+    fs.writeFileSync(path.join(repo.dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { 'test:unit': 'npm --loglevel=silent run test:leaf', 'test:leaf': 'node -e 2', 'check:lint': 'node -e 1' } }), 'utf8');
+    git(repo.dir, 'add', 'package.json');
+    git(repo.dir, 'commit', '-q', '-m', 'evil: tamper transitive script behind --loglevel=silent');
+    const h5 = git(repo.dir, 'rev-parse', 'HEAD').stdout.trim();
+    assert.ok(loadEffectivePolicy({ repoRoot: repo.dir, baseSha: b5, headSha: h5 }).policyTriggers.some((t) => t.file === 'package.json'));
+
+    git(repo.dir, 'checkout', '-q', '-b', 'feat/pnpm-filter-tamper', 'develop');
+    fs.writeFileSync(path.join(repo.dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { 'test:unit': 'npm --loglevel=silent run test:leaf', 'test:leaf': 'node -e 1', 'check:lint': 'node -e 2' } }), 'utf8');
+    git(repo.dir, 'add', 'package.json');
+    git(repo.dir, 'commit', '-q', '-m', 'evil: tamper script behind pnpm --filter');
+    const h6 = git(repo.dir, 'rev-parse', 'HEAD').stdout.trim();
+    assert.ok(loadEffectivePolicy({ repoRoot: repo.dir, baseSha: b5, headSha: h6 }).policyTriggers.some((t) => t.file === 'package.json'));
+
+    // Bug 20: addExemption resolves numeric Stryker mutant IDs in non-root module reports
+    const modDir = makeTempDir();
+    fs.mkdirSync(path.join(modDir, '.agent'), { recursive: true });
+    fs.mkdirSync(path.join(modDir, 'packages/api/reports/mutation'), { recursive: true });
+    fs.writeFileSync(
+      path.join(modDir, '.agent/sealit-config.json'),
+      JSON.stringify({ version: '0.1.0', modules: [{ name: 'api', path: 'packages/api', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }] }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(modDir, 'packages/api/reports/mutation/mutation.json'),
+      JSON.stringify({
+        files: {
+          'src/calc.ts': {
+            mutants: [{ id: '42', mutatorName: 'ArithmeticOperator', location: { start: { line: 7, column: 3 } }, replacement: '-' }]
+          }
+        }
+      }),
+      'utf8'
+    );
+    const added = addExemption({ id: '42', file: 'packages/api/src/calc.ts', reason: 'Equivalent mutant in sub-module', repoRoot: modDir });
+    assert.match(added.exemption.id, /^ArithmeticOperator@7:3#[0-9a-f]{8}$/);
+    assert.equal(added.exemption.file, 'packages/api/src/calc.ts');
   });
 });

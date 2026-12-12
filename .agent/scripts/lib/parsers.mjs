@@ -18,24 +18,25 @@ import {
 
 export function isTestFilePath(relPath = '') {
   const norm = String(relPath || '').replace(/\\/g, '/');
-  return /(?:^|\/)(?:tests|__tests__)\/|^(?:test|spec)\/|(?:^|\/)src\/test\/(?:java|kotlin)\/|(?:^|\/)(?:packages|apps|services|modules)\/[^/]+\/(?:test|spec)\/|\.(?:test|spec)\.[A-Za-z0-9]+$|_test\.(?:go|py|rs)$/i.test(norm) || /(?:Test|Tests|IT)\.(?:java|kt)$/.test(norm);
+  return /(?:^|\/)(?:tests|__tests__)\/|^(?:test|spec)\/|(?:^|\/)src\/test\/(?:java|kotlin)\/|(?:^|\/)(?:packages|apps|services|modules)\/[^/]+\/(?:test|spec)\/|\.(?:test|spec)\.[A-Za-z0-9]+$|_test\.(?:go|py|rs)$|(?:^|\/)(?:test_[^/]+\.py|conftest\.py)$/i.test(norm) || /(?:Test|Tests|IT)\.(?:java|kt)$/.test(norm);
 }
 
 export function isTrackableSourceFile(relPath = '') {
   const norm = String(relPath || '').replace(/\\/g, '/');
   if (isTestFilePath(norm)) return false;
   if (/\.d\.[cm]?ts$/i.test(norm)) return false;
+  if (/(?:^|\/)(?:vitest|jest|eslint|prettier|tailwind|postcss|vite|next|nuxt|svelte|astro|webpack|rollup|babel|playwright|cypress|stryker)\.config\.[cm]?[jt]s$/i.test(norm)) return false;
   return /\.(?:[cm]?js|[cm]?ts|tsx|jsx|py|go|rs|java|kt)$/i.test(norm);
 }
 
 function isExecutableSourceLine(lineText = '') {
   const stripped = String(lineText || '').replace(/\/\*[\s\S]*?\*\//g, '').trim();
   if (!stripped) return false;
-  if (stripped.startsWith('//') || stripped.startsWith('#') || stripped.startsWith('/*') || stripped.startsWith('*') || stripped.startsWith('*/')) return false;
+  if (stripped.startsWith('//') || stripped.startsWith('#') || stripped.startsWith('/*') || /^\*(?:\s|$|\/)/.test(stripped)) return false;
   if (/^[{}()[\];,]+$/.test(stripped)) return false;
   if (/^(?:export\s+)?type\s+[A-Za-z_$][\w$]*(?:\s*<[^>]*>)?\s*=/.test(stripped)) return false;
-  if (/^(?:import|export\s+(?:type|interface|declare)|type\s+\w+|interface\s+\w+|declare\s+|package\s+\w+|from\s+\S+\s+import)\b/.test(stripped) && !stripped.includes('=>') && !stripped.includes('=')) return false;
-  if (/^(?:readonly\s+)?[A-Za-z_$][\w$]*\??\s*:\s*[A-Za-z_$[{\s"'|&<>.,?[\]]+;?\s*$/.test(stripped) && !/[=()]/.test(stripped)) return false;
+  if (/^(?:import(?!\s*\()|export\s+(?:type|interface|declare)|type\s+\w+|interface\s+\w+|declare\s+|package\s+\w+|from\s+\S+\s+import)\b/.test(stripped) && !stripped.includes('=>') && !stripped.includes('=')) return false;
+  if (/^(?:readonly\s+)?(?!default\s*:)[A-Za-z_$][\w$]*\??\s*:\s*(?!(?:return|break|continue|throw|yield|await|if|for|while|do|switch|try|const|let|var|delete|void|new)\b)[A-Za-z_$[{\s"'|&<>.,?[\]]+;?\s*$/.test(stripped) && !/[=()]/.test(stripped)) return false;
   return true;
 }
 
@@ -68,7 +69,12 @@ function isPathUnderDir(cand, dir) {
 }
 
 export function normalizeReportPathToRepoRel(rawSf, absRepo, modCwd) {
-  const clean = String(rawSf || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  let rawStr = String(rawSf || '').trim();
+  if (/^file:\/\//i.test(rawStr)) {
+    try { rawStr = decodeURIComponent(rawStr.replace(/^file:\/\/(?:localhost)?/i, '')); } catch { rawStr = rawStr.replace(/^file:\/\/(?:localhost)?/i, ''); }
+    if (/^\/[A-Za-z]:\//.test(rawStr)) rawStr = rawStr.slice(1);
+  }
+  const clean = rawStr.replace(/\\/g, '/').replace(/^\.\//, '');
   if (!clean || clean.includes('\0')) return '';
   let absCandidate = path.isAbsolute(clean) ? path.normalize(clean) : path.resolve(modCwd, clean);
   if (!path.isAbsolute(clean) && modCwd !== absRepo) {

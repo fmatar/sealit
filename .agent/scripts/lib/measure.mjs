@@ -6,6 +6,7 @@ import {
   hasDirtyNonGovernanceFiles, isDocsOnlyDiff, parseCommandArgv, readBlobs, readChangeSet, readCiTargetBranch,
   readFileSafe, resolveInsideRepo, resolveRange, runConfiguredCommand, writeFileAtomic
 } from './git.mjs';
+import { resolveWindowsNodeBin } from './io.mjs';
 import {
   isEngineOwnerRepo, isVendoredEnginePath, loadEffectivePolicy, matchesMutatePatterns, validateConfigFile
 } from './config.mjs';
@@ -105,7 +106,8 @@ export function scanDiffSecrets(repoRoot = '.', { baseBranch = null, changeSet =
 
   let auditError = null;
   if (runNpmAudit && fileExists(path.resolve(repoRoot, 'package.json')) && fileExists(path.resolve(repoRoot, 'package-lock.json'))) {
-    const res = spawnSync('npm', ['audit', '--json', '--audit-level=high'], {
+    const npmBin = resolveWindowsNodeBin('npm', ['audit', '--json', '--audit-level=high'], path.resolve(repoRoot));
+    const res = spawnSync(npmBin.file, npmBin.args, {
       cwd: path.resolve(repoRoot), encoding: 'utf8', maxBuffer: 16 * 1024 * 1024
     });
     if (res.error) {
@@ -145,6 +147,13 @@ function mapUnitTestToSource(modRelTest, explicitMutateFiles) {
   if (!m) return null;
   if (m[1] === 'cli') return explicitMutateFiles.find((f) => f.endsWith('sealit-engine.mjs')) || explicitMutateFiles.find((f) => f.endsWith('sdlc-engine.mjs')) || null;
   return explicitMutateFiles.find((f) => path.basename(f).replace(/\.[cm]?[jt]sx?$/i, '') === m[1]) || null;
+}
+
+function appendCliFlags(baseTokens, extra) {
+  if (!extra || extra.length === 0) return [...baseTokens];
+  const pm = path.posix.basename(String(baseTokens[0] || '').replace(/\\/g, '/')).toLowerCase().replace(/\.(?:cmd|exe)$/i, '');
+  const needsSep = ['npm', 'pnpm', 'yarn', 'bun'].includes(pm) && !baseTokens.includes('--');
+  return needsSep ? [...baseTokens, '--', ...extra] : [...baseTokens, ...extra];
 }
 
 export function buildMutationPlan(repoRoot = '.', mod = {}, { full = false, forceMutation = false, baseBranch = null, changeSet = null, strykerConfig = null } = {}) {
@@ -214,12 +223,12 @@ export function buildMutationPlan(repoRoot = '.', mod = {}, { full = false, forc
         tap: { ...strykerCfg.tap, testFiles: orderTests(paired[idx]) }
       });
       const mutSpec = (targetsBySource?.get(src) || [src]).join(',');
-      return { src, reportRel, commandArgv: [...baseTokens, cfgRel, '-m', mutSpec, '--incrementalFile', `reports/stryker-${stem}-incremental.json`, ...extraFlags, '--allowEmpty'] };
+      return { src, reportRel, commandArgv: appendCliFlags(baseTokens, [cfgRel, '-m', mutSpec, '--incrementalFile', `reports/stryker-${stem}-incremental.json`, ...extraFlags, '--allowEmpty']) };
     });
   };
 
   if (full) {
-    return { skip: false, diffScoped: false, full: true, commandArgv: [...baseTokens, ...jsonRepArgs, ...extraFlags], targets: [], shards: makeShards(concreteMutate) };
+    return { skip: false, diffScoped: false, full: true, commandArgv: appendCliFlags(baseTokens, [...jsonRepArgs, ...extraFlags]), targets: [], shards: makeShards(concreteMutate) };
   }
 
   const cs = changeSet || readChangeSet({ ...resolveRange({ baseBranch, repoRoot: absRepo }), source: 'worktree', repoRoot: absRepo });
@@ -276,7 +285,7 @@ export function buildMutationPlan(repoRoot = '.', mod = {}, { full = false, forc
   }
 
   const shards = makeShards(allSources, targetsBySource);
-  const scopedTokens = [...baseTokens, ...(configArg.length > 0 ? configArg : jsonRepArgs), '-m', targets.join(','), '--incrementalFile', incFile, ...extraFlags, '--allowEmpty'];
+  const scopedTokens = appendCliFlags(baseTokens, [...(configArg.length > 0 ? configArg : jsonRepArgs), '-m', targets.join(','), '--incrementalFile', incFile, ...extraFlags, '--allowEmpty']);
   return { skip: false, diffScoped: true, full: false, commandArgv: scopedTokens, targets, matchedSources: allSources, shards };
 }
 
@@ -543,7 +552,8 @@ export function runGate(repoRoot = '.', { noCache = false, forceMutation = false
           modMutPct = mut.score ?? null;
           modMutStatus = mut.status || 'measured';
           if (!mut.passed) {
-            moduleResults.push({ module: mod.name, passed: false, failedStep: 'mutation', mutation: mut, error: mut.reason });
+            mergeMutStatus(modMutStatus);
+            moduleResults.push({ module: mod.name, passed: false, failedStep: 'mutation', diffCoveragePct: modCovPct, mutationPct: modMutPct, mutationStatus: modMutStatus, mutation: mut, error: mut.reason });
             break;
           }
         } catch (err) {
@@ -579,7 +589,9 @@ export function runGate(repoRoot = '.', { noCache = false, forceMutation = false
   const persistFn = writeSessionFn || writeActiveSession;
   if (activeSession || writeSessionFn) {
     persistFn(repoRoot, (store) => {
+      const activeEntry = store.activeSessionId ? store.sessions?.[store.activeSessionId] : null;
       const targetKey =
+        (activeEntry && activeEntry.active !== false && activeEntry.branch === curBranch ? store.activeSessionId : null) ||
         Object.keys(store.sessions || {}).find((k) => store.sessions[k]?.active !== false && store.sessions[k]?.branch === curBranch) ||
         (writeSessionFn && !curBranch ? store.activeSessionId : null);
       if (targetKey && store.sessions[targetKey]) store.sessions[targetKey].lastGate = lastGate;
@@ -597,7 +609,7 @@ export function resolveAffectedTests(repoRoot = '.', { baseBranch = null } = {})
     .map((e) => e.path);
   const tests = new Set();
   for (const f of modified) {
-    if (/\.(?:test|spec)\.[cm]?js$/i.test(f) && !f.startsWith('-') && fileExists(path.join(absRepo, f))) {
+    if (/\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(f) && !f.startsWith('-') && fileExists(path.join(absRepo, f))) {
       tests.add(f);
       continue;
     }

@@ -130,6 +130,8 @@ describe('Ring 1: lib/drift.mjs', () => {
     git(repo2.dir, 'commit', '-q', '-m', 'feat: unapproved spec on develop');
 
     const prevBaseRef = process.env.GITHUB_BASE_REF;
+    const prevGhActions = process.env.GITHUB_ACTIONS;
+    process.env.GITHUB_ACTIONS = 'true';
     process.env.GITHUB_BASE_REF = 'main';
     try {
       const devToMain = checkSpecDrift({ repoRoot: repo2.dir });
@@ -138,6 +140,8 @@ describe('Ring 1: lib/drift.mjs', () => {
     } finally {
       if (prevBaseRef === undefined) delete process.env.GITHUB_BASE_REF;
       else process.env.GITHUB_BASE_REF = prevBaseRef;
+      if (prevGhActions === undefined) delete process.env.GITHUB_ACTIONS;
+      else process.env.GITHUB_ACTIONS = prevGhActions;
     }
   });
 
@@ -821,5 +825,69 @@ describe('Ring 1: lib/drift.mjs', () => {
     const recAfterRep = listADRs(dir).find((a) => a.id === 'ADR-060');
     assert.equal(recAfterRep.status, 'accepted');
     assert.deepEqual(recAfterRep.files, ['PRODUCT.md']);
+
+    // Bug 7a: **/*.json and **/*.yml blanket extension wildcards are rejected
+    for (const badGlob of ['**/*.json', '**/*.yml', '**/*.*', '*/*.json']) {
+      assert.throws(() => createADR({ title: 'Blanket Glob', scope: 'architectural', files: [badGlob], ticket: '52', repoRoot: dir }), /blanket/i, badGlob);
+    }
+
+    // Bug 7b: mutating a base rejected ADR or frontmatter-less base MADR to accepted raises ADR_MUTATION
+    const mutRepo = createTempGitRepo();
+    cleanups.push(mutRepo.cleanup);
+    fs.mkdirSync(path.join(mutRepo.dir, 'docs/adr'), { recursive: true });
+    fs.writeFileSync(path.join(mutRepo.dir, 'docs/adr/ADR-010-rejected.md'), '---\nid: ADR-010\ntitle: Rejected\nscope: technical\nstatus: rejected\n---\n# Rejected\n', 'utf8');
+    fs.writeFileSync(path.join(mutRepo.dir, 'docs/adr/0011-legacy.md'), '# Legacy MADR without frontmatter\n', 'utf8');
+    git(mutRepo.dir, 'add', '-A');
+    git(mutRepo.dir, 'commit', '-q', '-m', 'docs: add rejected ADR and legacy MADR on base');
+
+    git(mutRepo.dir, 'checkout', '-q', '-b', 'feat/mutate-rejected', 'develop');
+    fs.writeFileSync(path.join(mutRepo.dir, 'docs/adr/ADR-010-rejected.md'), '---\nid: ADR-010\ntitle: Rejected\nscope: technical\nstatus: accepted\nfiles: [PRODUCT.md]\n---\n# Hijacked\n', 'utf8');
+    const rejRes = checkSpecDrift({ repoRoot: mutRepo.dir });
+    assert.equal(rejRes.passed, false);
+    assert.ok(rejRes.triggers.some((t) => t.type === 'ADR_MUTATION' && t.file === 'docs/adr/ADR-010-rejected.md'));
+
+    git(mutRepo.dir, 'checkout', '--', 'docs/adr/ADR-010-rejected.md');
+    fs.writeFileSync(path.join(mutRepo.dir, 'docs/adr/0011-legacy.md'), '---\nid: ADR-011\ntitle: Legacy\nscope: technical\nstatus: accepted\nfiles: [PRODUCT.md]\n---\n# Hijacked MADR\n', 'utf8');
+    const madrRes = checkSpecDrift({ repoRoot: mutRepo.dir });
+    assert.equal(madrRes.passed, false);
+    assert.ok(madrRes.triggers.some((t) => t.type === 'ADR_MUTATION' && t.file === 'docs/adr/0011-legacy.md'));
+
+    // Bug 10: package.json dependency key reordering is non-structural; OpenAPI YAML with mid-token # and block scalars validates cleanly
+    const oapiRepo = createTempGitRepo();
+    cleanups.push(oapiRepo.cleanup);
+    fs.writeFileSync(path.join(oapiRepo.dir, 'package.json'), JSON.stringify({ name: 'o', dependencies: { b: '1.0.0', a: '2.0.0' } }, null, 2), 'utf8');
+    git(oapiRepo.dir, 'add', 'package.json');
+    git(oapiRepo.dir, 'commit', '-q', '-m', 'chore: base package.json');
+    git(oapiRepo.dir, 'checkout', '-q', '-b', 'feat/sort-and-oapi', 'develop');
+    fs.writeFileSync(path.join(oapiRepo.dir, 'package.json'), JSON.stringify({ name: 'o', dependencies: { a: '2.0.0', b: '1.0.0' } }, null, 2), 'utf8');
+    assert.equal(checkSpecDrift({ repoRoot: oapiRepo.dir }).passed, true, 'key reordering in package.json dependencies must not raise DEPENDENCY_DRIFT');
+
+    fs.mkdirSync(path.join(oapiRepo.dir, 'docs'), { recursive: true });
+    fs.writeFileSync(
+      path.join(oapiRepo.dir, 'docs/openapi.yaml'),
+      [
+        'openapi: 3.1.0',
+        'info:',
+        '  title: Demo',
+        '  version: 1.0.0',
+        '  description: |',
+        '    Valid interval [0, 10) with "unbalanced quote in block scalar',
+        'paths:',
+        '  /items:',
+        '    get:',
+        '      parameters:',
+        '        - name: tag',
+        '          schema:',
+        '            type: string',
+        '            pattern: ^[0-9#]+$',
+        '      responses:',
+        '        "200":',
+        '          description: ok'
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const oapiDrift = checkSpecDrift({ repoRoot: oapiRepo.dir });
+    assert.equal(oapiDrift.triggers.some((t) => t.type === 'CONTRACT_SYNTAX_ERROR'), false, JSON.stringify(oapiDrift.triggers));
+    assert.equal(oapiDrift.triggers.some((t) => t.type === 'API_CONTRACT_DRIFT'), true);
   });
 });

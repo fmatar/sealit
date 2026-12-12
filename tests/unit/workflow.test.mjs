@@ -118,6 +118,14 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
     assert.ok(verifyIdx > 0 && installIdx > verifyIdx, 'Install must run after receipt verification');
     assert.ok(cleanIdx > installIdx && restoreIdx > cleanIdx && restoreIdx < gateIdx, 'Stryker cache clean & restore must run after install and before gate');
     assert.ok(saveIdx > gateIdx, 'Stryker cache save must run strictly after gate passes');
+
+    // Bug 3: Verify step must use mktemp -d with EXIT trap (no shared fixed path) and NEVER fall back to PR-controlled .agent/scripts/sealit-engine.mjs
+    const verifySection = strykerYaml.slice(verifyIdx, installIdx);
+    assert.match(verifySection, /TRUSTED_DIR="\$\(mktemp -d\)"/);
+    assert.match(verifySection, /trap 'rm -rf "\$TRUSTED_DIR"' EXIT/);
+    assert.equal(verifySection.includes('sealit-trusted-verifier'), false);
+    assert.equal(verifySection.includes('elif [ -f ".agent/scripts/sealit-engine.mjs" ]'), false);
+    assert.equal(workflowNeedsUpgrade(strykerYaml.replace('TRUSTED_DIR="$(mktemp -d)"', 'TRUSTED_DIR="/tmp/sealit-trusted-verifier"'), strykerDir), true);
     assert.match(strykerYaml, /uses: actions\/cache\/restore@v4/);
     assert.match(strykerYaml, /uses: actions\/cache\/save@v4/);
     assert.match(strykerYaml, /if: github\.event_name == 'push' && \(github\.ref == 'refs\/heads\/develop' \|\| github\.ref == 'refs\/heads\/main'\)/);

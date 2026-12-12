@@ -345,18 +345,43 @@ describe('Ring 2: lib/guard.mjs', () => {
       })
     );
 
-    // applyBranchProtection invokes gh api with DEFAULT_QUALITY_GATE_CHECK
+    // applyBranchProtection invokes gh api with DEFAULT_QUALITY_GATE_CHECK and preserves existing CODEOWNERS/restrictions (Bug 18)
     const calls = [];
     const prot = applyBranchProtection({
       branches: ['main'],
       repoRoot: dir,
-      execFn: (cmd, args) => {
-        calls.push({ cmd, args });
+      execFn: (cmd, args, opts) => {
+        calls.push({ cmd, args, input: opts?.input });
+        if (!args.includes('--method')) {
+          return JSON.stringify({
+            required_pull_request_reviews: { require_code_owner_reviews: true, required_approving_review_count: 2 },
+            restrictions: { users: [{ login: 'octocat' }], teams: [{ slug: 'core' }] }
+          });
+        }
         return '';
       }
     });
     assert.equal(prot.localHookInstalled, true);
-    assert.equal(calls.length, 1);
+    const putCall = calls.find((c) => c.args.includes('PUT'));
+    assert.ok(putCall);
+    const putBody = JSON.parse(putCall.input);
+    assert.equal(putBody.required_pull_request_reviews.require_code_owner_reviews, true);
+    assert.equal(putBody.required_pull_request_reviews.required_approving_review_count, 2);
+    assert.deepEqual(putBody.restrictions, { users: ['octocat'], teams: ['core'] });
+
+    // Bug 18: trunk-only master repo defaults to ['master'] without 404ing on missing main/develop
+    const masterOnly = createTempGitRepo({ withDevelop: false, initialBranch: 'master' });
+    cleanups.push(masterOnly.cleanup);
+    const masterPuts = [];
+    const masterProt = applyBranchProtection({
+      repoRoot: masterOnly.dir,
+      execFn: (_cmd, args) => {
+        if (args.includes('PUT')) masterPuts.push(args[3]);
+        return '';
+      }
+    });
+    assert.equal(masterProt.success, true);
+    assert.deepEqual(masterPuts, ['repos/:owner/:repo/branches/master/protection']);
 
     // Installed hook fails closed (exit non-zero) when no engine exists in repo, HOME, or PATH
     const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-empty-home-'));
@@ -856,6 +881,21 @@ describe('Ring 2: lib/guard.mjs', () => {
       const changedBase = beginSession({ issueId: '96', branch: 'feat/base-head-check', baseBranch: 'other-base', repoRoot: dir });
       assert.equal(changedBase.success, true);
       assert.equal(changedBase.session.lastGate, null, 'changing baseBranch must clear previous lastGate');
+
+      // Bug 14: empty pre-push stdin on protected branch (e.g. up-to-date git push --tags) is a no-op push and allowed; SHA-256 GITHEAD_<64 hex> is recognized
+      git(dir, 'checkout', '-q', 'develop');
+      assert.equal(verifyPushGuard({ stdinText: '', stdinProvided: true, repoRoot: dir }).allowed, true);
+      const fakeSha256 = 'a'.repeat(64);
+      const prevGitHead256 = process.env[`GITHEAD_${fakeSha256}`];
+      process.env[`GITHEAD_${fakeSha256}`] = 'feat/sha256-branch';
+      try {
+        const mg256 = verifyMergeGuard({ targetBranch: 'develop', repoRoot: dir });
+        assert.equal(mg256.allowed, false);
+        assert.equal(mg256.sourceBranch, 'feat/sha256-branch');
+      } finally {
+        if (prevGitHead256 === undefined) delete process.env[`GITHEAD_${fakeSha256}`];
+        else process.env[`GITHEAD_${fakeSha256}`] = prevGitHead256;
+      }
     });
   });
 });

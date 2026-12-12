@@ -175,5 +175,24 @@ describe('Ring 1: lib/arch.mjs — Glob Matching & Concentric Clean Architecture
     assert.ok(r2.violations.some((v) => v.fromFile === 'src/core/div.ts' && v.toFile === 'src/adapters/user.service.ts'), JSON.stringify(r2.violations));
     assert.ok(r2.violations.some((v) => v.fromFile === 'src/core/tpl.ts' && v.toFile === 'src/adapters/user.service.ts'), JSON.stringify(r2.violations));
     assert.ok(r2.violations.some((v) => v.fromFile === 'src/core/tpl.ts' && v.toFile === 'src/adapters/view.jsx'), JSON.stringify(r2.violations));
+
+    // Bug 8b: unescaped ? in patternMatchesPath must act as single-char glob wildcard, never regex quantifier
+    assert.equal(patternMatchesPath('?*.md', 'a.md'), true);
+    assert.equal(patternMatchesPath('?*.md', '.md'), false);
+    assert.equal(patternMatchesPath('docs/*/foo?.md', 'docs/a/foo1.md'), true);
+    assert.equal(patternMatchesPath('docs/*/foo?.md', 'docs/a/fo.md'), false);
+    assert.equal(patternMatchesPath('docs/foo?.md', 'docs/foo1.md'), true);
+    assert.equal(patternMatchesPath('docs/foo?.md', 'docs/fo.md'), false);
+
+    // Bug 9: postfix ++/--, if (...) /re/, export default /re/, JSX closing tags + apostrophes, export * as default, unicode escapes, and ?query/#hash
+    fs.writeFileSync(path.join(dir, 'src/core/post.ts'), 'let x = 1;\nconst y = x++ / 2; const z = x-- / 3;\nimport { svc } from "../adapters/user.service.js?v=1#top";\nexport const p = y + z + svc;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'src/core/ctrl.ts'), 'if (true) /don\'t/.test("a");\nexport default /can\'t/;\nimport { svc } from "../\\u0061dapters/user.service";\nexport const c = svc;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'src/core/view.tsx'), 'export const V = () => <div>hi</div>;\nexport const W = () => <div>don\'t break</div>; import { svc } from "../adapters/user.service";\nexport const u = svc;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'src/core/reexport.ts'), 'export * as default from "../adapters/user.service";\n', 'utf8');
+    const r3 = checkArchRings({ repoRoot: dir });
+    assert.equal(r3.passed, false);
+    for (const fromFile of ['src/core/post.ts', 'src/core/ctrl.ts', 'src/core/view.tsx', 'src/core/reexport.ts']) {
+      assert.ok(r3.violations.some((v) => v.fromFile === fromFile && v.toFile === 'src/adapters/user.service.ts'), `Expected layer violation from ${fromFile}: ${JSON.stringify(r3.violations)}`);
+    }
   });
 });
