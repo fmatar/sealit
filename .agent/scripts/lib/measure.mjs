@@ -567,7 +567,7 @@ export function runGate(repoRoot = '.', { noCache = false, forceMutation = false
   const { specHash, adrHashes } = computeAlignmentHashes({ sha: recordedHeadSha || 'HEAD', repoRoot });
 
   const lastGate = {
-    passed, headSha: recordedHeadSha, treeSha, mode, specHash, adrHashes,
+    passed, headSha: recordedHeadSha, baseSha: range.baseSha || null, treeSha, mode, specHash, adrHashes,
     policySource: policy.policySource, pendingExemptions: policy.pendingExemptions,
     lintPassed, buildPassed, testsPassed, diffCoveragePct: minDiffCov,
     mutationPct: minMutation, mutationStatus, secretScanPassed: secrets.passed,

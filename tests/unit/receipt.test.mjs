@@ -1177,4 +1177,45 @@ describe('Ring 1: lib/receipt.mjs', () => {
       else process.env.TZ = prevTz;
     }
   });
+
+  it('v0.0.6: blocks fake --base docs-only receipt forgery and rejects receipts issued against mismatched non-protected baseBranch', () => {
+    withoutReceiptEnv(() => {
+      const { dir, cleanup } = createTempGitRepo();
+      cleanups.push(cleanup);
+      const key = loadReceiptKey(dir, { create: true });
+      process.env.SEALIT_RECEIPT_KEY = key.toString('utf8');
+
+      git(dir, 'checkout', '-q', '-b', 'feat/fake-base-attack', 'develop');
+      fs.writeFileSync(path.join(dir, 'src.mjs'), 'export const evil = 1;\n', 'utf8');
+      git(dir, 'add', 'src.mjs');
+      git(dir, 'commit', '-q', '-m', 'feat: unreviewed code');
+      git(dir, 'branch', 'fake-base', 'HEAD');
+      fs.writeFileSync(path.join(dir, 'README.md'), '# Tweak\n', 'utf8');
+      git(dir, 'add', 'README.md');
+      git(dir, 'commit', '-q', '-m', 'docs: tweak');
+      const headSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      const fakeBaseSha = git(dir, 'rev-parse', 'fake-base').stdout.trim();
+
+      // 1. Stale docs-only lastGate measured against fake-base cannot issue a receipt when base is switched back to develop
+      seedPassingSession(dir, 'feat/fake-base-attack', headSha, 'docs-only');
+      writeActiveSession(dir, (s) => {
+        s.sessions[s.activeSessionId].lastGate.baseSha = fakeBaseSha;
+        return s;
+      });
+      const refused = issueGateReceipt({ repoRoot: dir });
+      assert.equal(refused.success, false);
+      assert.match(refused.reason, /baseSha|docs-only/i);
+
+      // 2. Receipt signed directly against fake-base is rejected by verifyGateReceipt when verifying against develop
+      writeActiveSession(dir, (s) => {
+        s.sessions[s.activeSessionId].baseBranch = 'fake-base';
+        return s;
+      });
+      const fakeRec = issueGateReceipt({ repoRoot: dir });
+      assert.equal(fakeRec.success, true, fakeRec.reason);
+      assert.equal(fakeRec.receipt.baseBranch, 'fake-base');
+      assert.equal(verifyGateReceipt({ headSha, branch: 'feat/fake-base-attack', baseBranch: 'develop', repoRoot: dir }).valid, false);
+      assert.equal(verifyGateReceipt({ headSha, branch: 'feat/fake-base-attack', baseBranch: 'fake-base', repoRoot: dir }).valid, true);
+    });
+  });
 });

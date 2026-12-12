@@ -471,8 +471,8 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
     assert.equal(isTestFilePath('tests/unit/a.test.mjs'), true);
     assert.equal(isTrackableSourceFile('src/types.d.ts'), false);
 
-    // Comment-only & TS interface-only diff returns 100% diff coverage (BOM stripped cleanly)
-    const tsDir = setupBranchWithFile('src/model.ts', 'export interface User {\n  readonly id: string;\n}\n// comment only\n');
+    // Comment-only & TS interface/type-alias diff returns 100% diff coverage (BOM stripped cleanly)
+    const tsDir = setupBranchWithFile('src/model.ts', 'export interface User {\n  readonly id: string;\n}\nexport type UserId = string;\ntype Config<T> = { host: T };\n// comment only\n');
     fs.mkdirSync(path.join(tsDir, 'coverage'), { recursive: true });
     fs.writeFileSync(path.join(tsDir, 'coverage/lcov.info'), '\uFEFFSF:src/model.ts\nLF:0\nLH:0\nend_of_record\n', 'utf8');
     const tsCov = parseCoverageReport(tsDir, { name: 'ts', path: '.', commands: { coverageFile: 'coverage/lcov.info' }, thresholds: { diffCoverage: 85 } });
