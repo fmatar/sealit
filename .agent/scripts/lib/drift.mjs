@@ -210,16 +210,24 @@ export function decideADR({ adrId, status, action, reviewer = '@reviewer', reaso
   const fmEndIdx = raw.startsWith('---\n') ? raw.indexOf('\n---', 3) : -1;
   if (fmEndIdx !== -1) {
     let rawFmLines = raw.slice(4, fmEndIdx).split('\n').filter((l) => !/^(?:decidedBy|decidedAt|decisionReason):\s*/.test(l));
-    const existingFilesLine = rawFmLines.find((l) => /^files:\s*/.test(l));
-    const hasNonEmptyFiles = Boolean(existingFilesLine && !/^files:\s*(?:\[\s*\])?\s*$/.test(existingFilesLine));
+    const filesStartIdx = rawFmLines.findIndex((l) => /^files:\s*/.test(l));
+    let filesEndIdx = filesStartIdx;
+    let hasBlockItems = false;
+    if (filesStartIdx !== -1) {
+      while (filesEndIdx + 1 < rawFmLines.length && /^\s*-\s+\S/.test(rawFmLines[filesEndIdx + 1])) {
+        filesEndIdx++;
+        hasBlockItems = true;
+      }
+    }
+    const existingFilesLine = filesStartIdx !== -1 ? rawFmLines[filesStartIdx] : null;
+    const hasNonEmptyFiles = Boolean(hasBlockItems || (existingFilesLine && !/^files:\s*(?:\[\s*\])?\s*$/.test(existingFilesLine)));
+    const stripExistingFiles = (lines) => (filesStartIdx === -1 ? lines : [...lines.slice(0, filesStartIdx), ...lines.slice(filesEndIdx + 1)]);
     if (explicitFiles !== null) {
-      rawFmLines = rawFmLines.filter((l) => !/^files:\s*/.test(l));
-      rawFmLines.push(`files: [${explicitFiles.join(', ')}]`);
+      rawFmLines = [...stripExistingFiles(rawFmLines), `files: [${explicitFiles.join(', ')}]`];
     } else if (nextStatus === 'accepted' && !hasNonEmptyFiles) {
       const autoFiles = collectActiveTriggerFiles(repoRoot);
       if (autoFiles.length > 0) {
-        rawFmLines = rawFmLines.filter((l) => !/^files:\s*/.test(l));
-        rawFmLines.push(`files: [${autoFiles.join(', ')}]`);
+        rawFmLines = [...stripExistingFiles(rawFmLines), `files: [${autoFiles.join(', ')}]`];
       }
     }
     let replacedStatus = false;

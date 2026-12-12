@@ -267,7 +267,11 @@ export class SdlcNodeTestRunner {
       await this.finishScopes(startedScopes);
     }
 
-    // shortcut: when a module's paired unit suite already covers a mutant, prune outer-ring integration suites (12x faster on Ring 0); secondary suites still cover mutants missed by primary.
+    this.testDurationById = new Map();
+    for (const r of results) this.testDurationById.set(r.id, r.timeSpentMs || 0);
+
+    // shortcut: when a module's paired unit suite already covers a mutant, prune outer-ring integration suites (12x faster on Ring 0);
+    // for mutants only hit by secondary suites, retain the fastest 2 covering secondary tests to avoid 20-minute slow-suite fanout.
     const mutatedSources = new Set((this.options?.mutate || []).map((m) => String(m).split(':')[0].replace(/^\.\//, '')));
     const configuredFiles = resolveTestFiles(this.options?.tap?.testFiles);
     if (mutatedSources.size === 1 && configuredFiles.length > 1 && !filterFiles) {
@@ -277,14 +281,21 @@ export class SdlcNodeTestRunner {
         if (t.fileName !== primaryFile) continue;
         for (const mId of Object.keys(ns.mutantCoverage.perTest[t.id] || {})) primaryCovered.add(mId);
       }
-      if (primaryCovered.size > 0) {
-        for (const t of list) {
-          if (t.fileName === primaryFile) continue;
-          const map = ns.mutantCoverage.perTest[t.id];
-          if (map) {
-            for (const mId of primaryCovered) delete map[mId];
-          }
+      const secondaryByMutant = new Map();
+      for (const t of list) {
+        if (t.fileName === primaryFile) continue;
+        const map = ns.mutantCoverage.perTest[t.id];
+        if (!map) continue;
+        for (const mId of Object.keys(map)) {
+          if (primaryCovered.has(mId)) { delete map[mId]; continue; }
+          if (!secondaryByMutant.has(mId)) secondaryByMutant.set(mId, []);
+          secondaryByMutant.get(mId).push(t.id);
         }
+      }
+      for (const [mId, tIds] of secondaryByMutant.entries()) {
+        if (tIds.length <= 2) continue;
+        tIds.sort((a, b) => (this.testDurationById.get(a) ?? 0) - (this.testDurationById.get(b) ?? 0));
+        for (const dropId of tIds.slice(2)) delete ns.mutantCoverage.perTest[dropId]?.[mId];
       }
     }
 
@@ -298,7 +309,10 @@ export class SdlcNodeTestRunner {
   async mutantRun(options) {
     const ns = this.getNs();
     const filterIds = Array.isArray(options?.testFilter) && options.testFilter.length > 0 ? options.testFilter : null;
-    const list = filterIds ? filterIds.map((id) => this.testById.get(id)).filter(Boolean) : this.tests;
+    const list = filterIds ? filterIds.map((id) => this.testById.get(id)).filter(Boolean) : [...this.tests];
+    if (this.testDurationById && list.length > 1) {
+      list.sort((a, b) => (this.testDurationById.get(a.id) ?? 0) - (this.testDurationById.get(b.id) ?? 0));
+    }
 
     ns.activeMutant = String(options.activeMutant.id);
     ns.hitLimit = options.hitLimit;

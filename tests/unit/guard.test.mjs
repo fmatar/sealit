@@ -835,6 +835,27 @@ describe('Ring 2: lib/guard.mjs', () => {
       // Case-insensitive protected branch guard
       assert.equal(verifyPushGuard({ remoteBranch: 'Develop', repoRoot: dir }).allowed, false);
       assert.equal(verifyPushGuard({ remoteBranch: 'MAIN', repoRoot: dir }).allowed, false);
+
+      // v0.0.6: beginSession rejects --base resolving to current HEAD on a feature branch and clears lastGate when baseBranch changes
+      git(dir, 'checkout', '-q', '-b', 'feat/base-head-check', 'develop');
+      fs.writeFileSync(path.join(dir, 'bh.mjs'), 'export const bh = 1;\n', 'utf8');
+      git(dir, 'add', 'bh.mjs');
+      git(dir, 'commit', '-q', '-m', 'feat: commit ahead of develop');
+      git(dir, 'branch', 'at-head', 'HEAD');
+      const atHeadRes = beginSession({ issueId: '95', branch: 'feat/base-head-check', baseBranch: 'at-head', repoRoot: dir });
+      assert.equal(atHeadRes.success, false);
+      assert.match(atHeadRes.error, /resolves to current HEAD/i);
+
+      const okSess = beginSession({ issueId: '96', branch: 'feat/base-head-check', baseBranch: 'develop', repoRoot: dir });
+      assert.equal(okSess.success, true);
+      const sp = path.join(dir, '.agent/.sealit-session.json');
+      const st = JSON.parse(fs.readFileSync(sp, 'utf8'));
+      st.sessions['96'].lastGate = { passed: true, mode: 'docs-only' };
+      fs.writeFileSync(sp, JSON.stringify(st, null, 2), 'utf8');
+      git(dir, 'branch', 'other-base', 'develop');
+      const changedBase = beginSession({ issueId: '96', branch: 'feat/base-head-check', baseBranch: 'other-base', repoRoot: dir });
+      assert.equal(changedBase.success, true);
+      assert.equal(changedBase.session.lastGate, null, 'changing baseBranch must clear previous lastGate');
     });
   });
 });

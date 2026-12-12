@@ -219,7 +219,24 @@ export function reindexAuditChain({ baseBranch = null, repoRoot = '.', write = f
     if (!localChain.valid) {
       return { success: false, baseBranch: effBase, error: `Local audit ledger is corrupted: ${localChain.error}` };
     }
-    if (ancestorChain && !extendsStrict(localChain, ancestorChain)) {
+function preservesRecordsByFingerprint(supersetChain, subsetChain) {
+  if (!subsetChain || subsetChain.recordsCount === 0) return true;
+  if (!supersetChain?.valid || supersetChain.recordsCount < subsetChain.recordsCount) return false;
+  const counts = new Map();
+  for (const r of supersetChain.records || []) {
+    const fp = recordDedupKey(r);
+    counts.set(fp, (counts.get(fp) || 0) + 1);
+  }
+  for (const r of subsetChain.records || []) {
+    const fp = recordDedupKey(r);
+    const n = counts.get(fp) || 0;
+    if (n <= 0) return false;
+    counts.set(fp, n - 1);
+  }
+  return true;
+}
+
+    if (ancestorChain && !extendsStrict(localChain, ancestorChain) && !preservesRecordsByFingerprint(localChain, ancestorChain)) {
       return { success: false, baseBranch: effBase, error: 'Refusing ledger reindex: local audit ledger truncated or rewrote merge-base history.' };
     }
 
@@ -272,7 +289,7 @@ export function reindexAuditChain({ baseBranch = null, repoRoot = '.', write = f
   return execute();
 }
 
-export function mergeAuditChainFiles({ basePath, oursPath, theirsPath } = {}) {
+export function mergeAuditChainFiles({ basePath, oursPath, theirsPath, preferTheirs = null } = {}) {
   if (!basePath || !oursPath || !theirsPath) {
     return { success: false, error: 'audit merge-driver requires <base> <ours> <theirs> file paths.' };
   }
@@ -295,9 +312,15 @@ export function mergeAuditChainFiles({ basePath, oursPath, theirsPath } = {}) {
     return { success: false, error: 'Refusing ledger merge: theirs truncated or rewrote ancestor history.' };
   }
 
+  const reflogAction = String(process.env.GIT_REFLOG_ACTION || '').trim();
+  const mergingProtectedIntoBranch = preferTheirs === true || (preferTheirs === null && /^(?:merge|pull)\b.*\b(?:origin\/)?(?:develop|main|master)\b/i.test(reflogAction));
   const merged = extendsStrict(theirsChain, oursChain)
     ? { records: theirsChain.records, appended: theirsChain.recordsCount - oursChain.recordsCount, chainHead: theirsChain.chainHead }
-    : relinkRecordsOntoBase(oursChain, theirsChain);
+    : extendsStrict(oursChain, theirsChain)
+      ? { records: oursChain.records, appended: 0, chainHead: oursChain.chainHead }
+      : mergingProtectedIntoBranch
+        ? relinkRecordsOntoBase(theirsChain, oursChain)
+        : relinkRecordsOntoBase(oursChain, theirsChain);
 
   const serialized = serializeAuditRecords(merged.records);
   const verified = verifyAuditChainContent(serialized);

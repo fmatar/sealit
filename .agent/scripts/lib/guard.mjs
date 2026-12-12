@@ -120,6 +120,7 @@ export function beginSession({
     return { success: false, error };
   };
 
+  let resolvedExplicitBaseSha = '';
   if (explicitBase !== null) {
     if (!explicitBase || explicitBase === 'HEAD' || explicitBase.startsWith('-')) {
       return fail(`Invalid base branch '${explicitBase}'.`);
@@ -129,6 +130,7 @@ export function beginSession({
     if (baseRefOk.error || baseRefOk.status !== 0 || !baseSha) {
       return fail(`Base branch '${explicitBase}' does not resolve to an existing branch commit.`);
     }
+    resolvedExplicitBaseSha = baseSha;
   }
 
   const prefix = ['feat', 'fix', 'hotfix', 'chore', 'docs', 'refactor'].includes(String(type).toLowerCase()) ? String(type).toLowerCase() : 'feat';
@@ -142,6 +144,13 @@ export function beginSession({
   if (targetBranch === 'HEAD' || targetBranch.startsWith('-')) return fail(`Invalid branch name '${targetBranch}'.`);
   if (explicitBase && explicitBase.toLowerCase() === targetBranch.toLowerCase()) {
     return fail(`Base branch '${explicitBase}' cannot equal target branch '${targetBranch}'.`);
+  }
+  if (explicitBase && !checkout && !worktree && curBranch && !isProtectedBranch(curBranch)) {
+    const headShaNow = (gitOutput(['rev-parse', '--verify', '-q', 'HEAD^{commit}'], absRoot) || '').trim();
+    const defBaseSha = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${resolveDefaultBaseBranch(absRoot)}^{commit}`], absRoot) || '').trim();
+    if (headShaNow && resolvedExplicitBaseSha === headShaNow && headShaNow !== defBaseSha) {
+      return fail(`Base branch '${explicitBase}' resolves to current HEAD commit; choose an ancestor base branch instead.`);
+    }
   }
   const refCheck = gitExec(['check-ref-format', '--branch', targetBranch], absRoot);
   if (refCheck.error || refCheck.status !== 0) return fail(`Invalid branch name '${targetBranch}'.`);
@@ -190,11 +199,13 @@ export function beginSession({
         return store;
       }
       const prev = store.sessions[resolvedId]?.reserved ? {} : store.sessions[resolvedId] || {};
+      const nextBase = explicitBase || prev.baseBranch || resolvedBase;
+      const baseChanged = Boolean(prev.baseBranch && prev.baseBranch !== nextBase);
       savedSession = {
         active: true, issueId: resolvedId, title: String(title || prev.title || '').trim() || null,
-        type: prefix, branch: targetBranch, baseBranch: explicitBase || prev.baseBranch || resolvedBase,
+        type: prefix, branch: targetBranch, baseBranch: nextBase,
         worktree: resolvedWorktree || prev.worktree || null, peerReview: prev.peerReview || null,
-        lastGate: prev.lastGate || null, startedAt: prev.startedAt || now, updatedAt: now
+        lastGate: baseChanged ? null : (prev.lastGate || null), startedAt: prev.startedAt || now, updatedAt: now
       };
       store.sessions[resolvedId] = savedSession;
       store.activeSessionId = resolvedId;

@@ -531,13 +531,16 @@ export function issueGateReceipt({ repoRoot = '.', docsOnly = false, reviewerOve
 
   const liveHashes = computeAlignmentHashes({ sha: headSha, repoRoot });
   if (!lastGate.specHash || lastGate.specHash !== liveHashes.specHash || lastGate.adrHashes !== liveHashes.adrHashes) {
-    return {
-      success: false,
-      reason: 'Refusing to issue gate receipt: specHash or adrHashes changed since lastGate measurement. Re-run sealit gate.'
-    };
+    return { success: false, reason: 'Refusing to issue gate receipt: specHash or adrHashes changed since lastGate measurement. Re-run sealit gate.' };
+  }
+  if (lastGate.baseSha && range.baseSha && lastGate.baseSha !== range.baseSha) {
+    return { success: false, reason: `Refusing to issue gate receipt: lastGate baseSha (${lastGate.baseSha.slice(0, 8)}) does not match current base (${range.baseSha.slice(0, 8)}). Re-run 'sealit gate'.` };
+  }
+  if (!isDocsDiff && lastGate.mode === 'docs-only') {
+    return { success: false, reason: 'Refusing to issue gate receipt: lastGate was measured as docs-only, but branch diff contains non-doc code changes. Re-run sealit gate.' };
   }
 
-  const effectiveMode = lastGate.mode || (isDocsDiff ? 'docs-only' : 'code');
+  const effectiveMode = isDocsDiff ? (lastGate.mode || 'docs-only') : 'code';
   const { config } = loadEffectivePolicy({ repoRoot, baseSha: range.baseSha, headSha, changedPaths: cs.paths });
   const mods = config?.modules || [];
 
@@ -621,6 +624,7 @@ export function issueGateReceipt({ repoRoot = '.', docsOnly = false, reviewerOve
     version: '0.1.0',
     issueId: parsedIssueId,
     branch,
+    baseBranch: range.effectiveBase || null,
     headSha,
     treeSha,
     mode: effectiveMode,
@@ -722,7 +726,7 @@ function resolveReceiptTrustContext({ absRoot, targetSha, baseBranch = null, isM
   const headSignersRaw = signerBlobs.get(`${targetSha}:${ALLOWED_SIGNERS_FILE}`) ?? null;
   const anchorChain = trustAnchorCommit ? readCommitChain(trustAnchorCommit, absRoot) : { present: false, valid: true, recordsCount: 0, gateReceiptsCount: 0 };
   const baseChain = ledgerBaseCommit === trustAnchorCommit ? anchorChain : (ledgerBaseCommit ? readCommitChain(ledgerBaseCommit, absRoot) : { present: false, valid: true, recordsCount: 0, gateReceiptsCount: 0 });
-  return { trustAnchorCommit, ledgerBaseCommit, orphanCommit, isHistorical, anchorSignersRaw, headSignersRaw, anchorChain, baseChain };
+  return { effBase, trustAnchorCommit, ledgerBaseCommit, orphanCommit, isHistorical, anchorSignersRaw, headSignersRaw, anchorChain, baseChain };
 }
 
 function selectActiveAllowedSigners(trust, hmacKey, { forIssuance = false } = {}) {
@@ -796,6 +800,7 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
       .find((r) => {
         const m = r.metadata;
         if (effectiveBranch && m.branch !== effectiveBranch) return false;
+        if (m.baseBranch && trust.effBase && m.baseBranch !== trust.effBase && !['develop', 'main', 'master'].includes(String(m.baseBranch).toLowerCase())) return false;
         const driftOk = m.driftPassed === true || m.driftCheckPassed === true;
         if (m.peerReviewApproved !== true || !driftOk || !verifySig(m)) return false;
         if (isReplayedReceipt(m.signature?.value)) return false;
