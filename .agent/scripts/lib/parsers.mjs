@@ -33,6 +33,7 @@ function isExecutableSourceLine(lineText = '') {
   if (!stripped) return false;
   if (stripped.startsWith('//') || stripped.startsWith('#') || stripped.startsWith('/*') || stripped.startsWith('*') || stripped.startsWith('*/')) return false;
   if (/^[{}()[\];,]+$/.test(stripped)) return false;
+  if (/^(?:export\s+)?type\s+[A-Za-z_$][\w$]*(?:\s*<[^>]*>)?\s*=/.test(stripped)) return false;
   if (/^(?:import|export\s+(?:type|interface|declare)|type\s+\w+|interface\s+\w+|declare\s+|package\s+\w+|from\s+\S+\s+import)\b/.test(stripped) && !stripped.includes('=>') && !stripped.includes('=')) return false;
   if (/^(?:readonly\s+)?[A-Za-z_$][\w$]*\??\s*:\s*[A-Za-z_$[{\s"'|&<>.,?[\]]+;?\s*$/.test(stripped) && !/[=()]/.test(stripped)) return false;
   return true;

@@ -42,10 +42,16 @@ export function sameShaPrefix(a, b) {
   return sa === sb || sa.startsWith(sb) || sb.startsWith(sa);
 }
 
+function isSameOrUnder(candidate, base, platform = process.platform) {
+  const c = platform === 'win32' ? candidate.toLowerCase() : candidate;
+  const b = platform === 'win32' ? base.toLowerCase() : base;
+  return c === b || c.startsWith(b + path.sep);
+}
+
 export function assertNoSymlinkAncestors(baseRoot, targetPath) {
   const absBase = path.resolve(baseRoot);
   const absTarget = path.resolve(targetPath);
-  if (absTarget !== absBase && !absTarget.startsWith(absBase + path.sep)) {
+  if (!isSameOrUnder(absTarget, absBase)) {
     const err = new Error(`Path traversal refused: '${targetPath}' resolves outside repository root ('${absBase}').`);
     err.code = 'OUTSIDE_REPO_PATH';
     throw err;
@@ -77,7 +83,7 @@ export function assertNoSymlinkAncestors(baseRoot, targetPath) {
     }
     if (fileExists(checkCur)) {
       const realCheck = fs.realpathSync(checkCur);
-      if (realCheck !== realBase && !realCheck.startsWith(realBase + path.sep)) {
+      if (!isSameOrUnder(realCheck, realBase)) {
         const err = new Error(`Path traversal refused: '${targetPath}' resolves outside repository root via symlink.`);
         err.code = 'OUTSIDE_REPO_PATH';
         throw err;
@@ -368,11 +374,16 @@ export function parseCommandArgv(cmdSpec) {
   return { file: tokens[0], args: tokens.slice(1) };
 }
 
-export function resolveWindowsNodeBin(file, args, cwd, platform = process.platform) {
+export function resolveWindowsNodeBin(file, args, cwd, platform = process.platform, execPath = process.execPath) {
   if (platform !== 'win32') return { file, args };
   const norm = file.replace(/\\/g, '/');
-  if (norm === 'npm' && process.env.npm_execpath && /npm/i.test(path.basename(process.env.npm_execpath)) && fileExists(process.env.npm_execpath)) {
-    return { file: process.execPath, args: [process.env.npm_execpath, ...args] };
+  if (norm === 'npm') {
+    const envNpm = process.env.npm_execpath;
+    if (envNpm && /^npm(?:-cli)?\.c?js$/i.test(path.basename(envNpm)) && fileExists(envNpm)) {
+      return { file: execPath, args: [envNpm, ...args] };
+    }
+    const bundledNpm = path.join(path.dirname(execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    if (fileExists(bundledNpm)) return { file: execPath, args: [bundledNpm, ...args] };
   }
   if (norm.startsWith('./node_modules/.bin/') || norm.startsWith('node_modules/.bin/')) {
     const absBin = path.resolve(cwd || process.cwd(), norm);
@@ -381,7 +392,7 @@ export function resolveWindowsNodeBin(file, args, cwd, platform = process.platfo
       const m = (readFileSafe(cmdShim) || '').match(/"%dp0%\\([^"]+\.[cm]?js)"/i);
       if (m) {
         const jsEntry = path.resolve(path.dirname(cmdShim), m[1].replace(/\\/g, path.sep));
-        if (fileExists(jsEntry)) return { file: process.execPath, args: [jsEntry, ...args] };
+        if (fileExists(jsEntry)) return { file: execPath, args: [jsEntry, ...args] };
       }
     }
   }

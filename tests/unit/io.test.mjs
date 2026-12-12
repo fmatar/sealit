@@ -217,7 +217,20 @@ describe('Ring 0: lib/io.mjs — Safe I/O, Lockfile, .env & Shell-Free Command E
       assert.equal(resolvedNpm.file, process.execPath);
       assert.deepEqual(resolvedNpm.args, [fakeNpm, 'test']);
       process.env.npm_execpath = fakeEntry;
-      assert.deepEqual(resolveWindowsNodeBin('npm', ['test'], winDir, 'win32'), { file: 'npm', args: ['test'] });
+      assert.deepEqual(resolveWindowsNodeBin('npm', ['test'], winDir, 'win32', path.join(winDir, 'node.exe')), { file: 'npm', args: ['test'] });
+      // pnpm.cjs must NOT match npm_execpath; bundled node_modules/npm/bin/npm-cli.js beside execPath resolves when npm_execpath is unset
+      const fakePnpm = path.join(winDir, 'pnpm.cjs');
+      fs.writeFileSync(fakePnpm, 'export {};\n', 'utf8');
+      process.env.npm_execpath = fakePnpm;
+      const bundledNpm = path.join(winDir, 'node_modules/npm/bin/npm-cli.js');
+      fs.mkdirSync(path.dirname(bundledNpm), { recursive: true });
+      fs.writeFileSync(bundledNpm, 'export {};\n', 'utf8');
+      const winNode = path.join(winDir, 'node.exe');
+      const fallbackNpm = resolveWindowsNodeBin('npm', ['test'], winDir, 'win32', winNode);
+      assert.equal(fallbackNpm.file, winNode);
+      assert.deepEqual(fallbackNpm.args, [bundledNpm, 'test']);
+      delete process.env.npm_execpath;
+      assert.deepEqual(resolveWindowsNodeBin('npm', ['run', 'lint'], winDir, 'win32', winNode), { file: winNode, args: [bundledNpm, 'run', 'lint'] });
     } finally {
       if (prevNpmExec === undefined) delete process.env.npm_execpath;
       else process.env.npm_execpath = prevNpmExec;

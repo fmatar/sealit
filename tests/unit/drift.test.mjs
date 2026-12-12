@@ -801,5 +801,25 @@ describe('Ring 1: lib/drift.mjs', () => {
     const delDrift = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
     assert.equal(delDrift.passed, false);
     assert.ok(delDrift.triggers.some((t) => t.type === 'SPEC_DELETED' && t.file === '.github/workflows/sealit-quality-gate.yml'));
+
+    // v0.0.6: decideADR preserves multiline YAML files: block lists and cleanly strips continuation items when replacing --files
+    fs.mkdirSync(path.join(dir, 'docs/adr'), { recursive: true });
+    const mlAdr = path.join(dir, 'docs/adr/ADR-060-multiline.md');
+    fs.writeFileSync(
+      mlAdr,
+      '---\nid: ADR-060\ntitle: Multiline Files\nscope: architectural\nstatus: pending_approval\nticket: "60"\nfiles:\n  - package.json\n  - openapi.yaml\n---\n\n# ADR-060\n',
+      'utf8'
+    );
+    const keepRes = decideADR({ adrId: 'ADR-060', status: 'approve', reviewer: '@arch', reason: 'keep multiline', repoRoot: dir });
+    assert.equal(keepRes.success, true, keepRes.error);
+    const recAfterKeep = listADRs(dir).find((a) => a.id === 'ADR-060');
+    assert.equal(recAfterKeep.status, 'accepted');
+    assert.deepEqual(recAfterKeep.files, ['package.json', 'openapi.yaml']);
+
+    const repRes = decideADR({ adrId: 'ADR-060', status: 'approve', reviewer: '@arch', reason: 'replace files', files: ['PRODUCT.md'], repoRoot: dir });
+    assert.equal(repRes.success, true, repRes.error);
+    const recAfterRep = listADRs(dir).find((a) => a.id === 'ADR-060');
+    assert.equal(recAfterRep.status, 'accepted');
+    assert.deepEqual(recAfterRep.files, ['PRODUCT.md']);
   });
 });

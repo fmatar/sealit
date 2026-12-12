@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.6] - 2026-12-11
+
+### Fixed
+- **Receipt & Base-Branch Binding**: Recorded `baseSha` in `lastGate`, invalidated `lastGate` when `beginSession` changes `baseBranch`, rejected `--base` pointing at current `HEAD` on feature branches, blocked `'docs-only'` `lastGate.mode` from overriding non-doc diffs in `issueGateReceipt`, and bound `baseBranch` into signed Stage 7 receipts so receipts issued against an arbitrary `--base` cannot clear PRs targeting `develop`/`main`.
+- **TypeScript Type-Alias Diff Coverage**: Treated `(export )?type Foo = ...` aliases as non-executable in `isExecutableSourceLine` so pure TypeScript type files no longer fail diff coverage at `0.0%`.
+- **Concurrent `AUDIT_CHAIN.jsonl` Merge Ordering**: Updated `mergeAuditChainFiles` to preserve `theirs` prefix when back-merging `develop`/`main`/`master` into a feature branch (and allowed `reindexAuditChain` to re-order complete non-truncated ledgers onto base).
+- **Windows Direct `npm` & Drive-Letter Handling**: Resolved bundled `node_modules/npm/bin/npm-cli.js` beside `process.execPath` when `npm_execpath` is unset, prevented `pnpm.cjs` from matching `npm_execpath`, and made `assertNoSymlinkAncestors` drive-letter case-insensitive on `win32`.
+- **Multiline YAML `files:` in `decideADR`**: Preserved multiline `- file` block lists in ADR frontmatter and cleanly stripped continuation list lines when replacing `files:` without corrupting `status:`.
+- **Faster Stryker Mutation Runs**: Sorted `mutantRun` tests fastest-first and capped secondary fallback coverage per mutant to the fastest 2 covering secondary tests in `stryker-node-runner.mjs`.
+
 ## [0.0.5] - 2026-12-11
 
 ### Security

@@ -225,4 +225,48 @@ describe('Ring 1: lib/ledger.mjs — Concurrent-PR Audit Reindex & 3-Way Git Mer
       assert.match(badRes.error, /expected JSON object/i);
     }
   });
+
+  it('v0.0.6: mergeAuditChainFiles preserves protected branch prefix when back-merging develop into a feature branch and reindexAuditChain recovers reordered ledgers', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-merge-v006-'));
+    cleanups.push(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+    const baseRepo = createTempGitRepo();
+    cleanups.push(baseRepo.cleanup);
+    appendAuditRecord({ event: 'ADR_CREATED', metadata: { id: 'ADR-001' }, repoRoot: baseRepo.dir });
+    const baseText = fs.readFileSync(path.join(baseRepo.dir, AUDIT_LEDGER_FILE), 'utf8');
+
+    const oursRepo = createTempGitRepo();
+    cleanups.push(oursRepo.cleanup);
+    fs.mkdirSync(path.join(oursRepo.dir, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(oursRepo.dir, AUDIT_LEDGER_FILE), baseText, 'utf8');
+    appendAuditRecord({ event: 'ADR_CREATED', metadata: { id: 'ADR-FEAT' }, repoRoot: oursRepo.dir });
+
+    const theirsRepo = createTempGitRepo();
+    cleanups.push(theirsRepo.cleanup);
+    fs.mkdirSync(path.join(theirsRepo.dir, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(theirsRepo.dir, AUDIT_LEDGER_FILE), baseText, 'utf8');
+    appendAuditRecord({ event: 'ADR_CREATED', metadata: { id: 'ADR-DEV' }, repoRoot: theirsRepo.dir });
+
+    const baseFile = path.join(tmp, 'base.jsonl');
+    const oursFile = path.join(tmp, 'ours.jsonl');
+    const theirsFile = path.join(tmp, 'theirs.jsonl');
+    fs.writeFileSync(baseFile, baseText, 'utf8');
+    fs.writeFileSync(oursFile, fs.readFileSync(path.join(oursRepo.dir, AUDIT_LEDGER_FILE), 'utf8'), 'utf8');
+    fs.writeFileSync(theirsFile, fs.readFileSync(path.join(theirsRepo.dir, AUDIT_LEDGER_FILE), 'utf8'), 'utf8');
+
+    // Simulating `git merge origin/develop` into feature branch: theirs (develop) prefix is preserved strictly!
+    const prevReflog = process.env.GIT_REFLOG_ACTION;
+    process.env.GIT_REFLOG_ACTION = 'merge origin/develop';
+    try {
+      const merged = mergeAuditChainFiles({ basePath: baseFile, oursPath: oursFile, theirsPath: theirsFile });
+      assert.equal(merged.success, true, merged.error);
+      const chain = verifyAuditChainContent(fs.readFileSync(oursFile, 'utf8'));
+      assert.equal(chain.valid, true);
+      assert.equal(chain.records[1].metadata.id, 'ADR-DEV');
+      assert.equal(chain.records[2].metadata.id, 'ADR-FEAT');
+    } finally {
+      if (prevReflog === undefined) delete process.env.GIT_REFLOG_ACTION;
+      else process.env.GIT_REFLOG_ACTION = prevReflog;
+    }
+  });
 });
