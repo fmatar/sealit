@@ -291,6 +291,17 @@ export function resolveActiveExemptions(exemptions = []) {
   return { activeSet, warnings };
 }
 
+function globSegmentToRegex(seg) {
+  return seg
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*\//g, '\0D\0')
+    .replace(/\*\*/g, '\0G\0')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\?/g, '[^/]')
+    .replace(/\0D\0/g, '(?:.+/)?')
+    .replace(/\0G\0/g, '.*');
+}
+
 export function matchesMutatePatterns(relFile, patterns) {
   let matched = false;
   for (const raw of patterns) {
@@ -298,20 +309,12 @@ export function matchesMutatePatterns(relFile, patterns) {
     const clean = (neg ? raw.slice(1) : raw).replace(/\\/g, '/').replace(/^\.\//, '').replace(/:\d+(?:-\d+)?$/, '');
     const braces = [];
     const withPlaceholders = clean.replace(/\{([^{}]+)\}/g, (_, g) => {
-      const idx = braces.push(g.split(',').map((s) => s.replace(/[.+^${}()|[\]\\]/g, '\\$&')).join('|')) - 1;
+      const idx = braces.push(g.split(',').map(globSegmentToRegex).join('|')) - 1;
       return `\0B${idx}\0`;
     });
     const re = new RegExp(
       '^' +
-        withPlaceholders
-          .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-          .replace(/\*\*\//g, '\0D\0')
-          .replace(/\*\*/g, '\0G\0')
-          .replace(/\*/g, '[^/]*')
-          .replace(/\?/g, '[^/]')
-          .replace(/\0D\0/g, '(?:.+/)?')
-          .replace(/\0G\0/g, '.*')
-          .replace(/\0B(\d+)\0/g, (_, idx) => `(?:${braces[Number(idx)]})`) +
+        globSegmentToRegex(withPlaceholders).replace(/\0B(\d+)\0/g, (_, idx) => `(?:${braces[Number(idx)]})`) +
         '$'
     );
     if (re.test(relFile)) matched = !neg;
@@ -334,19 +337,30 @@ export function addExemption({ id, file, reason, repoRoot = '.' } = {}) {
     throw new Error('Exemption requires a reason of at least 5 characters.');
   }
   if (!STABLE_MUTANT_ID_RE.test(cleanId)) {
-    const repPath = path.resolve(repoRoot, 'reports/mutation/mutation.json');
-    if (fileExists(repPath)) {
+    const modDirs = new Set(['.']);
+    try {
+      const { config } = loadConfig(repoRoot);
+      for (const m of config?.modules || []) {
+        const d = String(m?.path || '.').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '') || '.';
+        modDirs.add(d);
+      }
+    } catch {}
+    for (const modDir of modDirs) {
+      const repPath = path.resolve(repoRoot, modDir === '.' ? 'reports/mutation/mutation.json' : `${modDir}/reports/mutation/mutation.json`);
+      if (!fileExists(repPath)) continue;
       try {
         const rep = JSON.parse(fs.readFileSync(repPath, 'utf8'));
         for (const [rawFile, fileObj] of Object.entries(rep?.files || {})) {
           const normRep = rawFile.replace(/\\/g, '/').replace(/^\.\//, '');
-          if (normRep === cleanFile || (path.isAbsolute(rawFile) && normRep.endsWith(`/${cleanFile}`))) {
+          const modPrefixed = modDir === '.' ? normRep : `${modDir}/${normRep}`;
+          if (normRep === cleanFile || modPrefixed === cleanFile || (path.isAbsolute(rawFile) && normRep.endsWith(`/${cleanFile}`))) {
             const hit = (fileObj?.mutants || []).find((m) => String(m.id) === cleanId);
             const derived = hit ? formatMutantIdentity(hit) : null;
             if (derived) { cleanId = derived; break; }
           }
         }
       } catch {}
+      if (STABLE_MUTANT_ID_RE.test(cleanId)) break;
     }
     if (!STABLE_MUTANT_ID_RE.test(cleanId)) {
       throw new Error(`Exemption id '${cleanId}' must match '<mutatorName>@<line>:<col>#<sha256[0:8]>'.`);
@@ -373,7 +387,7 @@ export function addExemption({ id, file, reason, repoRoot = '.' } = {}) {
   });
 }
 
-function stableJson(val) {
+export function stableJson(val) {
   if (val === null || val === undefined || typeof val !== 'object') return JSON.stringify(val ?? null);
   if (Array.isArray(val)) return `[${val.map(stableJson).join(',')}]`;
   return `{${Object.keys(val).sort().map((k) => `${JSON.stringify(k)}:${stableJson(val[k])}`).join(',')}}`;
@@ -452,7 +466,7 @@ function mergeStrykerPolicy(baseParsed, headParsed, relPath, addTrigger) {
 }
 
 export function isVendoredEnginePath(relPath = '') {
-  return String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '').startsWith('.agent/scripts/');
+  return String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase().startsWith('.agent/scripts/');
 }
 
 export const ENGINE_OWNER_NAMES = Object.freeze(new Set(['@sealit/cli', 'sealit', '@fmatar/sealit', '@fmatar/agentic-sdlc']));
@@ -627,25 +641,34 @@ export function loadEffectivePolicy({ repoRoot = '.', baseSha = null, headSha = 
   const WORKFLOW_GOV_RE = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
   for (const p of diffPaths) {
     const normP = String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
-    if (normP === '.agent/allowed_signers' || WORKFLOW_GOV_RE.test(normP) || (!isOwner && isVendoredEnginePath(normP))) addTrigger(normP);
+    if (normP.toLowerCase() === '.agent/allowed_signers' || WORKFLOW_GOV_RE.test(normP) || (!isOwner && isVendoredEnginePath(normP))) addTrigger(normP);
   }
 
   // Flag GATE_POLICY_DRIFT when any package.json script (or pre/post lifecycle hook / transitive sub-script) invoked by gate commands is mutated
   const PM_NAMES = new Set(['npm', 'pnpm', 'yarn', 'bun']);
   const PM_NON_SCRIPT_SUBS = new Set(['install', 'ci', 'i', 'add', 'remove', 'exec', 'dlx', 'x', 'create', 'init', 'publish', 'pack', 'audit', 'config', 'version', 'cache', 'why', 'list', 'ls']);
+  const PM_VALUE_FLAGS = new Set(['--prefix', '-C', '--dir', '--cwd', '--filter', '-F', '--workspace', '-w', '--loglevel', '--userconfig', '--cache', '--registry', '--config', '--env-file']);
+  const skipPmFlags = (tokens, start) => {
+    let j = start;
+    while (j < tokens.length && tokens[j].startsWith('-')) {
+      const fl = tokens[j];
+      if (fl === '--') { j++; break; }
+      j += PM_VALUE_FLAGS.has(fl) && !fl.includes('=') ? 2 : 1;
+    }
+    return j;
+  };
   const extractPmScripts = (tokens) => {
     const found = new Set();
     for (let i = 0; i < tokens.length; i++) {
       const pm = path.posix.basename(String(tokens[i] || '').replace(/\\/g, '/')).toLowerCase().replace(/\.(?:cmd|exe)$/i, '');
       if (!PM_NAMES.has(pm)) continue;
-      let j = i + 1;
-      while (j < tokens.length && tokens[j].startsWith('-')) j++;
+      const j = skipPmFlags(tokens, i + 1);
       const sub = tokens[j];
       if (!sub) continue;
       if ((sub === 'test' || sub === 't' || sub === 'tst') && pm !== 'bun') found.add('test');
       else if (sub === 'run' || sub === 'run-script') {
-        const s = tokens.slice(j + 1).find((a) => a && !a.startsWith('-'));
-        if (s) found.add(s);
+        const k = skipPmFlags(tokens, j + 1);
+        if (tokens[k]) found.add(tokens[k]);
       } else if ((pm === 'yarn' || pm === 'pnpm') && !PM_NON_SCRIPT_SUBS.has(sub)) {
         found.add(sub);
       }
@@ -691,10 +714,11 @@ export function loadEffectivePolicy({ repoRoot = '.', baseSha = null, headSha = 
         }
         for (const body of [bPkg.value.scripts?.[s], hPkg.value.scripts?.[s]]) {
           if (typeof body !== 'string') continue;
-          const mAll = body.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+(?:-[A-Za-z0-9-]+\s+)*(?:(?:run|run-script)\s+(?:-[A-Za-z0-9-]+\s+)*)?([A-Za-z0-9:_][A-Za-z0-9:._-]*)/g);
-          for (const m of mAll) {
-            const sub = m[1] === 't' || m[1] === 'tst' ? 'test' : m[1];
-            if (sub && !PM_NON_SCRIPT_SUBS.has(sub) && !watched.has(sub)) queue.push(sub);
+          for (const seg of body.split(/&&|\|\||[;\r\n|]+/)) {
+            const segTokens = (seg.match(/(?:"[^"]*"|'[^']*'|[^\s"']+)+/g) || []).map((t) => t.replace(/^(['"])(.*)\1$/, '$2'));
+            for (const sub of extractPmScripts(segTokens)) {
+              if (!watched.has(sub)) queue.push(sub);
+            }
           }
         }
       }

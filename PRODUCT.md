@@ -54,4 +54,5 @@ Open-source Alignment and Proof Kernel for AI coding agents (`Antigravity`, `Cla
 | ADR-030 | v0.0.3 14-Module Kernel, Hook Chaining, Audit Reindex, Polyglot Mutation & CI, and SSHSIG Dogfooding | `architectural` | `accepted` | L-20 | CAP-01, CAP-02, CAP-04, CAP-05, CAP-06, ADR-028 |
 | ADR-031 | v0.0.4 Historical SSHSIG Trust Anchor, Tamper-Safe Stryker CI Cache, and 16-Module Kernel | `architectural` | `accepted` | L-21 | CAP-01, CAP-02, CAP-03, CAP-05, CAP-06, ADR-030 |
 | ADR-033 | v0.0.5 Security Bypass Closures, Adoption Hardening, and Polyglot Parser Fixes | `architectural` | `accepted` | L-22 | CAP-01, CAP-02, CAP-03, CAP-04, CAP-05, CAP-06, ADR-031 |
+| ADR-034 | Harden CI Receipt Verifier Isolation and Remove Untrusted PR Fallback | `architectural` | `accepted` | L-24 | None |
 <!-- ADR_INDEX_END -->

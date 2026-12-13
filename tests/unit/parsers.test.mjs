@@ -577,5 +577,48 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
     assert.equal(customIgn.ignored, 3, 'trusted ignoreStatic & matching excludedMutations pass while custom/mismatched/spoofed ignored mutants fail closed');
     const strictIgn = parseMutationReport(mutDir, { path: '.', thresholds: { mutationScore: 50 } }, { targets: ['src/calc.mjs:1-3'], strykerConfig: { ignoreStatic: false } });
     assert.equal(strictIgn.ignored, 5, 'without base ignoreStatic/excludedMutations all 5 ignored mutants fail closed');
+
+    // Bug 11: pytest test_*.py/conftest.py, root tool configs excluded from trackable sources, executable line edge cases, and LCOV file:/// URI
+    assert.equal(isTestFilePath('pkg/test_auth.py'), true);
+    assert.equal(isTestFilePath('conftest.py'), true);
+    assert.equal(isTestFilePath('pkg/conftest.py'), true);
+    assert.equal(isTrackableSourceFile('vitest.config.ts'), false);
+    assert.equal(isTrackableSourceFile('packages/web/eslint.config.mjs'), false);
+    assert.equal(isTrackableSourceFile('stryker.config.js'), false);
+    assert.equal(isTrackableSourceFile('src/config.ts'), true);
+
+    const execDir = setupBranchWithFile(
+      'src/edge.mjs',
+      [
+        'export function f(x) {',
+        '  switch (x) {',
+        '    default: return x;',
+        '  }',
+        '}',
+        'outer: break;',
+        'import("./side-effect.js");',
+        'const ptr = 1;',
+        '*ptr = 42;'
+      ].join('\n') + '\n'
+    );
+    fs.mkdirSync(path.join(execDir, 'coverage'), { recursive: true });
+    const absEdge = path.join(execDir, 'src/edge.mjs').replace(/\\/g, '/');
+    const fileUri = `file://${absEdge.startsWith('/') ? '' : '/'}${absEdge}`;
+    fs.writeFileSync(
+      path.join(execDir, 'coverage/lcov.info'),
+      `SF:${fileUri}\nDA:1,1\nDA:2,1\nDA:3,0\nDA:6,0\nDA:7,0\nDA:8,1\nDA:9,0\nLF:7\nLH:3\nend_of_record\n`,
+      'utf8'
+    );
+    const execCov = parseCoverageReport(execDir, { name: 'js', path: '.', commands: { coverageFile: 'coverage/lcov.info' }, thresholds: { diffCoverage: 85 } });
+    assert.equal(execCov.passed, false);
+    assert.ok(execCov.diffLineCoverage > 40 && execCov.diffLineCoverage < 45, `LCOV file:/// URI should match ~42.86%, got ${execCov.diffLineCoverage}`);
+
+    // Unreported file with only default:/labeled break/dynamic import/pointer deref must score 0% (all executable, not 100%)
+    const unrepDir = setupBranchWithFile('src/unrep.mjs', 'default: return x;\nouter: break;\nimport("./side-effect.js");\n*ptr = 42;\n');
+    fs.mkdirSync(path.join(unrepDir, 'coverage'), { recursive: true });
+    fs.writeFileSync(path.join(unrepDir, 'coverage/lcov.info'), 'SF:src/other.mjs\nDA:1,1\nLF:1\nLH:1\nend_of_record\n', 'utf8');
+    const unrepCov = parseCoverageReport(unrepDir, { name: 'js', path: '.', commands: { coverageFile: 'coverage/lcov.info' }, thresholds: { diffCoverage: 85 } });
+    assert.equal(unrepCov.passed, false);
+    assert.equal(unrepCov.diffLineCoverage, 0);
   });
 });

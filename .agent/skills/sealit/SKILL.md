@@ -1,6 +1,6 @@
 ---
 name: sealit
-description: "Direct 1:1 router for explicit /sealit CLI subcommands (init, doctor, config, skill-audit, begin, status, drift, adr, test, coverage, mutation, exemption, gate, review, pr-body, receipt, verify, audit, end)."
+description: "1:1 router for /sealit CLI commands: init, doctor, config, hooks, protect, ci-workflow, skill-audit, begin, status, drift, adr, test, coverage, mutation, exemption, gate, review, pr-body, receipt, verify, audit, end."
 disable-model-invocation: true
 ---
 
@@ -23,8 +23,11 @@ Check whether `.agent/sealit-config.json` exists in the repository:
 | `/sealit doctor` | `node .agent/scripts/sealit-engine.mjs doctor` |
 | `/sealit doctor fix` | `node .agent/scripts/sealit-engine.mjs doctor --fix` |
 | `/sealit config check` | `node .agent/scripts/sealit-engine.mjs config check` |
+| `/sealit hooks install` | `node .agent/scripts/sealit-engine.mjs hooks install` |
+| `/sealit protect [branches...]` | `node .agent/scripts/sealit-engine.mjs protect [branches...] [--approvals <n>] [--no-admins]` |
+| `/sealit ci-workflow [--force]` | `node .agent/scripts/sealit-engine.mjs ci-workflow [--force]` |
 | `/sealit skill-audit` | `node .agent/scripts/sealit-engine.mjs skill-audit` |
-| `/sealit begin <#id-or-title>` | `node .agent/scripts/sealit-engine.mjs begin --issue <id> --checkout` (supports `--base <branch>` and `--worktree <dir>`) |
+| `/sealit begin <#id-or-title>` | `node .agent/scripts/sealit-engine.mjs begin --checkout` (`--issue <id>` or `--title "<desc>"`; supports `--base <branch>`, `--worktree <dir>`) |
 | `/sealit status` | `node .agent/scripts/sealit-engine.mjs status` |
 | `/sealit drift` | `node .agent/scripts/sealit-engine.mjs drift` |
 | `/sealit adr <create\|list\|decide>` | `node .agent/scripts/sealit-engine.mjs adr <subcommand> [flags]` |
@@ -38,14 +41,15 @@ Check whether `.agent/sealit-config.json` exists in the repository:
 | `/sealit receipt` | `node .agent/scripts/sealit-engine.mjs receipt` |
 | `/sealit verify` | `node .agent/scripts/sealit-engine.mjs verify` |
 | `/sealit audit <verify\|reindex>` | `node .agent/scripts/sealit-engine.mjs audit <verify\|reindex\|merge-driver> [flags]` |
-| `/sealit end` | `node .agent/scripts/sealit-engine.mjs end --issue <id>` |
+| `/sealit end [id]` | `node .agent/scripts/sealit-engine.mjs end [--issue <id>]` |
 
-## CI Signing Key Walkthrough (`init` / `doctor`)
-First-time local `sealit init` automatically generates an untracked `0600` `.agent/.receipt-key`; upload it as secret `SEALIT_RECEIPT_KEY` in your CI provider (e.g., `tr -d '\r\n' < .agent/.receipt-key | gh secret set SEALIT_RECEIPT_KEY` on GitHub Actions, or masked CI/CD variable `SEALIT_RECEIPT_KEY` on GitLab/Bitbucket). On an already-adopted repository where `doctor` reports `Receipt Key: none`, ask the teammate to load the team's shared `SEALIT_RECEIPT_KEY` (into `.agent/.receipt-key` or `.env`) rather than overwriting the repository secret. Never print or log the key value in chat.
+## Receipt Signing Walkthrough (`init` / `doctor`)
+- **OpenSSH `SSHSIG` (recommended, zero shared CI secret)**: Commit team public keys in `.agent/allowed_signers` (`@handle ssh-ed25519 ...`) via an accepted architectural ADR, and sign locally with `SEALIT_SIGNING_KEY` or `git config gpg.format ssh && git config user.signingkey <path>`. CI verifies directly against `origin/<base>:.agent/allowed_signers`.
+- **`HMAC-SHA256` (default bootstrap)**: First-time local `sealit init` generates an untracked `0600` `.agent/.receipt-key`; upload it as CI secret `SEALIT_RECEIPT_KEY` (e.g., `tr -d '\r\n' < .agent/.receipt-key | gh secret set SEALIT_RECEIPT_KEY` on GitHub Actions, or masked variable `SEALIT_RECEIPT_KEY` on GitLab/Bitbucket). On an already-adopted repo where `doctor` reports `Receipt Key: none`, load the team's shared `SEALIT_RECEIPT_KEY` into `.agent/.receipt-key` or `.env` rather than overwriting the CI secret. Never print or log key material in chat.
 
 ## Confirm with user before
-- Running `doctor --fix` when the user only asked for a read-only check, or running `init --global`.
-- Approving an ADR (`adr decide --status approve`).
+- Running `doctor --fix` when only a read-only check was requested, `init --global`, `init --force`, `ci-workflow --force`, or `protect` (modifies remote GitHub branch protection).
+- Approving an ADR (`adr decide --status approve`), adding a mutant exemption (`exemption add`), or signing an approving merge receipt (`receipt` / `review record --verdict approve`).
 
 ## Done when
 The mapped `sealit-engine.mjs` command exits `0` and its output is reported concisely.

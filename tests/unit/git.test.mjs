@@ -169,7 +169,9 @@ describe('Ring 0: lib/git.mjs', () => {
     cleanups.push(cleanup);
 
     const prevBaseRef = process.env.GITHUB_BASE_REF;
+    const prevGhActions = process.env.GITHUB_ACTIONS;
     delete process.env.GITHUB_BASE_REF;
+    delete process.env.GITHUB_ACTIONS;
     try {
       git(dir, 'checkout', '-q', '-b', 'feat/a', 'develop');
       assert.equal(hasDevelopBranch(dir), true);
@@ -177,10 +179,14 @@ describe('Ring 0: lib/git.mjs', () => {
       assert.equal(resolveDefaultBaseBranch(dir), 'develop');
       assert.equal(resolveEffectiveDiffBase(null, dir), 'develop');
 
-      // GITHUB_BASE_REF=main overrides default develop on feature branch
+      // Bug 4: stray local GITHUB_BASE_REF without GITHUB_ACTIONS=true MUST be ignored
       process.env.GITHUB_BASE_REF = 'main';
+      assert.equal(resolveEffectiveDiffBase(null, dir), 'develop');
+      // GITHUB_BASE_REF=main overrides default develop on feature branch only inside GitHub Actions
+      process.env.GITHUB_ACTIONS = 'true';
       assert.equal(resolveEffectiveDiffBase(null, dir), 'main');
       delete process.env.GITHUB_BASE_REF;
+      delete process.env.GITHUB_ACTIONS;
 
       // Checked-out develop compares against main
       git(dir, 'checkout', '-q', 'develop');
@@ -209,6 +215,8 @@ describe('Ring 0: lib/git.mjs', () => {
     } finally {
       if (prevBaseRef === undefined) delete process.env.GITHUB_BASE_REF;
       else process.env.GITHUB_BASE_REF = prevBaseRef;
+      if (prevGhActions === undefined) delete process.env.GITHUB_ACTIONS;
+      else process.env.GITHUB_ACTIONS = prevGhActions;
     }
 
     // Symlink inside repo escaping repoRoot is blocked by resolveInsideRepo
@@ -223,17 +231,21 @@ describe('Ring 0: lib/git.mjs', () => {
     cleanups.push(cleanup);
 
     const envKeys = [
+      'GITHUB_ACTIONS',
       'GITHUB_BASE_REF',
       'GITHUB_REF_NAME',
       'GITHUB_REF',
       'GITHUB_REF_TYPE',
+      'GITLAB_CI',
       'CI_MERGE_REQUEST_TARGET_BRANCH_NAME',
       'CI_MERGE_REQUEST_SOURCE_BRANCH_NAME',
       'CI_COMMIT_BRANCH',
       'CI_COMMIT_REF_NAME',
       'CI_COMMIT_TAG',
+      'BITBUCKET_BUILD_NUMBER',
       'BITBUCKET_PR_DESTINATION_BRANCH',
       'BITBUCKET_BRANCH',
+      'TF_BUILD',
       'SYSTEM_PULLREQUEST_TARGETBRANCH',
       'SYSTEM_PULLREQUEST_SOURCEBRANCH',
       'BUILD_SOURCEBRANCH',
@@ -246,45 +258,59 @@ describe('Ring 0: lib/git.mjs', () => {
       git(dir, 'checkout', '-q', '-b', 'feat/gitlab-mr', 'develop');
       assert.equal(resolveEffectiveDiffBase(null, dir), 'develop');
 
-      // GitLab MR targeting main
+      // GitLab MR targeting main (ignored without GITLAB_CI=true)
       process.env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME = 'main';
+      assert.equal(resolveEffectiveDiffBase(null, dir), 'develop');
+      process.env.GITLAB_CI = 'true';
       assert.equal(resolveEffectiveDiffBase(null, dir), 'main');
       delete process.env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME;
+      delete process.env.GITLAB_CI;
 
-      // Bitbucket PR targeting main
+      // Bitbucket PR targeting main (ignored without BITBUCKET_BUILD_NUMBER)
       process.env.BITBUCKET_PR_DESTINATION_BRANCH = 'main';
+      assert.equal(resolveEffectiveDiffBase(null, dir), 'develop');
+      process.env.BITBUCKET_BUILD_NUMBER = '42';
       assert.equal(resolveEffectiveDiffBase(null, dir), 'main');
       delete process.env.BITBUCKET_PR_DESTINATION_BRANCH;
+      delete process.env.BITBUCKET_BUILD_NUMBER;
 
-      // Azure DevOps PR targeting whitespace-padded refs/heads/main (trims before stripping refs/heads/)
+      // Azure DevOps PR targeting whitespace-padded refs/heads/main (ignored without TF_BUILD)
       process.env.SYSTEM_PULLREQUEST_TARGETBRANCH = '  refs/heads/main  ';
+      assert.equal(resolveEffectiveDiffBase(null, dir), 'develop');
+      process.env.TF_BUILD = 'True';
       assert.equal(resolveEffectiveDiffBase(null, dir), 'main');
       delete process.env.SYSTEM_PULLREQUEST_TARGETBRANCH;
+      delete process.env.TF_BUILD;
 
       // Rejects non-branch refs/* and leading '-' flags in target branch env vars
+      process.env.GITHUB_ACTIONS = 'true';
       for (const badTarget of ['refs/tags/v1', '-oProxyCommand=bad']) {
         process.env.GITHUB_BASE_REF = badTarget;
         assert.equal(resolveEffectiveDiffBase(null, dir), 'develop');
         delete process.env.GITHUB_BASE_REF;
       }
+      delete process.env.GITHUB_ACTIONS;
 
       // Detached HEAD on GitHub/GitLab/Azure branch pipelines for develop compares against main
       git(dir, 'checkout', '-q', '--detach', 'develop');
-      for (const [k, v] of [
-        ['GITHUB_REF', 'refs/heads/develop'],
-        ['GITHUB_REF_NAME', 'develop'],
-        ['CI_MERGE_REQUEST_SOURCE_BRANCH_NAME', 'develop'],
-        ['CI_COMMIT_BRANCH', 'develop'],
-        ['CI_COMMIT_REF_NAME', 'develop'],
-        ['SYSTEM_PULLREQUEST_SOURCEBRANCH', 'refs/heads/develop'],
-        ['BUILD_SOURCEBRANCH', 'refs/heads/develop']
+      for (const [marker, mVal, k, v] of [
+        ['GITHUB_ACTIONS', 'true', 'GITHUB_REF', 'refs/heads/develop'],
+        ['GITHUB_ACTIONS', 'true', 'GITHUB_REF_NAME', 'develop'],
+        ['GITLAB_CI', 'true', 'CI_MERGE_REQUEST_SOURCE_BRANCH_NAME', 'develop'],
+        ['GITLAB_CI', 'true', 'CI_COMMIT_BRANCH', 'develop'],
+        ['GITLAB_CI', 'true', 'CI_COMMIT_REF_NAME', 'develop'],
+        ['TF_BUILD', 'True', 'SYSTEM_PULLREQUEST_SOURCEBRANCH', 'refs/heads/develop'],
+        ['TF_BUILD', 'True', 'BUILD_SOURCEBRANCH', 'refs/heads/develop']
       ]) {
+        process.env[marker] = mVal;
         process.env[k] = v;
         assert.equal(resolveEffectiveDiffBase(null, dir), 'main', `Expected ${k}=${v} to resolve base 'main'`);
         delete process.env[k];
+        delete process.env[marker];
       }
 
       // GitHub tag/PR refs do NOT spoof branch 'develop' even when GITHUB_REF_NAME='develop' or '12/merge'
+      process.env.GITHUB_ACTIONS = 'true';
       process.env.GITHUB_REF = 'refs/tags/develop';
       process.env.GITHUB_REF_NAME = 'develop';
       assert.equal(resolveEffectiveDiffBase(null, dir), 'develop');
@@ -302,20 +328,25 @@ describe('Ring 0: lib/git.mjs', () => {
       assert.equal(resolveEffectiveDiffBase(null, dir), 'develop');
       delete process.env.GITHUB_REF;
       delete process.env.GITHUB_REF_NAME;
+      delete process.env.GITHUB_ACTIONS;
 
       // GitLab tag pipeline with CI_COMMIT_TAG='develop' + CI_COMMIT_REF_NAME='develop' does NOT spoof 'develop'
+      process.env.GITLAB_CI = 'true';
       process.env.CI_COMMIT_TAG = 'develop';
       process.env.CI_COMMIT_REF_NAME = 'develop';
       assert.equal(resolveEffectiveDiffBase(null, dir), 'develop');
       delete process.env.CI_COMMIT_TAG;
       delete process.env.CI_COMMIT_REF_NAME;
+      delete process.env.GITLAB_CI;
 
       // Azure slash branch 'feat/develop' has BUILD_SOURCEBRANCHNAME='develop' — full BUILD_SOURCEBRANCH prevents spoofing
+      process.env.TF_BUILD = 'True';
       process.env.BUILD_SOURCEBRANCH = 'refs/heads/feat/develop';
       process.env.BUILD_SOURCEBRANCHNAME = 'develop';
       assert.equal(resolveEffectiveDiffBase(null, dir), 'develop');
       delete process.env.BUILD_SOURCEBRANCH;
       delete process.env.BUILD_SOURCEBRANCHNAME;
+      delete process.env.TF_BUILD;
 
       // Detached HEAD on a newly branched 'feat/aligned' still at develop tip returns 0-commit range (not develop~1..develop)
       fs.writeFileSync(path.join(dir, 'dev-extra.txt'), 'dev\n', 'utf8');
@@ -323,6 +354,7 @@ describe('Ring 0: lib/git.mjs', () => {
       git(dir, 'add', 'dev-extra.txt');
       git(dir, 'commit', '-q', '-m', 'chore: advance develop');
       git(dir, 'checkout', '-q', '--detach', 'develop');
+      process.env.BITBUCKET_BUILD_NUMBER = '43';
       process.env.BITBUCKET_BRANCH = 'feat/aligned';
       const alignedFeatRange = resolveRange({ repoRoot: dir });
       assert.equal(alignedFeatRange.baseSha, alignedFeatRange.headSha);
@@ -342,6 +374,7 @@ describe('Ring 0: lib/git.mjs', () => {
       process.env.BITBUCKET_PR_DESTINATION_BRANCH = 'main';
       const prAtBaseRange = resolveRange({ repoRoot: dir });
       assert.equal(prAtBaseRange.baseSha, prAtBaseRange.headSha);
+      delete process.env.BITBUCKET_BUILD_NUMBER;
     } finally {
       for (const k of envKeys) {
         if (saved[k] === undefined) delete process.env[k];
@@ -587,6 +620,8 @@ describe('Ring 0: lib/git.mjs', () => {
     const prMergeSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
 
     const prevBaseRef = process.env.GITHUB_BASE_REF;
+    const prevGhActions = process.env.GITHUB_ACTIONS;
+    process.env.GITHUB_ACTIONS = 'true';
     process.env.GITHUB_BASE_REF = 'develop';
     try {
       const ciRange = resolveRange({ repoRoot: dir });
@@ -597,6 +632,8 @@ describe('Ring 0: lib/git.mjs', () => {
     } finally {
       if (prevBaseRef === undefined) delete process.env.GITHUB_BASE_REF;
       else process.env.GITHUB_BASE_REF = prevBaseRef;
+      if (prevGhActions === undefined) delete process.env.GITHUB_ACTIONS;
+      else process.env.GITHUB_ACTIONS = prevGhActions;
     }
 
     // readBlobs handles UTF-8 multi-byte chars, missing blobs, tree objects, and external 160000 gitlink (<oid> submodule) cleanly

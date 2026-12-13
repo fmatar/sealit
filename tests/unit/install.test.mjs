@@ -571,8 +571,13 @@ describe('Ring 2: lib/install.mjs', () => {
     fs.mkdirSync(path.join(custom.dir, '.claude'), { recursive: true });
     const customRaw = JSON.stringify({ permissions: { allow: ['Bash(npm test)'] } });
     fs.writeFileSync(path.join(custom.dir, '.claude/settings.json'), customRaw, 'utf8');
-    await installFramework({ targetDir: custom.dir, sourceRoot: src.srcDir, agents: ['claude'], yes: true });
+    const customRes = await installFramework({ targetDir: custom.dir, sourceRoot: src.srcDir, agents: ['claude'], yes: true });
     assert.equal(fs.readFileSync(path.join(custom.dir, '.claude/settings.json'), 'utf8'), customRaw);
+    // Bug 16: warning lists missing permissions.deny rules without advising destructive init --force
+    const denyWarn = customRes.warnings.find((w) => w.includes('permissions.deny'));
+    assert.ok(denyWarn, JSON.stringify(customRes.warnings));
+    assert.equal(denyWarn.includes('--force'), false, denyWarn);
+    assert.ok(denyWarn.includes('Read(.env)'), denyWarn);
 
     // Symlinked settings pointing OUTSIDE the root (home-manager / shared dotfiles) are never unlinked or rewritten
     const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-outside-settings-'));
@@ -1067,6 +1072,10 @@ describe('Ring 2: lib/install.mjs', () => {
       assert.equal(gRes.success, true);
       assert.ok(fs.existsSync(path.join(fakeHome, '.sealit/skills/sealit/SKILL.md')));
       assert.ok(gRes.warnings.some((w) => /unknown-agent/.test(w)));
+      // Bug 15: --global writes global engine path into ~/.claude/CLAUDE.md (not repo-local .agent/scripts)
+      const globalClaudeMd = fs.readFileSync(path.join(fakeHome, '.claude/CLAUDE.md'), 'utf8');
+      assert.ok(globalClaudeMd.includes(path.join(fakeHome, '.sealit', 'scripts', 'sealit-engine.mjs')));
+      assert.equal(globalClaudeMd.includes('.agent/scripts/sealit-engine.mjs'), false);
 
       // Local install includes .worktrees/ in .gitignore and .env in Claude deny rules
       const locRes = await installFramework({ targetDir: dir, sourceRoot: src.srcDir, agents: ['claude'], yes: true });
@@ -1089,6 +1098,23 @@ describe('Ring 2: lib/install.mjs', () => {
         assert.equal(doc.passed, false);
         fs.chmodSync(path.join(dir, '.agent/.receipt-key'), 0o600);
       }
+
+      // Bug 17: doctor --fix refreshes .cursor/rules/sealit.mdc and doctor fails on invalid .archlens/policy.json
+      fs.mkdirSync(path.join(dir, '.cursor/rules'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, '.cursor/rules/sealit.mdc'),
+        '---\ndescription: "Sealit"\nalwaysApply: true\n---\n\n<!-- SEALIT-RULES:START -->\nOLD RULES\n<!-- SEALIT-RULES:END -->\n',
+        'utf8'
+      );
+      runDoctor({ repoRoot: dir, fix: true });
+      assert.match(fs.readFileSync(path.join(dir, '.cursor/rules/sealit.mdc'), 'utf8'), /Sealit Alignment \+ Proof Kernel Rules/);
+
+      const savedPolicy = fs.readFileSync(path.join(dir, '.archlens/policy.json'), 'utf8');
+      fs.writeFileSync(path.join(dir, '.archlens/policy.json'), '{broken json', 'utf8');
+      const badPolDoc = runDoctor({ repoRoot: dir });
+      assert.equal(badPolDoc.policyOk, false);
+      assert.equal(badPolDoc.passed, false);
+      fs.writeFileSync(path.join(dir, '.archlens/policy.json'), savedPolicy, 'utf8');
     });
   });
 });

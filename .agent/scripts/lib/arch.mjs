@@ -9,7 +9,7 @@ export function patternMatchesPath(pattern, relPath) {
   const normPat = String(pattern || '').replace(/\\/g, '/').replace(/^\.\//, '');
   const normRel = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
   if (normPat === normRel) return true;
-  if (!normPat.includes('*')) {
+  if (!normPat.includes('*') && !normPat.includes('?')) {
     return normRel.startsWith(normPat.endsWith('/') ? normPat : `${normPat}/`);
   }
   const regexStr =
@@ -19,31 +19,59 @@ export function patternMatchesPath(pattern, relPath) {
       .replace(/\*\*\//g, '\0D\0')
       .replace(/\*{2,}/g, '\0G\0')
       .replace(/\*/g, '[^/]*')
+      .replace(/\?/g, '[^/]')
       .replace(/\0D\0/g, '(?:.+/)?')
       .replace(/\0G\0/g, '.*') +
     '$';
   return new RegExp(regexStr).test(normRel);
 }
 
-const REGEX_PRECEDING_KEYWORDS = new Set(['return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'else', 'do']);
+const REGEX_PRECEDING_KEYWORDS = new Set(['return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'else', 'do', 'default']);
+const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
 
-function tokenizeJsForImports(source) {
+function decodeJsEscape(s, idx) {
+  const esc = s[idx];
+  if (!esc) return { ch: '', next: idx };
+  if (esc === 'u') {
+    if (s[idx + 1] === '{') {
+      const end = s.indexOf('}', idx + 2);
+      if (end !== -1) {
+        const cp = parseInt(s.slice(idx + 2, end), 16);
+        if (Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff) return { ch: String.fromCodePoint(cp), next: end + 1 };
+      }
+    } else if (/^[0-9a-fA-F]{4}$/.test(s.slice(idx + 1, idx + 5))) {
+      return { ch: String.fromCharCode(parseInt(s.slice(idx + 1, idx + 5), 16)), next: idx + 5 };
+    }
+  } else if (esc === 'x' && /^[0-9a-fA-F]{2}$/.test(s.slice(idx + 1, idx + 3))) {
+    return { ch: String.fromCharCode(parseInt(s.slice(idx + 1, idx + 3), 16)), next: idx + 3 };
+  }
+  const map = { n: '\n', r: '\r', t: '\t', '\\': '\\', "'": "'", '"': '"' };
+  return { ch: map[esc] ?? esc, next: idx + 1 };
+}
+
+function tokenizeJsForImports(source, isJsx = false) {
   const s = String(source || '');
   const tokens = [];
   const tplBraceStack = [];
+  const parenStack = [];
   let i = 0;
   const canStartRegex = () => {
     if (tokens.length === 0) return true;
     const prev = tokens[tokens.length - 1];
     if (prev.type === 'tpl_open') return true;
     if (prev.type === 'id') return REGEX_PRECEDING_KEYWORDS.has(prev.value);
-    if (prev.type === 'punct') return !')]}'.includes(prev.value);
+    if (prev.type === 'punct') return prev.value === ')' ? Boolean(prev.afterControl) : !']}'.includes(prev.value);
     return false;
   };
   const scanTemplateChunk = (isStart) => {
     let val = '';
     while (i < s.length) {
-      if (s[i] === '\\') { val += s[i + 1] || ''; i += 2; continue; }
+      if (s[i] === '\\') {
+        const dec = decodeJsEscape(s, i + 1);
+        val += dec.ch;
+        i = dec.next;
+        continue;
+      }
       if (s[i] === '$' && s[i + 1] === '{') {
         i += 2;
         tplBraceStack.push(0);
@@ -73,6 +101,12 @@ function tokenizeJsForImports(source) {
       i = end === -1 ? s.length : end + 2;
       continue;
     }
+    if (isJsx && ch === '<' && next === '/') {
+      const end = s.indexOf('>', i + 2);
+      i = end === -1 ? s.length : end + 1;
+      tokens.push({ type: 'jsx_close', value: '' });
+      continue;
+    }
     if (ch === '/' && canStartRegex()) {
       i++;
       let inClass = false;
@@ -90,11 +124,22 @@ function tokenizeJsForImports(source) {
     }
     if (ch === '`') { i++; scanTemplateChunk(true); continue; }
     if (ch === "'" || ch === '"') {
+      const prevTok = tokens[tokens.length - 1];
+      const isJsKeywordBeforeStr = prevTok?.type === 'id' && (prevTok.value === 'from' || prevTok.value === 'import' || REGEX_PRECEDING_KEYWORDS.has(prevTok.value));
+      if (isJsx && ch === "'" && i > 0 && /[A-Za-z0-9]/.test(s[i - 1]) && !isJsKeywordBeforeStr) { i++; continue; }
       const quote = ch;
       let val = '';
       i++;
       while (i < s.length) {
-        if (s[i] === '\\') { val += s[i + 1] || ''; i += 2; continue; }
+        if (s[i] === '\n' || s[i] === '\r') break;
+        if (s[i] === '\\') {
+          if (s[i + 1] === '\n') { i += 2; continue; }
+          if (s[i + 1] === '\r' && s[i + 2] === '\n') { i += 3; continue; }
+          const dec = decodeJsEscape(s, i + 1);
+          val += dec.ch;
+          i = dec.next;
+          continue;
+        }
         if (s[i] === quote) { i++; break; }
         val += s[i++];
       }
@@ -116,6 +161,24 @@ function tokenizeJsForImports(source) {
       }
       tplBraceStack[tplBraceStack.length - 1]--;
       tokens.push({ type: 'punct', value: ch });
+      i++;
+      continue;
+    }
+    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+      tokens.push({ type: 'update', value: ch + next });
+      i += 2;
+      continue;
+    }
+    if (ch === '(') {
+      const prev = tokens[tokens.length - 1];
+      parenStack.push(Boolean(prev && prev.type === 'id' && CONTROL_PAREN_KEYWORDS.has(prev.value)));
+      tokens.push({ type: 'punct', value: ch });
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      const afterControl = parenStack.length > 0 ? parenStack.pop() : false;
+      tokens.push({ type: 'punct', value: ch, afterControl });
       i++;
       continue;
     }
@@ -146,8 +209,8 @@ function isRelativeSpec(spec) {
   return spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../');
 }
 
-function extractRelativeSpecifiers(source) {
-  const tokens = tokenizeJsForImports(source);
+function extractRelativeSpecifiers(source, isJsx = false) {
+  const tokens = tokenizeJsForImports(source, isJsx);
   const specs = new Set();
   const isMemberAccess = (idx) => idx > 0 && tokens[idx - 1].type === 'punct' && tokens[idx - 1].value === '.';
 
@@ -179,7 +242,8 @@ function extractRelativeSpecifiers(source) {
           }
           break;
         } else if (tj.type === 'id' && braceDepth === 0 && ['function', 'class', 'const', 'let', 'var', 'default', 'interface', 'enum'].includes(tj.value)) {
-          break;
+          const prevTok = tokens[j - 1];
+          if (!(prevTok?.type === 'id' && prevTok.value === 'as')) break;
         }
       }
     }
@@ -201,8 +265,14 @@ function buildImportCandidates(baseTarget, joinIndex) {
   return candidates;
 }
 
+function stripImportSuffix(specifier) {
+  return String(specifier || '').split(/[?#]/)[0];
+}
+
 function resolveImportTarget(fromAbs, specifier, repoRoot) {
-  const baseTarget = path.resolve(path.dirname(fromAbs), specifier);
+  const cleanSpec = stripImportSuffix(specifier);
+  if (!cleanSpec) return null;
+  const baseTarget = path.resolve(path.dirname(fromAbs), cleanSpec);
   const candidates = buildImportCandidates(baseTarget, (d, f) => path.join(d, f));
   for (const cand of candidates) {
     if (fileExists(cand) && fs.statSync(cand).isFile()) {
@@ -213,7 +283,9 @@ function resolveImportTarget(fromAbs, specifier, repoRoot) {
 }
 
 function resolveImportTargetInSet(fromRel, specifier, knownSet) {
-  const baseTarget = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), specifier));
+  const cleanSpec = stripImportSuffix(specifier);
+  if (!cleanSpec) return null;
+  const baseTarget = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), cleanSpec));
   const candidates = buildImportCandidates(baseTarget, (d, f) => `${d}/${f}`);
   return candidates.find((c) => knownSet.has(c)) || null;
 }
@@ -310,7 +382,7 @@ export function checkArchRings({ repoRoot = '.', policyPath = '.archlens/policy.
     }
     const raw = sha ? sourceBlobs.get(`${sha}:${rel}`) || '' : readFileSafe(path.join(absRoot, rel)) || '';
     const edges = [];
-    for (const spec of extractRelativeSpecifiers(raw)) {
+    for (const spec of extractRelativeSpecifiers(raw, /\.[jt]sx$/i.test(rel))) {
       const targetRel = sha
         ? resolveImportTargetInSet(rel, spec, knownSourceSet)
         : resolveImportTarget(path.join(absRoot, rel), spec, absRoot);

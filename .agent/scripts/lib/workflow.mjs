@@ -302,18 +302,16 @@ ${ownerGuardStep}      - name: Block Unverified Fork Pull Requests
             echo "::error::Missing SEALIT_RECEIPT_KEY secret (and no .agent/allowed_signers on base branch)."
             exit 1
           fi
-          TRUSTED_DIR="\${RUNNER_TEMP:-/tmp}/sealit-trusted-verifier"
-          rm -rf "$TRUSTED_DIR" && mkdir -p "$TRUSTED_DIR"
+          TRUSTED_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TRUSTED_DIR"' EXIT
           if git cat-file -e "origin/$BASE_REF:.agent/scripts/sealit-engine.mjs" 2>/dev/null; then
             git archive "origin/$BASE_REF" .agent/scripts | tar -x -C "$TRUSTED_DIR"
             ENGINE_BIN="$TRUSTED_DIR/.agent/scripts/sealit-engine.mjs"
           elif git cat-file -e "origin/$BASE_REF:.agent/scripts/sdlc-engine.mjs" 2>/dev/null; then
             git archive "origin/$BASE_REF" .agent/scripts | tar -x -C "$TRUSTED_DIR"
             ENGINE_BIN="$TRUSTED_DIR/.agent/scripts/sdlc-engine.mjs"
-          elif [ -f ".agent/scripts/sealit-engine.mjs" ]; then
-            ENGINE_BIN=".agent/scripts/sealit-engine.mjs"
           else
-            echo "::error::Missing .agent/scripts/sealit-engine.mjs; refusing unverified pull request."
+            echo "::error::Missing .agent/scripts/sealit-engine.mjs on base branch 'origin/$BASE_REF'; refusing to execute untrusted PR code with SEALIT_RECEIPT_KEY."
             exit 1
           fi
           if { [ "$BASE_REF" = "main" ] || [ "$BASE_REF" = "master" ]; } && [ "$GITHUB_HEAD_REF" = "develop" ]; then
@@ -354,6 +352,7 @@ function isLegacySealitWorkflow(raw = '', repoRoot = null) {
     !raw.includes('persist-credentials: false') ||
     !raw.includes('allowed_signers') ||
     raw.includes('Verify Env-Isolated Test Suite') ||
+    raw.includes('sealit-trusted-verifier') ||
     installBeforeVerify ||
     Boolean(consumerMissingTrustedGate)
   );

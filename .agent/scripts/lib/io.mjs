@@ -147,10 +147,22 @@ function isLockStale(absLock, staleMs) {
   if (st.isSymbolicLink()) return true;
   try {
     const parsed = JSON.parse(fs.readFileSync(absLock, 'utf8'));
-    return !isPidAlive(parsed?.pid) || Date.now() - Number(parsed?.createdAt || 0) > staleMs;
+    const pid = Number(parsed?.pid);
+    if (Number.isInteger(pid) && pid > 0) return !isPidAlive(pid);
+    return Date.now() - Number(parsed?.createdAt || 0) > staleMs;
   } catch {
     return Date.now() - st.mtimeMs > staleMs;
   }
+}
+
+function isReclaimStale(reclaimLock, reclaimStaleMs) {
+  const rst = fs.lstatSync(reclaimLock);
+  if (rst.isSymbolicLink()) return true;
+  try {
+    const pid = Number(fs.readFileSync(reclaimLock, 'utf8').trim());
+    if (Number.isInteger(pid) && pid > 0) return !isPidAlive(pid);
+  } catch {}
+  return Date.now() - rst.mtimeMs > reclaimStaleMs;
 }
 
 export function withFileLock(lockPath, fn, { timeoutMs = 5000, staleMs = 30000 } = {}) {
@@ -158,6 +170,7 @@ export function withFileLock(lockPath, fn, { timeoutMs = 5000, staleMs = 30000 }
   fs.mkdirSync(path.dirname(absLock), { recursive: true });
   const token = crypto.randomBytes(8).toString('hex');
   const reclaimLock = `${absLock}.reclaim`;
+  const reclaimStaleMs = Math.min(2000, Math.max(200, Math.floor(timeoutMs / 2)));
   const deadline = Date.now() + timeoutMs;
   let acquired = false;
 
@@ -178,8 +191,7 @@ export function withFileLock(lockPath, fn, { timeoutMs = 5000, staleMs = 30000 }
           } catch (rErr) {
             if (rErr?.code === 'EEXIST') {
               try {
-                const rst = fs.lstatSync(reclaimLock);
-                if (rst.isSymbolicLink() || Date.now() - rst.mtimeMs > 5000) fs.unlinkSync(reclaimLock);
+                if (isReclaimStale(reclaimLock, reclaimStaleMs)) fs.unlinkSync(reclaimLock);
               } catch {}
             }
           }
@@ -243,7 +255,7 @@ export function parseEnvFile(repoRoot = '.') {
 }
 
 const SHELL_EXECUTABLES = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish', 'cmd', 'cmd.exe', 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe']);
-const ENV_VALUE_FLAGS = new Set(['-u', '--unset', '-C', '--chdir', '-P', '-a', '--argv0', '--default-signal', '--ignore-signal', '--block-signal']);
+const ENV_VALUE_FLAGS = new Set(['-u', '--unset', '-C', '--chdir', '-P', '-a', '--argv0']);
 const WRAPPER_EXECUTABLES = new Set(['command', 'nohup', 'exec']);
 
 function baseExecName(file) {
@@ -260,14 +272,33 @@ function assertNotShellInvocation(file, args, rawSpec) {
     }
     if (base === 'env') {
       let i = 0;
+      let optsEnded = false;
       while (i < curArgs.length) {
         const a = curArgs[i];
-        if (a === '--') { i++; break; }
-        if (/^-[A-Za-z]*S/.test(a) || a === '--split-string' || a.startsWith('--split-string=')) {
-          throw new Error(`Refusing 'env -S' split-string invocation in configuration ('${rawSpec}'): invoke the target binary directly (INV-04).`);
+        if (!optsEnded) {
+          if (a === '--') { optsEnded = true; i++; continue; }
+          if (a === '--split-string' || a.startsWith('--split-string=')) {
+            throw new Error(`Refusing 'env -S' split-string invocation in configuration ('${rawSpec}'): invoke the target binary directly (INV-04).`);
+          }
+          if (ENV_VALUE_FLAGS.has(a)) { i += 2; continue; }
+          if (a.startsWith('--')) { i++; continue; }
+          if (a.startsWith('-')) {
+            let takesNext = false;
+            for (let k = 1; k < a.length; k++) {
+              const ch = a[k];
+              if (ch === 'S') {
+                throw new Error(`Refusing 'env -S' split-string invocation in configuration ('${rawSpec}'): invoke the target binary directly (INV-04).`);
+              }
+              if (ch === 'u' || ch === 'C' || ch === 'P' || ch === 'a') {
+                takesNext = k === a.length - 1;
+                break;
+              }
+            }
+            i += takesNext ? 2 : 1;
+            continue;
+          }
         }
-        if (ENV_VALUE_FLAGS.has(a) || /^-[A-Za-z]*[uCPa]$/.test(a)) { i += 2; continue; }
-        if (a.startsWith('-') || a.includes('=')) { i++; continue; }
+        if (a.includes('=')) { i++; continue; }
         break;
       }
       if (i >= curArgs.length) return;

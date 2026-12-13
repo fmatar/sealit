@@ -114,13 +114,18 @@ describe('Ring 0: lib/io.mjs — Safe I/O, Lockfile, .env & Shell-Free Command E
     fs.utimesSync(lockPath, oldTime, oldTime);
     assert.equal(withFileLock(lockPath, () => 'reclaimed-corrupt', { staleMs: 1000 }), 'reclaimed-corrupt');
 
-    // Live lock times out cleanly with FILE_LOCK_TIMEOUT
-    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), 'utf8');
+    // Live lock times out cleanly with FILE_LOCK_TIMEOUT even when older than staleMs (Bug 13: no live-holder eviction)
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAt: Date.now() - 120_000 }), 'utf8');
     assert.throws(
-      () => withFileLock(lockPath, () => 'never', { timeoutMs: 40, staleMs: 60_000 }),
+      () => withFileLock(lockPath, () => 'never', { timeoutMs: 40, staleMs: 1000 }),
       (e) => e.code === 'FILE_LOCK_TIMEOUT'
     );
     fs.unlinkSync(lockPath);
+
+    // Dead-PID .reclaim lock is reclaimed immediately without waiting 5000ms (Bug 13)
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 99999999, createdAt: Date.now() }), 'utf8');
+    fs.writeFileSync(`${lockPath}.reclaim`, '99999999', 'utf8');
+    assert.equal(withFileLock(lockPath, () => 'reclaimed-dead-reclaim', { timeoutMs: 300 }), 'reclaimed-dead-reclaim');
   });
 
   it('parses .env files accurately (quotes, export prefix, inline comments, CRLF)', () => {
@@ -249,5 +254,14 @@ describe('Ring 0: lib/io.mjs — Safe I/O, Lockfile, .env & Shell-Free Command E
       encoding: 'utf8'
     });
     assert.deepEqual(JSON.parse(out), { ctx: null });
+
+    // Bug 1: env -- KEY=VAL sh and env -uFOOa sh must both be rejected by INV-04
+    assert.throws(() => runConfiguredCommand(['env', '--', 'FOO=1', 'sh', '-c', 'id']), /Refusing shell interpreter/);
+    assert.throws(() => runConfiguredCommand(['env', '-uFOOa', 'sh', '-c', 'id']), /Refusing shell interpreter/);
+    assert.throws(() => runConfiguredCommand(['env', '-iu', 'FOO', 'sh', '-c', 'id']), /Refusing shell interpreter/);
+    assert.throws(() => runConfiguredCommand(['env', '-iS', 'sh -c id']), /Refusing 'env -S'/);
+    assert.throws(() => runConfiguredCommand(['env', '-uS', 'sh', '-c', 'id']), /Refusing shell interpreter/);
+    assert.throws(() => runConfiguredCommand(['env', '-', 'sh', '-c', 'id']), /Refusing shell interpreter/);
+    assert.throws(() => runConfiguredCommand(['env', '--ignore-signal', 'sh', '-c', 'id']), /Refusing shell interpreter/);
   });
 });
