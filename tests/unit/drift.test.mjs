@@ -887,7 +887,7 @@ describe('Ring 1: lib/drift.mjs', () => {
       'utf8'
     );
     const oapiDrift = checkSpecDrift({ repoRoot: oapiRepo.dir });
-    assert.equal(oapiDrift.triggers.some((t) => t.type === 'CONTRACT_SYNTAX_ERROR'), false, JSON.stringify(oapiDrift.triggers));
+    assert.equal(oapiDrift.triggers.some((t) => t.type === 'CONTRACT_PARSE_ERROR'), false, JSON.stringify(oapiDrift.triggers));
     assert.equal(oapiDrift.triggers.some((t) => t.type === 'API_CONTRACT_DRIFT'), true);
   });
 });

@@ -255,7 +255,7 @@ export function parseEnvFile(repoRoot = '.') {
 }
 
 const SHELL_EXECUTABLES = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish', 'cmd', 'cmd.exe', 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe']);
-const ENV_VALUE_FLAGS = new Set(['-u', '--unset', '-C', '--chdir', '-P', '-a', '--argv0', '--default-signal', '--ignore-signal', '--block-signal']);
+const ENV_VALUE_FLAGS = new Set(['-u', '--unset', '-C', '--chdir', '-P', '-a', '--argv0']);
 const WRAPPER_EXECUTABLES = new Set(['command', 'nohup', 'exec']);
 
 function baseExecName(file) {
@@ -282,7 +282,7 @@ function assertNotShellInvocation(file, args, rawSpec) {
           }
           if (ENV_VALUE_FLAGS.has(a)) { i += 2; continue; }
           if (a.startsWith('--')) { i++; continue; }
-          if (a.startsWith('-') && a.length > 1) {
+          if (a.startsWith('-')) {
             let takesNext = false;
             for (let k = 1; k < a.length; k++) {
               const ch = a[k];

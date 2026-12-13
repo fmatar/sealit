@@ -261,5 +261,7 @@ describe('Ring 0: lib/io.mjs — Safe I/O, Lockfile, .env & Shell-Free Command E
     assert.throws(() => runConfiguredCommand(['env', '-iu', 'FOO', 'sh', '-c', 'id']), /Refusing shell interpreter/);
     assert.throws(() => runConfiguredCommand(['env', '-iS', 'sh -c id']), /Refusing 'env -S'/);
     assert.throws(() => runConfiguredCommand(['env', '-uS', 'sh', '-c', 'id']), /Refusing shell interpreter/);
+    assert.throws(() => runConfiguredCommand(['env', '-', 'sh', '-c', 'id']), /Refusing shell interpreter/);
+    assert.throws(() => runConfiguredCommand(['env', '--ignore-signal', 'sh', '-c', 'id']), /Refusing shell interpreter/);
   });
 });

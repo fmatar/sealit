@@ -51,7 +51,7 @@ Branch & Alignment:
 
 Verification & Cryptographic Receipt:
   test [--affected-only]                                Run configured or diff-affected unit tests
-  coverage [--no-cache]                                 Measure diff line coverage against threshold
+  coverage                                              Measure diff line coverage against threshold
   mutation [--full] [--force] [--no-cache]              Run diff-scoped or full mutation check
   exemption <add|list> [--mutant <id> --file <p> --reason "<why>"]
   gate [--no-cache] [--force-mutation] [--online]       Single verification path -> writes lastGate record

@@ -188,10 +188,11 @@ describe('Ring 1: lib/arch.mjs — Glob Matching & Concentric Clean Architecture
     fs.writeFileSync(path.join(dir, 'src/core/post.ts'), 'let x = 1;\nconst y = x++ / 2; const z = x-- / 3;\nimport { svc } from "../adapters/user.service.js?v=1#top";\nexport const p = y + z + svc;\n', 'utf8');
     fs.writeFileSync(path.join(dir, 'src/core/ctrl.ts'), 'if (true) /don\'t/.test("a");\nexport default /can\'t/;\nimport { svc } from "../\\u0061dapters/user.service";\nexport const c = svc;\n', 'utf8');
     fs.writeFileSync(path.join(dir, 'src/core/view.tsx'), 'export const V = () => <div>hi</div>;\nexport const W = () => <div>don\'t break</div>; import { svc } from "../adapters/user.service";\nexport const u = svc;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'src/core/spaceless.tsx'), "import svc from'../adapters/user.service';\nexport const S = () => <span>{svc}</span>;\n", 'utf8');
     fs.writeFileSync(path.join(dir, 'src/core/reexport.ts'), 'export * as default from "../adapters/user.service";\n', 'utf8');
     const r3 = checkArchRings({ repoRoot: dir });
     assert.equal(r3.passed, false);
-    for (const fromFile of ['src/core/post.ts', 'src/core/ctrl.ts', 'src/core/view.tsx', 'src/core/reexport.ts']) {
+    for (const fromFile of ['src/core/post.ts', 'src/core/ctrl.ts', 'src/core/view.tsx', 'src/core/spaceless.tsx', 'src/core/reexport.ts']) {
       assert.ok(r3.violations.some((v) => v.fromFile === fromFile && v.toFile === 'src/adapters/user.service.ts'), `Expected layer violation from ${fromFile}: ${JSON.stringify(r3.violations)}`);
     }
   });

@@ -124,7 +124,9 @@ function tokenizeJsForImports(source, isJsx = false) {
     }
     if (ch === '`') { i++; scanTemplateChunk(true); continue; }
     if (ch === "'" || ch === '"') {
-      if (isJsx && ch === "'" && i > 0 && /[A-Za-z0-9]/.test(s[i - 1])) { i++; continue; }
+      const prevTok = tokens[tokens.length - 1];
+      const isJsKeywordBeforeStr = prevTok?.type === 'id' && (prevTok.value === 'from' || prevTok.value === 'import' || REGEX_PRECEDING_KEYWORDS.has(prevTok.value));
+      if (isJsx && ch === "'" && i > 0 && /[A-Za-z0-9]/.test(s[i - 1]) && !isJsKeywordBeforeStr) { i++; continue; }
       const quote = ch;
       let val = '';
       i++;

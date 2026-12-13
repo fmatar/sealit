@@ -33,7 +33,7 @@ export function buildManagedHookBlock(sub) {
       'trap \'rm -f "$_SEALIT_STDIN_FILE"\' EXIT',
       'trap \'rm -f "$_SEALIT_STDIN_FILE"; exit 130\' INT',
       'trap \'rm -f "$_SEALIT_STDIN_FILE"; exit 143\' TERM',
-      'cat > "$_SEALIT_STDIN_FILE"',
+      'cat > "$_SEALIT_STDIN_FILE" || { rm -f "$_SEALIT_STDIN_FILE"; exit 1; }',
       '_sealit_rc=0',
       'if [ -f ".agent/scripts/sealit-engine.mjs" ]; then',
       '  node .agent/scripts/sealit-engine.mjs guard pre-push < "$_SEALIT_STDIN_FILE" || _sealit_rc=$?',
