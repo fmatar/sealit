@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { assertNoSymlinkAncestors, fileExists, resolveGitCommonRepoRoot, resolveGitHooksDir } from './git.mjs';
+import { assertNoSymlinkAncestors, fileExists, gitOutput, hasBranch, resolveGitCommonRepoRoot, resolveGitHooksDir } from './git.mjs';
 import { DEFAULT_QUALITY_GATE_CHECK, loadConfig } from './config.mjs';
 
 const HOOK_SUBCOMMANDS = Object.freeze({
@@ -28,10 +28,12 @@ export function buildManagedHookBlock(sub) {
   if (sub === 'pre-push') {
     return [
       start,
-      `# sealit v0.0.5 4-Layer Git Guard (${sub})`,
+      `# sealit 4-Layer Git Guard (${sub})`,
       '_SEALIT_STDIN_FILE="$(mktemp "${TMPDIR:-/tmp}/sealit-pre-push.XXXXXX" 2>/dev/null || printf "%s/sealit-pre-push.%s" "${TMPDIR:-/tmp}" "$$")"',
-      'trap \'rm -f "$_SEALIT_STDIN_FILE"\' EXIT INT TERM',
-      'cat > "$_SEALIT_STDIN_FILE"',
+      'trap \'rm -f "$_SEALIT_STDIN_FILE"\' EXIT',
+      'trap \'rm -f "$_SEALIT_STDIN_FILE"; exit 130\' INT',
+      'trap \'rm -f "$_SEALIT_STDIN_FILE"; exit 143\' TERM',
+      'cat > "$_SEALIT_STDIN_FILE" || { rm -f "$_SEALIT_STDIN_FILE"; exit 1; }',
       '_sealit_rc=0',
       'if [ -f ".agent/scripts/sealit-engine.mjs" ]; then',
       '  node .agent/scripts/sealit-engine.mjs guard pre-push < "$_SEALIT_STDIN_FILE" || _sealit_rc=$?',
@@ -50,7 +52,7 @@ export function buildManagedHookBlock(sub) {
   }
   return [
     start,
-    `# sealit v0.0.5 4-Layer Git Guard (${sub})`,
+    `# sealit 4-Layer Git Guard (${sub})`,
     'if [ -f ".agent/scripts/sealit-engine.mjs" ]; then',
     `  node .agent/scripts/sealit-engine.mjs guard ${sub} || exit $?`,
     'elif [ -f "$HOME/.sealit/scripts/sealit-engine.mjs" ]; then',
@@ -91,7 +93,7 @@ function hasExecutableUserLines(text) {
 
 function isLegacyStandaloneSealitHook(raw, sub) {
   const norm = String(raw || '').replace(/\r\n/g, '\n');
-  const hasHeader = /^# (?:sealit|agentic-sdlc) v\d+\.\d+\.\d+ 4-Layer Git Guard /m.test(norm);
+  const hasHeader = /^# (?:sealit|agentic-sdlc)(?: v\d+\.\d+\.\d+)? 4-Layer Git Guard /m.test(norm);
   const hasGuard = norm.includes(`sealit-engine.mjs guard ${sub}`) || norm.includes(`sdlc-engine.mjs guard ${sub}`);
   if (!hasHeader || !hasGuard) return false;
   const nonBoilerplate = norm
@@ -184,7 +186,10 @@ function isUnderDir(candidate, base) {
 function assertSafeHooksDir(absRoot, hooksDir, fsImpl = fs) {
   const absHooks = path.resolve(hooksDir);
   const commonRoot = resolveGitCommonRepoRoot(absRoot);
-  const insideKnownRepo = [...new Set([absRoot, commonRoot])].some((base) => isUnderDir(absHooks, base));
+  const commonGitRaw = (gitOutput(['rev-parse', '--git-common-dir'], absRoot) || '').trim();
+  const absCommonGit = commonGitRaw ? path.resolve(absRoot, commonGitRaw) : null;
+  const safeBases = [...new Set([absRoot, commonRoot, ...(absCommonGit ? [absCommonGit] : [])])];
+  const insideKnownRepo = safeBases.some((base) => isUnderDir(absHooks, base));
   if (!insideKnownRepo) {
     const err = new Error(
       `Refusing to modify hooks directory '${absHooks}' outside repository root (likely global core.hooksPath). Set a repo-local hooks dir first: git config --local core.hooksPath .git/hooks`
@@ -192,7 +197,7 @@ function assertSafeHooksDir(absRoot, hooksDir, fsImpl = fs) {
     err.code = 'OUTSIDE_REPO_PATH';
     throw err;
   }
-  for (const base of new Set([absRoot, commonRoot])) {
+  for (const base of safeBases) {
     if (isUnderDir(absHooks, base)) assertNoSymlinkAncestors(base, absHooks);
   }
   try {
@@ -301,7 +306,7 @@ export function inspectHooks(repoRoot = '.') {
 }
 
 export function applyBranchProtection({
-  branches = ['main', 'develop'],
+  branches = null,
   requiredChecks = undefined,
   enforceAdmins = true,
   requiredApprovals = 0,
@@ -315,21 +320,43 @@ export function applyBranchProtection({
     fileExists(path.resolve(repoRoot, '.github/workflows/sealit-quality-gate.yml')) ||
     fileExists(path.resolve(repoRoot, '.github/workflows/sdlc-quality-gate.yml'));
   const checks = Array.isArray(requiredChecks) ? requiredChecks.filter(Boolean) : hasWorkflow ? [checkName] : [DEFAULT_QUALITY_GATE_CHECK];
-
-  const payload = {
-    required_status_checks: checks.length > 0 ? { strict: true, contexts: checks } : null,
-    enforce_admins: Boolean(enforceAdmins),
-    required_pull_request_reviews: {
-      dismiss_stale_reviews: true,
-      require_code_owner_reviews: false,
-      required_approving_review_count: Math.max(0, Number(requiredApprovals) || 0)
-    },
-    restrictions: null
-  };
+  const resolvedBranches = Array.isArray(branches) && branches.length > 0
+    ? branches
+    : [
+        hasBranch('main', repoRoot) ? 'main' : hasBranch('master', repoRoot) ? 'master' : 'main',
+        ...(hasBranch('develop', repoRoot) ? ['develop'] : [])
+      ];
 
   const protectedBranches = [];
   const errors = [];
-  for (const b of branches) {
+  for (const b of resolvedBranches) {
+    let existing = null;
+    try {
+      const raw = execFn(
+        'gh',
+        ['api', `repos/:owner/:repo/branches/${encodeURIComponent(b)}/protection`, '-H', 'Accept: application/vnd.github+json'],
+        { cwd: path.resolve(repoRoot), stdio: 'pipe', encoding: 'utf8' }
+      );
+      if (raw && typeof raw === 'string') existing = JSON.parse(raw);
+    } catch {}
+    const exRev = existing?.required_pull_request_reviews || {};
+    const exRestr = existing?.restrictions
+      ? {
+          users: (existing.restrictions.users || []).map((u) => u?.login || u).filter(Boolean),
+          teams: (existing.restrictions.teams || []).map((t) => t?.slug || t).filter(Boolean),
+          ...(Array.isArray(existing.restrictions.apps) ? { apps: existing.restrictions.apps.map((a) => a?.slug || a).filter(Boolean) } : {})
+        }
+      : null;
+    const payload = {
+      required_status_checks: checks.length > 0 ? { strict: true, contexts: checks } : null,
+      enforce_admins: Boolean(enforceAdmins),
+      required_pull_request_reviews: {
+        dismiss_stale_reviews: exRev.dismiss_stale_reviews ?? true,
+        require_code_owner_reviews: Boolean(exRev.require_code_owner_reviews),
+        required_approving_review_count: Math.max(Number(exRev.required_approving_review_count) || 0, Math.max(0, Number(requiredApprovals) || 0))
+      },
+      restrictions: exRestr
+    };
     try {
       execFn(
         'gh',

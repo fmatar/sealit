@@ -178,10 +178,10 @@ export function resolveDefaultBaseBranch(repoRoot = '.', refsMap = null) {
 }
 
 export const CI_BRANCH_ENV_KEYS = Object.freeze([
-  'GITHUB_BASE_REF', 'GITHUB_REF', 'GITHUB_REF_NAME', 'GITHUB_REF_TYPE', 'GITHUB_HEAD_REF',
-  'CI_MERGE_REQUEST_TARGET_BRANCH_NAME', 'CI_MERGE_REQUEST_SOURCE_BRANCH_NAME', 'CI_COMMIT_BRANCH', 'CI_COMMIT_REF_NAME', 'CI_COMMIT_TAG',
-  'BITBUCKET_PR_DESTINATION_BRANCH', 'BITBUCKET_BRANCH',
-  'SYSTEM_PULLREQUEST_TARGETBRANCH', 'SYSTEM_PULLREQUEST_SOURCEBRANCH', 'BUILD_SOURCEBRANCH', 'BUILD_SOURCEBRANCHNAME'
+  'GITHUB_ACTIONS', 'GITHUB_BASE_REF', 'GITHUB_REF', 'GITHUB_REF_NAME', 'GITHUB_REF_TYPE', 'GITHUB_HEAD_REF',
+  'GITLAB_CI', 'CI_MERGE_REQUEST_TARGET_BRANCH_NAME', 'CI_MERGE_REQUEST_SOURCE_BRANCH_NAME', 'CI_COMMIT_BRANCH', 'CI_COMMIT_REF_NAME', 'CI_COMMIT_TAG',
+  'BITBUCKET_BUILD_NUMBER', 'BITBUCKET_PR_DESTINATION_BRANCH', 'BITBUCKET_BRANCH',
+  'TF_BUILD', 'SYSTEM_PULLREQUEST_TARGETBRANCH', 'SYSTEM_PULLREQUEST_SOURCEBRANCH', 'BUILD_SOURCEBRANCH', 'BUILD_SOURCEBRANCHNAME'
 ]);
 
 function cleanCiBranchRef(raw) {
@@ -190,16 +190,28 @@ function cleanCiBranchRef(raw) {
 }
 
 export function readCiTargetBranch(env = process.env) {
-  return cleanCiBranchRef(env.GITHUB_BASE_REF || env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME || env.BITBUCKET_PR_DESTINATION_BRANCH || env.SYSTEM_PULLREQUEST_TARGETBRANCH);
+  if (env.GITHUB_ACTIONS === 'true' && env.GITHUB_BASE_REF) return cleanCiBranchRef(env.GITHUB_BASE_REF);
+  if (env.GITLAB_CI === 'true' && env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME) return cleanCiBranchRef(env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME);
+  if (env.BITBUCKET_BUILD_NUMBER && env.BITBUCKET_PR_DESTINATION_BRANCH) return cleanCiBranchRef(env.BITBUCKET_PR_DESTINATION_BRANCH);
+  if ((env.TF_BUILD === 'True' || env.TF_BUILD === 'true') && env.SYSTEM_PULLREQUEST_TARGETBRANCH) return cleanCiBranchRef(env.SYSTEM_PULLREQUEST_TARGETBRANCH);
+  return '';
 }
 
 function readCiCurrentBranch(env = process.env) {
-  if (env.GITHUB_REF) return cleanCiBranchRef(env.GITHUB_REF);
-  if (env.GITHUB_REF_TYPE === 'tag' || env.CI_COMMIT_TAG) return '';
-  return cleanCiBranchRef(
-    env.GITHUB_REF_NAME || env.CI_MERGE_REQUEST_SOURCE_BRANCH_NAME || env.CI_COMMIT_BRANCH ||
-    env.CI_COMMIT_REF_NAME || env.BITBUCKET_BRANCH || env.SYSTEM_PULLREQUEST_SOURCEBRANCH || env.BUILD_SOURCEBRANCH
-  );
+  if (env.GITHUB_ACTIONS === 'true') {
+    if (env.GITHUB_REF) return cleanCiBranchRef(env.GITHUB_REF);
+    if (env.GITHUB_REF_TYPE === 'tag') return '';
+    if (env.GITHUB_REF_NAME) return cleanCiBranchRef(env.GITHUB_REF_NAME);
+  }
+  if (env.GITLAB_CI === 'true') {
+    if (env.CI_COMMIT_TAG) return '';
+    return cleanCiBranchRef(env.CI_MERGE_REQUEST_SOURCE_BRANCH_NAME || env.CI_COMMIT_BRANCH || env.CI_COMMIT_REF_NAME);
+  }
+  if (env.BITBUCKET_BUILD_NUMBER && env.BITBUCKET_BRANCH) return cleanCiBranchRef(env.BITBUCKET_BRANCH);
+  if (env.TF_BUILD === 'True' || env.TF_BUILD === 'true') {
+    return cleanCiBranchRef(env.SYSTEM_PULLREQUEST_SOURCEBRANCH || env.BUILD_SOURCEBRANCH);
+  }
+  return '';
 }
 
 export function resolveEffectiveDiffBase(baseBranch = null, repoRoot = '.', refsMap = null, curBranchOverride = null) {

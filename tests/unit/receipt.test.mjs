@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createTempGitRepo, git, withoutReceiptEnv } from '../helpers/test-harness.mjs';
 import { computeContentTreeSha } from '../../.agent/scripts/lib/git.mjs';
 import { computeAlignmentHashes } from '../../.agent/scripts/lib/drift.mjs';
@@ -971,12 +972,16 @@ describe('Ring 1: lib/receipt.mjs', () => {
 
         // Non-GitHub CI (GitLab CI_MERGE_REQUEST_TARGET_BRANCH_NAME=main) MUST anchor at main and reject @evil!
         const prevGl = process.env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME;
+        const prevGlCi = process.env.GITLAB_CI;
+        process.env.GITLAB_CI = 'true';
         process.env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME = 'main';
         try {
           assert.equal(verifyGateReceipt({ headSha: sneakySealed, repoRoot: mrRepo.dir }).valid, false, 'GitLab MR develop -> main must anchor at main, rejecting develop-injected signer');
         } finally {
           if (prevGl === undefined) delete process.env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME;
           else process.env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME = prevGl;
+          if (prevGlCi === undefined) delete process.env.GITLAB_CI;
+          else process.env.GITLAB_CI = prevGlCi;
         }
 
         // Local verifyMergeGuard merging develop into main MUST forward baseBranch: 'main' and reject @evil!
@@ -1216,6 +1221,98 @@ describe('Ring 1: lib/receipt.mjs', () => {
       assert.equal(fakeRec.receipt.baseBranch, 'fake-base');
       assert.equal(verifyGateReceipt({ headSha, branch: 'feat/fake-base-attack', baseBranch: 'develop', repoRoot: dir }).valid, false);
       assert.equal(verifyGateReceipt({ headSha, branch: 'feat/fake-base-attack', baseBranch: 'fake-base', repoRoot: dir }).valid, true);
+    });
+  });
+
+  it('Bug 2: catches case-variant committed .agent/.Receipt-Key and .Env on case-insensitive filesystems', () => {
+    withoutReceiptEnv(() => {
+      const { dir, cleanup } = createTempGitRepo();
+      cleanups.push(cleanup);
+      fs.mkdirSync(path.join(dir, '.agent'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.agent/.Receipt-Key'), 'committed-case-variant-secret\n', 'utf8');
+      git(dir, 'add', '-f', '.agent/.Receipt-Key');
+      git(dir, 'commit', '-q', '-m', 'evil: commit case-variant receipt key');
+      if (!fs.existsSync(path.join(dir, '.agent/.receipt-key'))) {
+        fs.writeFileSync(path.join(dir, '.agent/.receipt-key'), 'untracked-lowercase-secret\n', 'utf8');
+      }
+      assert.throws(() => loadReceiptKey(dir, { create: false }), (e) => e.code === 'RECEIPT_KEY_UNUSABLE');
+
+      const envRepo = createTempGitRepo();
+      cleanups.push(envRepo.cleanup);
+      const envLine = ['SEALIT_RECEIPT', '_KEY=committed-case-env\n'].join('');
+      fs.writeFileSync(path.join(envRepo.dir, '.Env'), envLine, 'utf8');
+      git(envRepo.dir, 'add', '-f', '.Env');
+      git(envRepo.dir, 'commit', '-q', '-m', 'evil: commit case-variant .Env');
+      if (!fs.existsSync(path.join(envRepo.dir, '.env'))) {
+        fs.writeFileSync(path.join(envRepo.dir, '.env'), envLine, 'utf8');
+      }
+      assert.throws(() => loadReceiptKey(envRepo.dir, { create: false }), (e) => e.code === 'RECEIPT_KEY_UNUSABLE');
+    });
+  });
+
+  it('Bug 5: preserves branch binding for case-variant branch names Develop and Main', () => {
+    withoutReceiptEnv(() => {
+      const { dir, cleanup } = createTempGitRepo();
+      cleanups.push(cleanup);
+      const key = loadReceiptKey(dir, { create: true });
+      process.env.SEALIT_RECEIPT_KEY = key.toString('utf8');
+
+      git(dir, 'checkout', '-q', '-b', 'feat/other', 'develop');
+      fs.writeFileSync(path.join(dir, 'a.mjs'), 'export const a = 1;\n', 'utf8');
+      git(dir, 'add', 'a.mjs');
+      git(dir, 'commit', '-q', '-m', 'feat: add a');
+      const headSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      seedPassingSession(dir, 'feat/other', headSha, 'code');
+      const issued = issueGateReceipt({ repoRoot: dir });
+      assert.equal(issued.success, true, issued.reason);
+
+      // Verifying against 'feat/other' passes, while case-variant 'Develop' or 'Main' MUST enforce branch binding and reject!
+      assert.equal(verifyGateReceipt({ headSha, branch: 'feat/other', repoRoot: dir }).valid, true);
+      assert.equal(verifyGateReceipt({ headSha, branch: 'Develop', repoRoot: dir }).valid, false);
+      assert.equal(verifyGateReceipt({ headSha, branch: 'Main', repoRoot: dir }).valid, false);
+    });
+  });
+
+  it('Bug 6: keyless SSHSIG bootstrap verifies cleanly and signReceiptSsh selects principal matching namespaces="sealit-receipt"', () => {
+    const sshProbe = spawnSync('ssh-keygen', ['-Y', 'sign', '-h'], { stdio: 'pipe' });
+    if (sshProbe.error) return;
+    withoutReceiptEnv(() => {
+      const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-bug6-keys-'));
+      cleanups.push(() => fs.rmSync(keyDir, { recursive: true, force: true }));
+      const aliceKey = path.join(keyDir, 'id_alice');
+      assert.equal(spawnSync('ssh-keygen', ['-t', 'ed25519', '-N', '', '-f', aliceKey, '-q'], { stdio: 'pipe' }).status, 0);
+      const alicePub = fs.readFileSync(`${aliceKey}.pub`, 'utf8').trim();
+
+      // 6a + 6b: Brand-new repo (existing base commit, no HMAC key, 0 prior receipts) introducing allowed_signers with git namespace listed BEFORE sealit-receipt
+      const { dir, cleanup } = createTempGitRepo();
+      cleanups.push(cleanup);
+      git(dir, 'checkout', '-q', '-b', 'feat/bootstrap-sshsig', 'develop');
+      fs.mkdirSync(path.join(dir, '.agent'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, '.agent/allowed_signers'),
+        `alice-git@example.com namespaces="git" ${alicePub}\n@alice namespaces="sealit-receipt" ${alicePub}\n`,
+        'utf8'
+      );
+      git(dir, 'add', '.agent/allowed_signers');
+      git(dir, 'commit', '-q', '-m', 'chore: bootstrap allowed_signers');
+      const headSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      seedPassingSession(dir, 'feat/bootstrap-sshsig', headSha, 'code');
+
+      const prevSigningKey = process.env.SEALIT_SIGNING_KEY;
+      process.env.SEALIT_SIGNING_KEY = aliceKey;
+      try {
+        const issued = issueGateReceipt({ repoRoot: dir });
+        assert.equal(issued.success, true, issued.reason);
+        assert.equal(issued.receipt.signature.alg, 'SSHSIG');
+        assert.equal(issued.receipt.signature.principal, '@alice');
+        assert.equal(issued.receipt.reviewer, '@alice');
+
+        const verified = verifyGateReceipt({ headSha, branch: 'feat/bootstrap-sshsig', repoRoot: dir });
+        assert.equal(verified.valid, true, verified.reason);
+      } finally {
+        if (prevSigningKey === undefined) delete process.env.SEALIT_SIGNING_KEY;
+        else process.env.SEALIT_SIGNING_KEY = prevSigningKey;
+      }
     });
   });
 });

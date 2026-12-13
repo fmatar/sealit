@@ -7,7 +7,7 @@ import {
   readBlobs, readChangeSet, readFileSafe, resolveEffectiveDiffBase, resolveInsideRepo,
   resolveRange, writeFileAtomic
 } from './git.mjs';
-import { loadEffectivePolicy } from './config.mjs';
+import { loadEffectivePolicy, stableJson } from './config.mjs';
 import { appendAuditRecord } from './ledger.mjs';
 import { checkArchRings, patternMatchesPath } from './arch.mjs';
 import { isTestFilePath } from './parsers.mjs';
@@ -32,6 +32,8 @@ function isBlanketFilePattern(rawPat = '') {
   const norm = String(rawPat || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
   if (!norm || !/[A-Za-z0-9_-]/.test(norm)) return true;
   if (/^\*+(?:\.[A-Za-z0-9_-]+)?$/.test(norm)) return true;
+  const segs = norm.split('/').filter(Boolean);
+  if (segs.every((s) => /[*?]/.test(s))) return true;
   return false;
 }
 
@@ -282,7 +284,29 @@ function hasPackageJsonStructuralDiff(curRaw, baseRaw) {
   } catch {
     return true;
   }
-  return STRUCTURAL_PKG_KEYS.some((k) => JSON.stringify(curPkg[k] ?? null) !== JSON.stringify(basePkg[k] ?? null));
+  return STRUCTURAL_PKG_KEYS.some((k) => stableJson(curPkg[k] ?? null) !== stableJson(basePkg[k] ?? null));
+}
+
+function stripYamlBlockScalars(normalized) {
+  const lines = normalized.split('\n');
+  const out = [];
+  let blockIndent = null;
+  for (const line of lines) {
+    if (blockIndent !== null) {
+      if (!line.trim()) { out.push(''); continue; }
+      const indent = line.match(/^ */)[0].length;
+      if (indent > blockIndent) { out.push(''); continue; }
+      blockIndent = null;
+    }
+    const m = line.match(/^(\s*)(?:-\s+|[^#\n]+:\s*)[|>][+-]?\d*(?:\s+#.*)?$/);
+    if (m) {
+      blockIndent = m[1].length;
+      out.push(line.replace(/[|>][+-]?\d*(?:\s+#.*)?$/, ''));
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
 }
 
 function validateOpenApiContract(raw, relFile) {
@@ -314,19 +338,20 @@ function validateOpenApiContract(raw, relFile) {
   if (/^\t+/m.test(normalized)) {
     return `YAML contract '${relFile}' contains invalid tab indentation.`;
   }
+  const scanText = stripYamlBlockScalars(normalized);
   const stack = [];
   let inSingle = false;
   let inDouble = false;
-  const canOpenQuote = (idx) => idx === 0 || /[\s:\-[{,]/.test(normalized[idx - 1]);
-  for (let i = 0; i < normalized.length; i++) {
-    const ch = normalized[i];
+  const canOpenQuote = (idx) => idx === 0 || /[\s:\-[{,]/.test(scanText[idx - 1]);
+  for (let i = 0; i < scanText.length; i++) {
+    const ch = scanText[i];
     if (ch === '\\' && inDouble) {
       i++;
       continue;
     }
     if (ch === "'" && !inDouble) {
       if (inSingle) {
-        if (normalized[i + 1] === "'") { i++; continue; }
+        if (scanText[i + 1] === "'") { i++; continue; }
         inSingle = false;
       } else if (canOpenQuote(i)) {
         inSingle = true;
@@ -335,8 +360,8 @@ function validateOpenApiContract(raw, relFile) {
       if (inDouble) inDouble = false;
       else if (canOpenQuote(i)) inDouble = true;
     } else if (!inSingle && !inDouble) {
-      if (ch === '#') {
-        const nl = normalized.indexOf('\n', i);
+      if (ch === '#' && (i === 0 || /[ \t\n]/.test(scanText[i - 1]))) {
+        const nl = scanText.indexOf('\n', i);
         if (nl === -1) break;
         i = nl;
         continue;
@@ -462,7 +487,7 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
     if (normId) baseAdrMetaByPath.set(relBase.toLowerCase(), { id: normId, scope: baseScope });
     if (normId && !baseAdrFileById.has(normId)) baseAdrFileById.set(normId, relBase);
     const baseStatus = String(fm.status || '').toLowerCase();
-    if (baseStatus === 'accepted' || baseStatus === 'superseded') {
+    if (baseStatus === 'accepted' || baseStatus === 'superseded' || baseStatus === 'rejected' || !baseStatus) {
       baseNonGovernablePaths.add(relBase.toLowerCase());
       if (normId) baseNonGovernableIds.add(normId);
       if (gitlinkReplacedPaths.has(relBase)) triggers.push({ file: relBase, type: 'ADR_MUTATION', scope: 'architectural' });

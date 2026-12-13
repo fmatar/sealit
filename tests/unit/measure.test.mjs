@@ -1135,5 +1135,54 @@ describe('Ring 2: lib/measure.mjs', () => {
     const dirBlocked = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} ${exit2Script}` }, thresholds: { mutationScore: 50 } }, { baseBranch: 'develop' });
     assert.equal(dirBlocked.passed, false);
     assert.equal(dirBlocked.status, 'diff-ignored-mutants');
+
+    // Bug 12: npm run stryker inserts '--', failed mutationStatus persists in lastGate, activeSessionId preferred, and resolveAffectedTests includes .test.ts/.test.tsx
+    const pmPlan = buildMutationPlan(dir, { name: 'root', path: '.', commands: { mutation: 'npm run stryker' } }, { baseBranch: 'develop' });
+    assert.equal(pmPlan.skip, false);
+    const sepIdx = pmPlan.commandArgv.indexOf('--');
+    assert.ok(sepIdx === 3 && pmPlan.commandArgv[sepIdx + 1] !== undefined, JSON.stringify(pmPlan.commandArgv));
+
+    fs.mkdirSync(path.join(dir, 'tests/unit'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'tests/unit/widget.test.tsx'), 'export {};\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'tests/unit/core.test.ts'), 'export {};\n', 'utf8');
+    const affectedTs = resolveAffectedTests(dir, { baseBranch: 'develop' });
+    assert.ok(affectedTs.includes('tests/unit/widget.test.tsx'), JSON.stringify(affectedTs));
+    assert.ok(affectedTs.includes('tests/unit/core.test.ts'), JSON.stringify(affectedTs));
+
+    // Failed mutation (diff-ignored-mutants) records exact mutationStatus in lastGate AND writes to store.activeSessionId when two active sessions share a branch
+    const b12Repo = createTempGitRepo();
+    cleanups.push(b12Repo.cleanup);
+    fs.mkdirSync(path.join(b12Repo.dir, '.agent'), { recursive: true });
+    fs.writeFileSync(
+      path.join(b12Repo.dir, '.agent/sealit-config.json'),
+      JSON.stringify({
+        version: '0.1.0',
+        modules: [{ name: 'root', path: '.', language: 'javascript', commands: { test: `${process.execPath} -e 0`, mutation: `${process.execPath} ${exit2Script}` }, thresholds: { diffCoverage: null, mutationScore: 50 } }]
+      }),
+      'utf8'
+    );
+    git(b12Repo.dir, 'add', '.agent/sealit-config.json');
+    git(b12Repo.dir, 'commit', '-q', '-m', 'chore: base config for bug 12');
+    git(b12Repo.dir, 'checkout', '-q', '-b', 'feat/b12-mut', 'develop');
+    fs.mkdirSync(path.join(b12Repo.dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(b12Repo.dir, 'src/a.mjs'), 'export/* ' + 'Stryker' + ' disable all */ const a = 1;\n', 'utf8');
+    git(b12Repo.dir, 'add', 'src/a.mjs');
+    git(b12Repo.dir, 'commit', '-q', '-m', 'feat: trigger diff-ignored-mutants');
+    const twoSessions = {
+      activeSessionId: 'B',
+      sessions: {
+        A: { issueId: 'A', branch: 'feat/b12-mut', active: true, lastGate: null },
+        B: { issueId: 'B', branch: 'feat/b12-mut', active: true, lastGate: null }
+      }
+    };
+    const gateRes = runGate(b12Repo.dir, {
+      noCache: true,
+      writeSessionFn: (_r, mutator) => mutator(twoSessions)
+    });
+    assert.equal(gateRes.passed, false);
+    assert.equal(gateRes.lastGate.mutationStatus, 'diff-ignored-mutants');
+    assert.equal(gateRes.lastGate.modules[0].mutationStatus, 'diff-ignored-mutants');
+    assert.equal(twoSessions.sessions.B.lastGate?.mutationStatus, 'diff-ignored-mutants', 'must persist lastGate to store.activeSessionId');
+    assert.equal(twoSessions.sessions.A.lastGate, null);
   });
 });

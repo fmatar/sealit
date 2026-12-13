@@ -445,7 +445,7 @@ function resolveMergeSourceState(repoRoot = '.', explicitSha = null, explicitBra
   }
 
   // Always inspect GITHEAD_<sha> and GIT_REFLOG_ACTION for branch name even when MERGE_HEAD resolved sha!
-  const gitHeadEntry = Object.entries(process.env).find(([k]) => /^GITHEAD_[0-9a-f]{40}$/i.test(k));
+  const gitHeadEntry = Object.entries(process.env).find(([k]) => /^GITHEAD_[0-9a-f]{40,64}$/i.test(k));
   if (gitHeadEntry) {
     if (!sha) sha = gitHeadEntry[0].slice('GITHEAD_'.length).toLowerCase();
     if (!branch && gitHeadEntry[1]) branch = String(gitHeadEntry[1]).trim();
@@ -605,7 +605,7 @@ function evaluatePushCommitRange({ destBranch, sessionBranch = null, localSha, r
   return { allowed: true, layer: 'PASSED', branch: destBranch };
 }
 
-export function verifyPushGuard({ remoteBranch = null, stdinText = '', stdinError = null, repoRoot = '.' } = {}) {
+export function verifyPushGuard({ remoteBranch = null, stdinText = '', stdinError = null, stdinProvided = false, repoRoot = '.' } = {}) {
   if (stdinError) {
     return {
       allowed: false,
@@ -618,6 +618,10 @@ export function verifyPushGuard({ remoteBranch = null, stdinText = '', stdinErro
     .split('\n')
     .map((l) => l.trim())
     .filter(Boolean);
+
+  if (stdinProvided && lines.length === 0) {
+    return { allowed: true, layer: 'PASSED', branch: null };
+  }
 
   if (lines.length > 0) {
     let lastCheckedBranch = null;

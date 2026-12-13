@@ -191,5 +191,21 @@ describe('Ring 2: lib/hooks.mjs — Marker-Delimited Hook Chaining & Husky/Lefth
     cleanups.push(() => fs.rmSync(globalHooks, { recursive: true, force: true }));
     git(dir, 'config', 'core.hooksPath', globalHooks);
     assert.throws(() => installHooks({ repoRoot: dir }), /outside repository root/i);
+
+    // Bug 14: pre-push INT/TERM trap exits non-zero (does not swallow Ctrl+C) AND bare-repo worktrees allow git-common-dir/hooks
+    const prePushBlock = buildManagedHookBlock('pre-push');
+    assert.match(prePushBlock, /exit 130' INT/);
+    assert.match(prePushBlock, /exit 143' TERM/);
+
+    const bareDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-bare-'));
+    const wtDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-bare-wt-'));
+    fs.rmSync(wtDir, { recursive: true, force: true });
+    cleanups.push(() => fs.rmSync(bareDir, { recursive: true, force: true }));
+    cleanups.push(() => fs.rmSync(wtDir, { recursive: true, force: true }));
+    assert.equal(git(bareDir, 'clone', '--bare', '-q', dir, bareDir).status, 0);
+    assert.equal(git(bareDir, 'worktree', 'add', '-q', wtDir, 'develop').status, 0);
+    const bareRes = installHooks({ repoRoot: wtDir });
+    assert.equal(bareRes.installed.length, 4);
+    assert.equal(fs.existsSync(path.join(bareDir, 'hooks/pre-push')), true);
   });
 });
