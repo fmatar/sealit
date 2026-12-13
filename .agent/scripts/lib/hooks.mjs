@@ -28,7 +28,7 @@ export function buildManagedHookBlock(sub) {
   if (sub === 'pre-push') {
     return [
       start,
-      `# sealit v0.0.5 4-Layer Git Guard (${sub})`,
+      `# sealit 4-Layer Git Guard (${sub})`,
       '_SEALIT_STDIN_FILE="$(mktemp "${TMPDIR:-/tmp}/sealit-pre-push.XXXXXX" 2>/dev/null || printf "%s/sealit-pre-push.%s" "${TMPDIR:-/tmp}" "$$")"',
       'trap \'rm -f "$_SEALIT_STDIN_FILE"\' EXIT',
       'trap \'rm -f "$_SEALIT_STDIN_FILE"; exit 130\' INT',
@@ -52,7 +52,7 @@ export function buildManagedHookBlock(sub) {
   }
   return [
     start,
-    `# sealit v0.0.5 4-Layer Git Guard (${sub})`,
+    `# sealit 4-Layer Git Guard (${sub})`,
     'if [ -f ".agent/scripts/sealit-engine.mjs" ]; then',
     `  node .agent/scripts/sealit-engine.mjs guard ${sub} || exit $?`,
     'elif [ -f "$HOME/.sealit/scripts/sealit-engine.mjs" ]; then',
@@ -93,7 +93,7 @@ function hasExecutableUserLines(text) {
 
 function isLegacyStandaloneSealitHook(raw, sub) {
   const norm = String(raw || '').replace(/\r\n/g, '\n');
-  const hasHeader = /^# (?:sealit|agentic-sdlc) v\d+\.\d+\.\d+ 4-Layer Git Guard /m.test(norm);
+  const hasHeader = /^# (?:sealit|agentic-sdlc)(?: v\d+\.\d+\.\d+)? 4-Layer Git Guard /m.test(norm);
   const hasGuard = norm.includes(`sealit-engine.mjs guard ${sub}`) || norm.includes(`sdlc-engine.mjs guard ${sub}`);
   if (!hasHeader || !hasGuard) return false;
   const nonBoilerplate = norm

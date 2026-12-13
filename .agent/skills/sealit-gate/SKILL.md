@@ -36,14 +36,16 @@ Run both reviewers in parallel with fresh contexts and **keep their findings sep
    node .agent/scripts/sealit-engine.mjs gate --no-cache
 
    # Atomically signs receipt, commits docs/AUDIT_CHAIN.jsonl through pre-commit,
-   # runs `sealit verify`, and returns the PR proof body (`prBody`):
+   # runs `sealit verify`, and returns the PR proof body (`prBody`).
+   # Use --commit only with --verdict approve (in SSHSIG repos, signer principal comes from .agent/allowed_signers):
    node .agent/scripts/sealit-engine.mjs review record \
-     --verdict <approve|request-changes> \
+     --verdict approve \
      --reviewer "@sealit-gate" \
      --peer-review "<spec_axis_notes>" \
      --arch-review "<arch_security_axis_notes>" \
      --commit
    ```
+   - If rebasing or back-merging causes a `docs/AUDIT_CHAIN.jsonl` conflict or chain mismatch, never hand-edit the JSONL; rebuild cleanly with `node .agent/scripts/sealit-engine.mjs audit reindex --base <branch> --write`.
 
 ## Confirm with user before
 - Dismissing any security, architectural, or spec-fidelity blocker, or recording an approving merge receipt when required by repo policy.

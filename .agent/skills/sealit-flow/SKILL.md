@@ -15,7 +15,7 @@ Check for `.agent/sealit-config.json` first. Without it, **stop**: governed bran
 ## Core Invariants & Slicing Strategy
 1. **Protected-Branch Git Flow**: Never commit, merge, or push directly to `main` or `develop`. Feature/fix/chore PRs target `develop` (or `main` on trunk-only repos without `develop`); PRs targeting `main` originate exclusively from `develop` when `develop` exists.
 2. **Tracer-Bullet Vertical Slicing**: Break multi-part work into narrow, end-to-end vertical slices that cut cleanly across necessary layers and stay verifiable on their own. Do any enabling prefactoring first.
-3. **Wide Refactors Use Expand–Contract**: When a mechanical change spans too many callers for one vertical slice, sequence as **Expand** (add new interface beside old, tests green) $\rightarrow$ **Migrate** (move callers in bounded batches) $\rightarrow$ **Contract** (delete old form once unused).
+3. **Wide Refactors Use Expand–Contract**: When a mechanical change spans too many callers for one vertical slice, sequence as **Expand** (add new interface beside old, tests green) -> **Migrate** (move callers in bounded batches) -> **Contract** (delete old form once unused).
 4. **Optional Parallel Subagent Worktrees**: For independent slices in a task graph, spawn isolated read-only or implementer subagents (your harness's subagent tool, e.g. Claude Code's `Task`) using sparse **context pointers** (`PRODUCT.md`, `docs/specs/*`, `GLOSSARY.md`, commits), each bound to its own worktree against the feature/integration branch:
    ```bash
    node .agent/scripts/sealit-engine.mjs begin --issue <slice-id> --title "<slice>" --base <feature-branch> --worktree .worktrees/<slice-id>
@@ -38,6 +38,7 @@ node .agent/scripts/sealit-engine.mjs gate --no-cache
 # (code mode: run sealit-gate review plan -> review record --verdict approve --commit)
 
 # 4. Open PR using the returned prBody -> after merge, close session
+# (If rebasing/back-merging causes a docs/AUDIT_CHAIN.jsonl conflict, run: audit reindex --base <branch> --write)
 node .agent/scripts/sealit-engine.mjs end --issue <id>
 ```
 
