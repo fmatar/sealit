@@ -424,6 +424,11 @@ describe('Ring 2: lib/measure.mjs', () => {
     assert.equal(multiPlan.shards.length, 2);
     assert.equal(new Set(multiPlan.shards.map((s) => s.tempDirName)).size, 2, 'each shard gets an isolated .stryker-tmp/ tempDirName');
     assert.ok(multiPlan.shards.every((s) => s.tempDirName.startsWith('.stryker-tmp/shard-')));
+    for (const s of multiPlan.shards) {
+      const cfgArg = s.commandArgv.find((a) => a.endsWith('.config.json'));
+      const sc = JSON.parse(fs.readFileSync(path.join(dir, cfgArg), 'utf8'));
+      assert.ok(Array.isArray(sc.ignorePatterns) && sc.ignorePatterns.includes('.stryker-tmp'), 'shard config must ignore sibling .stryker-tmp sandboxes');
+    }
     const fullPlan = buildMutationPlan(dir, { name: 'root', path: '.', commands: { mutation: './node_modules/.bin/stryker run' } }, { full: true });
     assert.equal(Array.isArray(fullPlan.shards) && fullPlan.shards.length === 3, true);
 

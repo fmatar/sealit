@@ -230,6 +230,7 @@ export function buildMutationPlan(repoRoot = '.', mod = {}, { full = false, forc
       const tempDirName = `.stryker-tmp/shard-${idx}-${stem}`;
       const cfgRel = writeScopedCfg(`stryker-shard-${idx}-${stem}.config.json`, {
         tempDirName,
+        ignorePatterns: [...new Set([...(Array.isArray(strykerCfg.ignorePatterns) ? strykerCfg.ignorePatterns : []), '.stryker-tmp', ...(strykerCfg.tempDirName ? [strykerCfg.tempDirName] : [])])],
         ...(perShardConcurrency ? { concurrency: perShardConcurrency } : {}),
         thresholds: { ...(strykerCfg.thresholds || {}), break: null },
         jsonReporter: { ...(strykerCfg.jsonReporter || {}), fileName: reportRel },
