@@ -443,6 +443,34 @@ describe('Ring 2: lib/measure.mjs', () => {
     assert.equal(shardedRes.passed, true);
     assert.equal(shardedRes.killed, 2);
 
+    // B2 / SEC-05: Parallel shard runner (SEALIT_SHARD_CONCURRENCY=2) drains/ignores heavy >128KB stdout without pipe deadlock and strips NODE_V8_COVERAGE
+    fs.writeFileSync(
+      path.join(dir, 'tests/helpers/noisy-stryker-shard.mjs'),
+      `import fs from 'node:fs'; import path from 'node:path';
+       if (process.env.NODE_V8_COVERAGE) process.exit(4);
+       process.stdout.write('X'.repeat(200000) + '\\n');
+       const cfg = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+       const out = cfg.jsonReporter.fileName;
+       fs.mkdirSync(path.dirname(out), { recursive: true });
+       const src = process.argv[5].split(':')[0];
+       fs.writeFileSync(out, JSON.stringify({ files: { [src]: { mutants: [{ id: '1', status: 'Killed', location: { start: { line: 1 }, end: { line: 1 } } }] } } }));`,
+      'utf8'
+    );
+    const prevConc = process.env.SEALIT_SHARD_CONCURRENCY;
+    const prevCov = process.env.NODE_V8_COVERAGE;
+    process.env.SEALIT_SHARD_CONCURRENCY = '2';
+    process.env.NODE_V8_COVERAGE = '/tmp/should-be-stripped';
+    try {
+      const parallelRes = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} tests/helpers/noisy-stryker-shard.mjs run` }, thresholds: { mutationScore: 80 } });
+      assert.equal(parallelRes.passed, true);
+      assert.equal(parallelRes.killed, 2);
+    } finally {
+      if (prevConc === undefined) delete process.env.SEALIT_SHARD_CONCURRENCY;
+      else process.env.SEALIT_SHARD_CONCURRENCY = prevConc;
+      if (prevCov === undefined) delete process.env.NODE_V8_COVERAGE;
+      else process.env.NODE_V8_COVERAGE = prevCov;
+    }
+
     // Crashing shard (missing/stale shard report) MUST fail closed instead of bypassing via diff-zero-mutants
     fs.writeFileSync(path.join(dir, 'tests/helpers/crash-stryker-shard.mjs'), 'process.exit(2);\n', 'utf8');
     assert.throws(() =>

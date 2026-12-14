@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { assertNoSymlinkAncestors, fileExists, gitOutput, parseFrontmatter, readFileSafe, resolveGitCommonRepoRoot, writeFileAtomic } from './git.mjs';
+import { assertNoSymlinkAncestors, fileExists, gitOutput, parseFrontmatter, readFileSafe, resolveGitCommonRepoRoot, resolveInsideRepo, writeFileAtomic } from './git.mjs';
 import { generateConfig, upgradeConfigToV010, validateConfigFile } from './config.mjs';
 import { inspectReceiptKeyStatus, loadReceiptKey, resolveSshSigningKey, verifyAuditChain } from './receipt.mjs';
 import { inspectHooks, installHooks } from './hooks.mjs';
@@ -502,16 +502,23 @@ function resolveSourceSubdir(absSource, primaryRel, globalRel) {
   return fileExists(p2) ? p2 : p1;
 }
 
+const STRICT_SSH_KEY_TYPE_RE = /^(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)$/;
+
 function scaffoldAllowedSigners(absTarget, { homeDir = null, sshKey = null, warnings = [] } = {}) {
-  const signersPath = path.join(absTarget, '.agent/allowed_signers');
-  const existing = readFileSafe(signersPath);
+  const signersPath = resolveInsideRepo(absTarget, '.agent/allowed_signers');
+  const st = fs.lstatSync(signersPath, { throwIfNoEntry: false });
+  if (st?.isSymbolicLink()) {
+    throw new Error(`Refusing symlink at '${signersPath}'.`);
+  }
+  const existing = st?.isFile() ? readFileSafe(signersPath) : null;
   if (existing && existing.split(/\r?\n/).some((l) => l.trim() && !l.trim().startsWith('#'))) {
     return { created: false, existed: true, path: signersPath };
   }
   const resolvedHome = path.resolve(homeDir || os.homedir());
+  const expandTilde = (p) => (p.startsWith('~/') || p.startsWith('~\\') ? path.join(resolvedHome, p.slice(2)) : p);
   const candidates = [];
   if (sshKey) {
-    candidates.push(String(sshKey).trim());
+    candidates.push(expandTilde(String(sshKey).trim()));
   } else {
     const configured = resolveSshSigningKey(absTarget);
     if (configured) candidates.push(configured);
@@ -527,19 +534,20 @@ function scaffoldAllowedSigners(absTarget, { homeDir = null, sshKey = null, warn
       : readFileSafe(cand.endsWith('.pub') ? cand : `${cand}.pub`);
     if (!raw) continue;
     const parts = raw.trim().split(/\s+/);
-    if (parts.length >= 2 && /^(?:ssh-|sk-ssh-|ecdsa-sha2-)/.test(parts[0])) {
+    if (parts.length >= 2 && STRICT_SSH_KEY_TYPE_RE.test(parts[0]) && /^[A-Za-z0-9+/=]{16,}$/.test(parts[1])) {
       pubLine = `${parts[0]} ${parts[1]}`;
       break;
     }
   }
   if (!pubLine) {
-    warnings.push('--sshsig requested but no SSH public key found; pass --ssh-key <path>.pub or create .agent/allowed_signers manually.');
+    warnings.push('--sshsig requested but no valid SSH public key found; pass --ssh-key <path>.pub or create .agent/allowed_signers manually.');
     return { created: false, existed: false, path: signersPath };
   }
   const rawIdentity = (gitOutput(['config', '--get', 'user.email'], absTarget) || gitOutput(['config', '--get', 'user.name'], absTarget) || 'maintainer')
     .trim()
-    .replace(/[\r\n\s,]+/g, '-');
-  const principal = rawIdentity.includes('@') ? rawIdentity : `@${rawIdentity || 'maintainer'}`;
+    .replace(/[^A-Za-z0-9._@+-]+/g, '-')
+    .replace(/^[-#]+|-+$/g, '');
+  const principal = rawIdentity ? (rawIdentity.includes('@') ? rawIdentity : `@${rawIdentity}`) : '@maintainer';
   assertNoSymlinkAncestors(absTarget, path.dirname(signersPath));
   writeFileAtomic(signersPath, `# Sealit authorized OpenSSH Stage 7 receipt signers (SSHSIG)\n${principal} namespaces="sealit-receipt" ${pubLine}\n`);
   return { created: true, existed: false, path: signersPath, principal };

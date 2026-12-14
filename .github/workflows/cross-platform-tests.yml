@@ -37,9 +37,10 @@ jobs:
           package-manager-cache: false
 
       - name: Run Full Test Suite (Zero Runtime Dependencies)
+        shell: bash
         env:
           SEALIT_RECEIPT_KEY: ci-dummy-test-key
           SDLC_RECEIPT_KEY: ci-dummy-test-key
         run: |
-          npm run lint
+          node --check bin/sealit.mjs .agent/scripts/sealit-engine.mjs .agent/scripts/lib/*.mjs tests/helpers/*.mjs tests/unit/*.mjs
           npm test

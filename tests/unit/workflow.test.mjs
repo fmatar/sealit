@@ -216,4 +216,20 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
     assert.match(buildQualityGateWorkflow({ repoRoot: bunDir }), /oven-sh\/setup-bun/);
     assert.match(buildQualityGateWorkflow({ repoRoot: bunDir }), /bun install --frozen-lockfile/);
   });
+
+  it('Track 3A & SEC-04: buildGitLabCIWorkflow enforces fork MR guard, scrubs HMAC secrets inside sealit-gate script, and fails closed on fetch', () => {
+    const glDir = makeTmpDir();
+    fs.writeFileSync(path.join(glDir, 'package.json'), JSON.stringify({ name: 'gl-app' }), 'utf8');
+    const glYaml = buildGitLabCIWorkflow({ repoRoot: glDir });
+    assert.match(glYaml, /sealit-verify:/);
+    assert.match(glYaml, /sealit-gate:/);
+    assert.match(glYaml, /CI_MERGE_REQUEST_SOURCE_PROJECT_ID/);
+    assert.match(glYaml, /unset SEALIT_RECEIPT_KEY SDLC_RECEIPT_KEY/);
+    assert.match(glYaml, /export SEALIT_RECEIPT_KEY="ci-dummy" SDLC_RECEIPT_KEY="ci-dummy"/);
+    assert.doesNotMatch(glYaml, /git fetch origin .* \|\| true/);
+
+    const installed = installCIWorkflow({ repoRoot: glDir, provider: 'gitlab', force: true });
+    assert.equal(installed.installed, true);
+    assert.equal(fs.existsSync(path.join(glDir, '.gitlab-ci.yml')), true);
+  });
 });

@@ -210,20 +210,26 @@ function expandWorkspacePattern(absRoot, rawPat) {
   const clean = String(rawPat || '').trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
   if (!clean || clean.startsWith('!') || clean.includes('..') || clean === '.') return [];
   const segs = clean.split('/').filter(Boolean);
+  if (segs.length > 8) return [];
   let dirs = [absRoot];
   for (const seg of segs) {
     const next = [];
     for (const d of dirs) {
+      if (next.length >= 256) break;
       if (seg === '*' || seg === '**') {
         let entries = [];
         try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; }
         for (const e of entries) {
           if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue;
           next.push(path.join(d, e.name));
+          if (next.length >= 256) break;
         }
       } else {
         const cand = path.join(d, seg);
-        try { if (fs.statSync(cand).isDirectory()) next.push(cand); } catch {}
+        try {
+          const st = fs.lstatSync(cand);
+          if (st.isDirectory() && !st.isSymbolicLink()) next.push(cand);
+        } catch {}
       }
     }
     dirs = next;
@@ -271,7 +277,8 @@ export function detectWorkspaceModules(repoRoot = '.') {
   // 2. Rust Cargo workspace
   const cargoRaw = readFileSafe(path.join(absRoot, 'Cargo.toml'));
   if (cargoRaw && /^\s*\[workspace\]/m.test(cargoRaw)) {
-    const m = cargoRaw.match(/\[workspace\][\s\S]*?members\s*=\s*\[([\s\S]*?)\]/);
+    const wsSec = cargoRaw.match(/(?:^|\r?\n)\s*\[workspace\]([\s\S]*?)(?=\r?\n\s*\[|$)/);
+    const m = wsSec && wsSec[1].match(/\bmembers\s*=\s*\[([\s\S]*?)\]/);
     if (m) {
       for (const item of m[1].matchAll(/["']([^"']+)["']/g)) {
         for (const rel of expandWorkspacePattern(absRoot, item[1])) {

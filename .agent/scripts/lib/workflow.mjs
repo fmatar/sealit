@@ -409,6 +409,10 @@ sealit-verify:
     - apk add --no-cache git openssh-client
     - git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" "+refs/heads/develop:refs/remotes/origin/develop" || git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - |
+      if [ -n "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" ] && [ "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" != "$CI_PROJECT_ID" ]; then
+        echo "Fork merge request requires maintainer branch verification and a signed Stage 7 gate receipt." >&2
+        exit 1
+      fi
       if { [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ] || [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "master" ]; } && git show-ref --verify --quiet refs/remotes/origin/develop && [ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" != "develop" ]; then
         echo "Merge requests targeting $CI_MERGE_REQUEST_TARGET_BRANCH_NAME must originate from develop." >&2
         exit 1
@@ -441,22 +445,30 @@ sealit-gate:
   image: node:22-alpine
   variables:
     GIT_DEPTH: "0"
-    SEALIT_RECEIPT_KEY: "ci-dummy-test-key"
-    SDLC_RECEIPT_KEY: "ci-dummy-test-key"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "master" || $CI_COMMIT_BRANCH == "develop"'
   script:
+    - unset SEALIT_RECEIPT_KEY SDLC_RECEIPT_KEY
+    - export SEALIT_RECEIPT_KEY="ci-dummy" SDLC_RECEIPT_KEY="ci-dummy"
+    - |
+      if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ] && [ -n "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" ] && [ "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" != "$CI_PROJECT_ID" ]; then
+        echo "Fork merge request requires maintainer branch verification." >&2
+        exit 1
+      fi
     - apk add --no-cache git openssh-client${installLine ? `\n    - ${installLine}` : ''}
     - |
       GATE_BIN=".agent/scripts/sealit-engine.mjs"
       if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ] && [ -n "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" ]; then
-        git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" || true
+        git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
         if git cat-file -e "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:.agent/scripts/sealit-engine.mjs" 2>/dev/null; then
           TRUSTED_GATE_DIR="$(mktemp -d)"
           trap 'rm -rf "$TRUSTED_GATE_DIR"' EXIT
           git archive "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" .agent/scripts | tar -x -C "$TRUSTED_GATE_DIR"
           GATE_BIN="$TRUSTED_GATE_DIR/.agent/scripts/sealit-engine.mjs"
+        else
+          echo "Missing .agent/scripts/sealit-engine.mjs on origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME; refusing untrusted MR gate." >&2
+          exit 1
         fi
       fi
       node "$GATE_BIN" config check

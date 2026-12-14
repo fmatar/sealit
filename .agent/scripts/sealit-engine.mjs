@@ -184,7 +184,7 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
         globalMode: Boolean(p.flags['--global']),
         homeDir: p.flags['--home'] || null,
         force: Boolean(p.flags['--force']),
-        sshsig: Boolean(p.flags['--sshsig']),
+        sshsig: Boolean(p.flags['--sshsig'] || p.flags['--ssh-key']),
         sshKey: p.flags['--ssh-key'] || null,
         yes: Boolean(p.flags['--yes'] || p.flags['-y'] || p.flags['--non-interactive'] || jsonMode || !isTTY)
       });
@@ -540,7 +540,12 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
         if (sub === 'checkpoint') {
           const p = parseFlags(subArgs, { bools: ['--write'], values: ['--keep'] });
           if (p.error) return failInvalid(result, p.error, p.exitCode);
-          const cp = checkpointAuditChain({ keep: p.flags['--keep'] !== undefined ? Number(p.flags['--keep']) : 50, write: Boolean(p.flags['--write']), repoRoot });
+          let keep = 50;
+          if (p.flags['--keep'] !== undefined) {
+            if (!/^\d+$/.test(String(p.flags['--keep']))) return failInvalid(result, `--keep must be a non-negative integer, got '${p.flags['--keep']}'.`, 2);
+            keep = Number(p.flags['--keep']);
+          }
+          const cp = checkpointAuditChain({ keep, write: Boolean(p.flags['--write']), repoRoot });
           result.command = 'audit'; result.audit = cp; result.success = cp.success;
           if (!cp.success) result.error = cp.error;
           return result;
@@ -555,7 +560,7 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
           return result;
         }
         if (sub !== 'verify') {
-          return failInvalid(result, `Unknown audit subcommand '${cmdArgs[0]}'. Expected 'verify', 'reindex', or 'merge-driver'.`);
+          return failInvalid(result, `Unknown audit subcommand '${cmdArgs[0]}'. Expected 'verify', 'reindex', 'checkpoint', or 'merge-driver'.`);
         }
       }
       const subArgs = rawCmd === 'audit' && cmdArgs[0]?.toLowerCase() === 'verify' ? cmdArgs.slice(1) : cmdArgs;

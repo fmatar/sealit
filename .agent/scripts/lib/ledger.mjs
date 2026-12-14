@@ -337,27 +337,52 @@ export function mergeAuditChainFiles({ basePath, oursPath, theirsPath, preferThe
   };
 }
 
-export function verifyCheckpointContinuity(activeChain, baseChain, { repoRoot = '.', commitRef = null } = {}) {
-  const cp = activeChain?.records?.[0]?.event === 'EPOCH_CHECKPOINT' ? activeChain.records[0].metadata : null;
-  if (!cp || typeof cp.archivedFile !== 'string') return false;
+const ARCHIVE_FILE_RE = /^docs\/audit-archive\/[A-Za-z0-9._-]+\.jsonl$/;
+
+function loadVerifiedArchiveHop(cp, { repoRoot = '.', commitRef = null } = {}) {
+  if (!cp || typeof cp.archivedFile !== 'string') return null;
   const relArchive = cp.archivedFile.replace(/\\/g, '/').replace(/^\.\//, '');
-  if (!relArchive.startsWith(`${AUDIT_ARCHIVE_DIR}/`) || relArchive.includes('..')) return false;
+  if (!ARCHIVE_FILE_RE.test(relArchive)) return null;
   const absRoot = path.resolve(repoRoot);
   let archivedRaw = null;
   if (commitRef) {
     archivedRaw = readBlobs([`${commitRef}:${relArchive}`], absRoot).get(`${commitRef}:${relArchive}`) ?? null;
-  }
-  if (archivedRaw === null) {
+  } else {
     try {
       const absArch = resolveInsideRepo(absRoot, relArchive);
       if (fileExists(absArch) && !fs.lstatSync(absArch).isSymbolicLink()) archivedRaw = fs.readFileSync(absArch, 'utf8');
-    } catch { return false; }
+    } catch { return null; }
   }
-  if (typeof archivedRaw !== 'string' || !archivedRaw.trim()) return false;
+  if (typeof archivedRaw !== 'string' || !archivedRaw.trim()) return null;
   const digest = crypto.createHash('sha256').update(archivedRaw, 'utf8').digest('hex');
-  if (digest !== cp.archivedChainSha256) return false;
+  if (digest !== cp.archivedChainSha256) return null;
   const archChain = verifyAuditChainContent(archivedRaw);
-  if (!archChain.valid || archChain.chainHead !== cp.archivedRootHash || archChain.recordsCount !== cp.archivedRecordsCount) return false;
+  if (!archChain.valid || archChain.chainHead !== cp.archivedRootHash || archChain.recordsCount !== cp.archivedRecordsCount) return null;
+  if (cp.archivedGateReceiptsCount !== undefined && archChain.gateReceiptsCount !== cp.archivedGateReceiptsCount) return null;
+  return { relArchive, archChain };
+}
+
+export function hasArchivedReceiptSig(chainObj, sigValue, { repoRoot = '.', commitRef = null, maxDepth = 32 } = {}) {
+  if (!sigValue || !chainObj?.valid) return false;
+  const visited = new Set();
+  let cur = chainObj;
+  for (let depth = 0; depth < maxDepth; depth++) {
+    const first = cur?.records?.[0];
+    if (first?.event !== 'EPOCH_CHECKPOINT') return false;
+    const hop = loadVerifiedArchiveHop(first.metadata, { repoRoot, commitRef });
+    if (!hop || visited.has(hop.relArchive)) return true; // fail closed on missing/corrupt/cyclic archive
+    visited.add(hop.relArchive);
+    if ((hop.archChain.records || []).some((r) => r.metadata?.signature?.value === sigValue)) return true;
+    cur = hop.archChain;
+  }
+  return true; // fail closed if archive depth exceeds maxDepth
+}
+
+export function verifyCheckpointContinuity(activeChain, baseChain, { repoRoot = '.', commitRef = null } = {}) {
+  const cp = activeChain?.records?.[0]?.event === 'EPOCH_CHECKPOINT' ? activeChain.records[0].metadata : null;
+  const hop = loadVerifiedArchiveHop(cp, { repoRoot, commitRef });
+  if (!hop) return false;
+  const { archChain } = hop;
   if (!baseChain?.present || baseChain.recordsCount === 0) return true;
   if (!baseChain.valid) return false;
   if (baseChain.recordsCount <= archChain.recordsCount) {
@@ -368,7 +393,7 @@ export function verifyCheckpointContinuity(activeChain, baseChain, { repoRoot = 
   if (activeChain.records.length - 1 < remainingBase.length) return false;
   return remainingBase.every((br, idx) => {
     const ar = activeChain.records[1 + idx];
-    return ar && ar.event === br.event && canonicalJSON(ar.metadata) === canonicalJSON(br.metadata);
+    return ar && ar.event === br.event && ar.timestamp === br.timestamp && canonicalJSON(ar.metadata) === canonicalJSON(br.metadata);
   });
 }
 

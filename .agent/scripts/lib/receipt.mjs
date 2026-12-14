@@ -13,8 +13,8 @@ import {
 import { loadEffectivePolicy } from './config.mjs';
 import {
   AUDIT_LEDGER_FILE, GENESIS_HASH, appendAuditRecord, calculateRecordHash, canonicalJSON,
-  checkpointAuditChain, mergeAuditChainFiles, reindexAuditChain, verifyAuditChain,
-  verifyAuditChainContent, verifyCheckpointContinuity
+  checkpointAuditChain, hasArchivedReceiptSig, mergeAuditChainFiles, reindexAuditChain,
+  verifyAuditChain, verifyAuditChainContent, verifyCheckpointContinuity
 } from './ledger.mjs';
 import {
   computeKernelDigest, computeTreeHash, readActiveSession, readGateCache,
@@ -382,8 +382,11 @@ export function verifyStagedMergeAuditChain({ indexTree, headRef = 'HEAD', p2Ref
   return { valid: true };
 }
 
-function hasReceiptSig(chainObj, sigValue) {
-  return Boolean(sigValue && chainObj?.valid && (chainObj.records || []).some((r) => r.metadata?.signature?.value === sigValue));
+function hasReceiptSig(chainObj, sigValue, opts = null) {
+  if (!sigValue || !chainObj?.valid) return false;
+  if ((chainObj.records || []).some((r) => r.metadata?.signature?.value === sigValue)) return true;
+  if (opts && chainObj.records?.[0]?.event === 'EPOCH_CHECKPOINT') return hasArchivedReceiptSig(chainObj, sigValue, opts);
+  return false;
 }
 
 function extendsLedgerStrict(activeChain, baseChain, opts = null) {
@@ -405,7 +408,7 @@ function verifySquashedProtectedParent(receipt, p1, p2, repoRoot) {
   if (!receipt?.treeSha || !isProtectedBranchHistory(p2, repoRoot) || computeContentTreeSha(p2, repoRoot) !== receipt.treeSha) return false;
   const sigVal = receipt.signature?.value;
   const p2Chain = readCommitChain(p2, repoRoot);
-  if (!p2Chain.present || !p2Chain.valid || !hasReceiptSig(p2Chain, sigVal) || hasReceiptSig(readCommitChain(p1, repoRoot), sigVal)) return false;
+  if (!p2Chain.present || !p2Chain.valid || !hasReceiptSig(p2Chain, sigVal) || hasReceiptSig(readCommitChain(p1, repoRoot), sigVal, { repoRoot, commitRef: p1 })) return false;
   let sqCommit = p2;
   while (true) {
     const prev = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${sqCommit}^1`], repoRoot) || '').trim();
@@ -416,7 +419,7 @@ function verifySquashedProtectedParent(receipt, p1, p2, repoRoot) {
   const sqParent = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${sqCommit}^1`], repoRoot) || '').trim();
   if (sqParent) {
     const sqParentChain = readCommitChain(sqParent, repoRoot);
-    if (hasReceiptSig(sqParentChain, sigVal) || !preservesLedgerRecords(p2Chain, sqParentChain)) return false;
+    if (hasReceiptSig(sqParentChain, sigVal, { repoRoot, commitRef: sqParent }) || !preservesLedgerRecords(p2Chain, sqParentChain)) return false;
     const resolvedHead = receipt.headSha ? (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${receipt.headSha}^{commit}`], repoRoot) || '').trim() : '';
     if (resolvedHead) {
       const sqMb = (gitOutput(['merge-base', '--end-of-options', sqParent, resolvedHead], repoRoot) || '').trim();
@@ -432,7 +435,7 @@ function verifyTwoParentCleanMerge(receipt, targetSha, repoRoot, depth = 0) {
   const p2 = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^2`], repoRoot) || '').trim();
   const p3 = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^3`], repoRoot) || '').trim();
   if (!p1 || !p2 || p3 || !isProtectedBranchHistory(p1, repoRoot)) return false;
-  if (hasReceiptSig(readCommitChain(p1, repoRoot), receipt?.signature?.value)) return false;
+  if (hasReceiptSig(readCommitChain(p1, repoRoot), receipt?.signature?.value, { repoRoot, commitRef: p1 })) return false;
 
   const p2MultiParent = Boolean((gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${p2}^2`], repoRoot) || '').trim());
   const p2Matches =
@@ -704,7 +707,8 @@ function resolveReceiptTrustContext({ absRoot, targetSha, baseBranch = null, isM
 
 function selectActiveAllowedSigners(trust, hmacKey) {
   if (hasAllowedSignersContent(trust.anchorSignersRaw)) return trust.anchorSignersRaw;
-  if (!trust.orphanCommit && !hmacKey && trust.anchorChain.gateReceiptsCount === 0 && hasAllowedSignersContent(trust.headSignersRaw)) {
+  const anchorCheckpointed = trust.anchorChain?.records?.[0]?.event === 'EPOCH_CHECKPOINT';
+  if (!trust.orphanCommit && !hmacKey && !anchorCheckpointed && trust.anchorChain.gateReceiptsCount === 0 && hasAllowedSignersContent(trust.headSignersRaw)) {
     return trust.headSignersRaw;
   }
   return null;
@@ -763,7 +767,10 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
     const vtMs = Number.isFinite(issuedMs) && Number.isFinite(commitDateMs) ? Math.min(issuedMs, commitDateMs) : (Number.isFinite(commitDateMs) ? commitDateMs : issuedMs);
     return verifyReceiptSsh(m, activeAllowedSigners, { verifyTime: Number.isFinite(vtMs) ? new Date(vtMs).toISOString() : null });
   };
-  const isReplayedReceipt = (sig) => Boolean((trust.trustAnchorCommit && hasReceiptSig(trust.anchorChain, sig)) || (baseCommit && hasReceiptSig(baseChain, sig)));
+  const isReplayedReceipt = (sig) => Boolean(
+    (trust.trustAnchorCommit && hasReceiptSig(trust.anchorChain, sig, { repoRoot: absRoot, commitRef: trust.trustAnchorCommit })) ||
+    (baseCommit && hasReceiptSig(baseChain, sig, { repoRoot: absRoot, commitRef: baseCommit }))
+  );
 
   let activeChain = chain;
   const findMatchingReceipt = (recordsList) =>
