@@ -7,10 +7,12 @@ import { createTempGitRepo, git, withoutReceiptEnv } from '../helpers/test-harne
 import {
   AUDIT_LEDGER_FILE,
   appendAuditRecord,
+  checkpointAuditChain,
   mergeAuditChainFiles,
   reindexAuditChain,
   verifyAuditChain,
-  verifyAuditChainContent
+  verifyAuditChainContent,
+  verifyCheckpointContinuity
 } from '../../.agent/scripts/lib/ledger.mjs';
 import { signReceiptPayload, verifyReceiptSignature } from '../../.agent/scripts/lib/receipt.mjs';
 import { runCLI } from '../../.agent/scripts/sealit-engine.mjs';
@@ -268,5 +270,48 @@ describe('Ring 1: lib/ledger.mjs — Concurrent-PR Audit Reindex & 3-Way Git Mer
       if (prevReflog === undefined) delete process.env.GIT_REFLOG_ACTION;
       else process.env.GIT_REFLOG_ACTION = prevReflog;
     }
+  });
+
+  it('Track 3B: checkpointAuditChain archives older records into verifiable EPOCH_CHECKPOINT and fails closed on tampered archives', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    for (let i = 1; i <= 5; i++) {
+      appendAuditRecord({ event: 'ADR_APPROVED', metadata: { id: `ADR-00${i}` }, repoRoot: dir });
+    }
+    const baseChain = { present: true, ...verifyAuditChain(dir) };
+    assert.equal(baseChain.recordsCount, 5);
+
+    // Invalid --keep fails cleanly; keep >= count is a no-op
+    assert.equal(checkpointAuditChain({ keep: -1, repoRoot: dir }).success, false);
+    const noop = checkpointAuditChain({ keep: 10, repoRoot: dir });
+    assert.equal(noop.success, true);
+    assert.equal(noop.needed, false);
+
+    // Dry-run reports plan without modifying disk
+    const dry = checkpointAuditChain({ keep: 2, write: false, repoRoot: dir });
+    assert.equal(dry.success, true);
+    assert.equal(dry.needed, true);
+    assert.equal(dry.written, false);
+    assert.equal(dry.archivedRecordsCount, 3);
+    assert.equal(fs.existsSync(path.join(dir, dry.archivedFile)), false);
+
+    // Write archives first 3 records and retains last 2 linked from EPOCH_CHECKPOINT record 0
+    const cp = checkpointAuditChain({ keep: 2, write: true, repoRoot: dir });
+    assert.equal(cp.success, true, cp.error);
+    assert.equal(cp.written, true);
+    assert.equal(cp.recordsCount, 3);
+    assert.equal(fs.existsSync(path.join(dir, cp.archivedFile)), true);
+
+    const activeChain = { present: true, ...verifyAuditChain(dir) };
+    assert.equal(activeChain.valid, true);
+    assert.equal(activeChain.records[0].event, 'EPOCH_CHECKPOINT');
+    assert.equal(activeChain.records[1].metadata.id, 'ADR-004');
+    assert.equal(activeChain.records[2].metadata.id, 'ADR-005');
+    assert.equal(verifyCheckpointContinuity(activeChain, baseChain, { repoRoot: dir }), true);
+
+    // Tampering with the archived file breaks SHA-256 continuity (fail closed!)
+    fs.appendFileSync(path.join(dir, cp.archivedFile), '\n', 'utf8');
+    assert.equal(verifyCheckpointContinuity(activeChain, baseChain, { repoRoot: dir }), false);
   });
 });

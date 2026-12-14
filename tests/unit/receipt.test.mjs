@@ -11,6 +11,7 @@ import { verifyMergeGuard } from '../../.agent/scripts/lib/guard.mjs';
 import {
   RECEIPT_KEY_FILE,
   calculateRecordHash,
+  checkpointAuditChain,
   signReceiptPayload,
   signReceiptSsh,
   verifyReceiptSsh,
@@ -1313,6 +1314,45 @@ describe('Ring 1: lib/receipt.mjs', () => {
         if (prevSigningKey === undefined) delete process.env.SEALIT_SIGNING_KEY;
         else process.env.SEALIT_SIGNING_KEY = prevSigningKey;
       }
+    });
+  });
+
+  it('Track 3B: verifyGateReceipt honors verifiable EPOCH_CHECKPOINT continuity and rejects tampered archives', () => {
+    withoutReceiptEnv(() => {
+      const { dir, cleanup } = createTempGitRepo();
+      cleanups.push(cleanup);
+      const key = loadReceiptKey(dir, { create: true });
+      process.env.SEALIT_RECEIPT_KEY = key.toString('utf8');
+
+      for (let i = 1; i <= 4; i++) {
+        appendAuditRecord({ event: 'ADR_APPROVED', metadata: { id: `ADR-00${i}` }, repoRoot: dir });
+      }
+      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+      git(dir, 'commit', '-q', '-m', 'chore: base ledger with 4 records');
+
+      git(dir, 'checkout', '-q', '-b', 'feat/checkpoint-epoch', 'develop');
+      const cp = checkpointAuditChain({ keep: 1, write: true, repoRoot: dir });
+      assert.equal(cp.success, true, cp.error);
+      fs.writeFileSync(path.join(dir, 'src.mjs'), 'export const ok = 1;\n', 'utf8');
+      git(dir, 'add', 'src.mjs', 'docs/AUDIT_CHAIN.jsonl', cp.archivedFile);
+      git(dir, 'commit', '-q', '-m', 'chore: checkpoint ledger and add src');
+      const headSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      seedPassingSession(dir, 'feat/checkpoint-epoch', headSha, 'code');
+      const issued = issueGateReceipt({ repoRoot: dir });
+      assert.equal(issued.success, true, issued.reason);
+      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+      git(dir, 'commit', '-q', '-m', 'chore(audit): seal receipt');
+      const sealedSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+
+      const ver = verifyGateReceipt({ headSha: sealedSha, branch: 'feat/checkpoint-epoch', repoRoot: dir });
+      assert.equal(ver.valid, true, ver.reason);
+
+      // Deleting the archive file in a forged commit breaks continuity immediately
+      fs.unlinkSync(path.join(dir, cp.archivedFile));
+      git(dir, 'rm', '-q', cp.archivedFile);
+      git(dir, 'commit', '-q', '-m', 'evil: delete archived epoch');
+      const badSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      assert.equal(verifyGateReceipt({ headSha: badSha, branch: 'feat/checkpoint-epoch', repoRoot: dir }).valid, false);
     });
   });
 });

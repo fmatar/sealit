@@ -7,6 +7,7 @@ import {
   DEFAULT_CI_RUNS_ON,
   DEFAULT_QUALITY_GATE_CHECK,
   detectStack,
+  detectWorkspaceModules,
   generateConfig,
   migrateConfigObject,
   upgradeConfigToV010
@@ -121,5 +122,44 @@ describe('Ring 0: lib/stack.mjs — Polyglot Stack Detection & Config Migration'
     assert.equal(upgraded.ci.runsOn, DEFAULT_CI_RUNS_ON);
     assert.equal(upgraded.ci.checkName, DEFAULT_QUALITY_GATE_CHECK);
     assert.equal(upgraded.gates, undefined);
+  });
+
+  it('auto-discovers npm/pnpm, Cargo, and go.work workspace monorepo modules with unique names', () => {
+    // 1. pnpm-workspace.yaml + package.json workspaces with colliding basenames (apps/web + packages/web)
+    const pnpmMono = makeTmpDir();
+    fs.writeFileSync(path.join(pnpmMono, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n', 'utf8');
+    fs.writeFileSync(path.join(pnpmMono, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n  - 'apps/*'\n", 'utf8');
+    fs.writeFileSync(path.join(pnpmMono, 'package.json'), JSON.stringify({ name: 'mono', private: true }), 'utf8');
+    for (const rel of ['apps/web', 'packages/api', 'packages/web']) {
+      fs.mkdirSync(path.join(pnpmMono, rel), { recursive: true });
+      fs.writeFileSync(path.join(pnpmMono, rel, 'package.json'), JSON.stringify({ name: rel, scripts: { test: 'node --test' } }), 'utf8');
+    }
+    const pnpmCfg = generateConfig(pnpmMono);
+    assert.equal(pnpmCfg.modules.length, 3);
+    assert.deepEqual(pnpmCfg.modules.map((m) => m.path), ['apps/web', 'packages/api', 'packages/web']);
+    assert.equal(new Set(pnpmCfg.modules.map((m) => m.name)).size, 3, 'duplicate basenames must get distinct module names');
+    assert.equal(pnpmCfg.modules[0].commands.test, 'pnpm test', 'workspace members inherit root pnpm lockfile');
+
+    // 2. Cargo workspace
+    const rsMono = makeTmpDir();
+    fs.writeFileSync(path.join(rsMono, 'Cargo.toml'), '[workspace]\nmembers = ["crates/*"]\n', 'utf8');
+    for (const c of ['crates/core', 'crates/cli']) {
+      fs.mkdirSync(path.join(rsMono, c), { recursive: true });
+      fs.writeFileSync(path.join(rsMono, c, 'Cargo.toml'), `[package]\nname="${path.basename(c)}"\n`, 'utf8');
+    }
+    const rsMods = detectWorkspaceModules(rsMono);
+    assert.deepEqual(rsMods.map((m) => m.path), ['crates/cli', 'crates/core']);
+    assert.ok(rsMods.every((m) => m.language === 'rust'));
+
+    // 3. Go workspace (go.work)
+    const goMono = makeTmpDir();
+    fs.writeFileSync(path.join(goMono, 'go.work'), 'go 1.22\n\nuse (\n  ./svc-a\n  ./svc-b // comment\n)\n', 'utf8');
+    for (const g of ['svc-a', 'svc-b']) {
+      fs.mkdirSync(path.join(goMono, g), { recursive: true });
+      fs.writeFileSync(path.join(goMono, g, 'go.mod'), `module example.com/${g}\n`, 'utf8');
+    }
+    const goMods = detectWorkspaceModules(goMono);
+    assert.deepEqual(goMods.map((m) => m.path), ['svc-a', 'svc-b']);
+    assert.ok(goMods.every((m) => m.language === 'go'));
   });
 });

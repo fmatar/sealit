@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileExists, resolveGitToplevel, resolveInsideRepo, runConfiguredCommand } from './lib/git.mjs';
 import { ENGINE_OWNER_NAMES, addExemption, listExemptions, loadConfig, validateConfigFile } from './lib/config.mjs';
-import { issueGateReceipt, mergeAuditChainFiles, readActiveSession, reindexAuditChain, verifyAuditChain, verifyGateReceipt } from './lib/receipt.mjs';
+import { checkpointAuditChain, issueGateReceipt, mergeAuditChainFiles, readActiveSession, reindexAuditChain, verifyAuditChain, verifyGateReceipt } from './lib/receipt.mjs';
 import { checkArchRings, checkSpecDrift, createADR, decideADR, listADRs } from './lib/drift.mjs';
 import { measureModuleCoverage, measureModuleMutation, resolveAffectedTests, runGate } from './lib/measure.mjs';
 import {
@@ -35,12 +35,12 @@ Usage:
   sealit <command> [flags] [--json] [--verbose]
 
 Onboarding & Health:
-  init [--agents antigravity,claude,cursor,codex,copilot] [--global] [--yes] [--force]
+  init [--agents antigravity,claude,cursor,codex,copilot] [--sshsig] [--ssh-key <pub>] [--global] [--yes] [--force]
   doctor [--fix]                                        Verify Node >=22, config, hooks, key & skills
   config check                                          Validate .agent/sealit-config.json
   hooks install                                         Install/chain 4-layer Git hooks
   protect [branches...] [--approvals <n>] [--no-admins] Configure GitHub branch protection & hooks
-  ci-workflow [--force]                                 Generate/upgrade GitHub Actions quality gate
+  ci-workflow [--provider github|gitlab] [--force]      Generate/upgrade GitHub Actions or GitLab CI gate
   skill-audit                                           Audit canonical skills in .agent/skills/
 
 Branch & Alignment:
@@ -59,15 +59,15 @@ Verification & Cryptographic Receipt:
   pr-body [--base <branch>]                             Generate PR summary, measured proof & merge danger
   receipt [--docs-only] [--commit]                      Sign HEAD + treeSha + specHash Stage 7 receipt
   verify [--sha <sha>] [--branch <name>] [--chain-only] Verify AUDIT_CHAIN.jsonl & signed merge receipt
-  audit <verify|reindex|merge-driver> [--base <branch>] [--write]  Verify, reindex onto base, or 3-way merge ledger
+  audit <verify|reindex|checkpoint|merge-driver> [--base <branch>] [--keep <n>] [--write]  Verify, reindex, checkpoint, or merge ledger
   end [--issue <id>]                                    Close active session after merge`;
 }
 
 const VALUE_TAKING_FLAGS = new Set([
-  '--agents', '--agent', '--target', '--home', '--issue', '--title', '--type', '--branch', '--base', '--worktree',
+  '--agents', '--agent', '--target', '--home', '--ssh-key', '--provider', '--issue', '--title', '--type', '--branch', '--base', '--worktree',
   '--ticket', '--scope', '--supersedes', '--files', '--context', '--decision', '--consequences', '--id', '--status',
   '--by', '--reviewer', '--reason', '--mutant', '--file', '--verdict', '--pr', '--notes', '--peer-review',
-  '--arch-review', '--sha', '--approvals'
+  '--arch-review', '--sha', '--approvals', '--keep'
 ]);
 
 function extractGlobalFlags(rawArgs = []) {
@@ -172,8 +172,8 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
     case 'init':
     case 'install': {
       const p = parseFlags(cmdArgs, {
-        bools: ['--global', '--yes', '-y', '--force'],
-        values: ['--agents', '--agent', '--target', '--home'],
+        bools: ['--global', '--yes', '-y', '--force', '--sshsig'],
+        values: ['--agents', '--agent', '--target', '--home', '--ssh-key'],
         deprecatedBools: ['--with-hooks', '--with-ci', '--with-archlens', '--non-interactive']
       });
       if (p.error) return failInvalid(result, p.error, p.exitCode);
@@ -184,6 +184,8 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
         globalMode: Boolean(p.flags['--global']),
         homeDir: p.flags['--home'] || null,
         force: Boolean(p.flags['--force']),
+        sshsig: Boolean(p.flags['--sshsig']),
+        sshKey: p.flags['--ssh-key'] || null,
         yes: Boolean(p.flags['--yes'] || p.flags['-y'] || p.flags['--non-interactive'] || jsonMode || !isTTY)
       });
       result.init = initRes;
@@ -531,22 +533,24 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
           const p = parseFlags(subArgs, { bools: ['--write'], values: ['--base'] });
           if (p.error) return failInvalid(result, p.error, p.exitCode);
           const reindexed = reindexAuditChain({ baseBranch: p.flags['--base'] || null, repoRoot, write: Boolean(p.flags['--write']) });
-          result.command = 'audit';
-          result.audit = reindexed;
-          result.success = reindexed.success;
+          result.command = 'audit'; result.audit = reindexed; result.success = reindexed.success;
           if (!reindexed.success) result.error = reindexed.error;
+          return result;
+        }
+        if (sub === 'checkpoint') {
+          const p = parseFlags(subArgs, { bools: ['--write'], values: ['--keep'] });
+          if (p.error) return failInvalid(result, p.error, p.exitCode);
+          const cp = checkpointAuditChain({ keep: p.flags['--keep'] !== undefined ? Number(p.flags['--keep']) : 50, write: Boolean(p.flags['--write']), repoRoot });
+          result.command = 'audit'; result.audit = cp; result.success = cp.success;
+          if (!cp.success) result.error = cp.error;
           return result;
         }
         if (sub === 'merge-driver') {
           const p = parseFlags(subArgs, {});
           if (p.error) return failInvalid(result, p.error, p.exitCode);
-          if (p.positionals.length !== 3) {
-            return failInvalid(result, 'audit merge-driver expects 3 paths: <base> <ours> <theirs>.', 2);
-          }
+          if (p.positionals.length !== 3) return failInvalid(result, 'audit merge-driver expects 3 paths: <base> <ours> <theirs>.', 2);
           const merged = mergeAuditChainFiles({ basePath: p.positionals[0], oursPath: p.positionals[1], theirsPath: p.positionals[2] });
-          result.command = 'audit';
-          result.audit = merged;
-          result.success = merged.success;
+          result.command = 'audit'; result.audit = merged; result.success = merged.success;
           if (!merged.success) result.error = merged.error;
           return result;
         }
@@ -660,9 +664,13 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
     }
 
     case 'ci-workflow': {
-      const p = parseFlags(cmdArgs.filter((a) => a !== 'install'), { bools: ['--force'] });
+      const p = parseFlags(cmdArgs.filter((a) => a !== 'install'), { bools: ['--force'], values: ['--provider'] });
       if (p.error) return failInvalid(result, p.error, p.exitCode);
-      result.ciWorkflow = installCIWorkflow({ repoRoot, force: Boolean(p.flags['--force']), upgradeLegacy: true });
+      const provider = String(p.flags['--provider'] || 'github').toLowerCase();
+      if (provider !== 'github' && provider !== 'gitlab') {
+        return failInvalid(result, `Unsupported --provider '${p.flags['--provider']}'. Expected 'github' or 'gitlab'.`, 2);
+      }
+      result.ciWorkflow = installCIWorkflow({ repoRoot, force: Boolean(p.flags['--force']), upgradeLegacy: true, provider });
       return result;
     }
 
@@ -686,7 +694,7 @@ export function formatCLIResult(cmd, res = {}) {
     case 'init':
     case 'install':
       if (res.init?.errors?.length) return `Init failed: ${res.init.errors.join('; ')}`;
-      return `Initialized sealit (${(res.init?.agents || []).join(', ')})${res.init?.receiptKeyCreated ? '; created .agent/.receipt-key (gitignored). Store it as CI secret SEALIT_RECEIPT_KEY.' : ''}`;
+      return `Initialized sealit (${(res.init?.agents || []).join(', ')})${res.init?.allowedSignersCreated ? '; created .agent/allowed_signers (SSHSIG, zero CI secret).' : res.init?.receiptKeyCreated ? '; created .agent/.receipt-key (gitignored). Store it as CI secret SEALIT_RECEIPT_KEY.' : ''}`;
     case 'config':
       return res.config ? (res.config.valid ? 'OK' : `Config invalid:\n${(res.config.errors || ['Unknown error']).map((e) => `  - ${e}`).join('\n')}`) : (res.success ? 'OK' : 'Failed');
     case 'skill-audit':

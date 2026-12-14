@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  buildGitLabCIWorkflow,
   buildQualityGateWorkflow,
   installCIWorkflow,
   workflowNeedsUpgrade
@@ -126,6 +127,21 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
     assert.equal(verifySection.includes('sealit-trusted-verifier'), false);
     assert.equal(verifySection.includes('elif [ -f ".agent/scripts/sealit-engine.mjs" ]'), false);
     assert.equal(workflowNeedsUpgrade(strykerYaml.replace('TRUSTED_DIR="$(mktemp -d)"', 'TRUSTED_DIR="/tmp/sealit-trusted-verifier"'), strykerDir), true);
+
+    // Track 3A: ci-workflow --provider gitlab generates hardened .gitlab-ci.yml with pre-install verify & mktemp -d
+    const glDir = makeTmpDir();
+    fs.writeFileSync(path.join(glDir, 'package.json'), '{"name":"gl-app"}\n', 'utf8');
+    fs.writeFileSync(path.join(glDir, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n', 'utf8');
+    const glRes = installCIWorkflow({ repoRoot: glDir, provider: 'gitlab' });
+    assert.equal(glRes.installed, true);
+    assert.equal(glRes.provider, 'gitlab');
+    const glYaml = fs.readFileSync(path.join(glDir, '.gitlab-ci.yml'), 'utf8');
+    assert.equal(glYaml, buildGitLabCIWorkflow({ repoRoot: glDir }));
+    assert.ok(glYaml.indexOf('sealit-verify:') < glYaml.indexOf('sealit-gate:'));
+    assert.match(glYaml, /TRUSTED_DIR="\$\(mktemp -d\)"/);
+    assert.match(glYaml, /pnpm install --frozen-lockfile/);
+    assert.equal(installCIWorkflow({ repoRoot: glDir, provider: 'gitlab' }).skipped, true);
+    assert.throws(() => installCIWorkflow({ repoRoot: glDir, provider: 'jenkins' }), /Unsupported CI provider/);
     assert.match(strykerYaml, /uses: actions\/cache\/restore@v4/);
     assert.match(strykerYaml, /uses: actions\/cache\/save@v4/);
     assert.match(strykerYaml, /if: github\.event_name == 'push' && \(github\.ref == 'refs\/heads\/develop' \|\| github\.ref == 'refs\/heads\/main'\)/);

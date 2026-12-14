@@ -5,7 +5,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { assertNoSymlinkAncestors, fileExists, gitOutput, parseFrontmatter, readFileSafe, resolveGitCommonRepoRoot, writeFileAtomic } from './git.mjs';
 import { generateConfig, upgradeConfigToV010, validateConfigFile } from './config.mjs';
-import { inspectReceiptKeyStatus, loadReceiptKey, verifyAuditChain } from './receipt.mjs';
+import { inspectReceiptKeyStatus, loadReceiptKey, resolveSshSigningKey, verifyAuditChain } from './receipt.mjs';
 import { inspectHooks, installHooks } from './hooks.mjs';
 import { buildQualityGateWorkflow, installCIWorkflow, workflowNeedsUpgrade } from './workflow.mjs';
 
@@ -502,9 +502,52 @@ function resolveSourceSubdir(absSource, primaryRel, globalRel) {
   return fileExists(p2) ? p2 : p1;
 }
 
+function scaffoldAllowedSigners(absTarget, { homeDir = null, sshKey = null, warnings = [] } = {}) {
+  const signersPath = path.join(absTarget, '.agent/allowed_signers');
+  const existing = readFileSafe(signersPath);
+  if (existing && existing.split(/\r?\n/).some((l) => l.trim() && !l.trim().startsWith('#'))) {
+    return { created: false, existed: true, path: signersPath };
+  }
+  const resolvedHome = path.resolve(homeDir || os.homedir());
+  const candidates = [];
+  if (sshKey) {
+    candidates.push(String(sshKey).trim());
+  } else {
+    const configured = resolveSshSigningKey(absTarget);
+    if (configured) candidates.push(configured);
+    for (const k of ['id_ed25519.pub', 'id_ecdsa.pub', 'id_rsa.pub']) {
+      candidates.push(path.join(resolvedHome, '.ssh', k));
+    }
+  }
+  let pubLine = null;
+  for (const cand of candidates) {
+    if (!cand) continue;
+    const raw = cand.startsWith('key::')
+      ? cand.slice(5).trim()
+      : readFileSafe(cand.endsWith('.pub') ? cand : `${cand}.pub`);
+    if (!raw) continue;
+    const parts = raw.trim().split(/\s+/);
+    if (parts.length >= 2 && /^(?:ssh-|sk-ssh-|ecdsa-sha2-)/.test(parts[0])) {
+      pubLine = `${parts[0]} ${parts[1]}`;
+      break;
+    }
+  }
+  if (!pubLine) {
+    warnings.push('--sshsig requested but no SSH public key found; pass --ssh-key <path>.pub or create .agent/allowed_signers manually.');
+    return { created: false, existed: false, path: signersPath };
+  }
+  const rawIdentity = (gitOutput(['config', '--get', 'user.email'], absTarget) || gitOutput(['config', '--get', 'user.name'], absTarget) || 'maintainer')
+    .trim()
+    .replace(/[\r\n\s,]+/g, '-');
+  const principal = rawIdentity.includes('@') ? rawIdentity : `@${rawIdentity || 'maintainer'}`;
+  assertNoSymlinkAncestors(absTarget, path.dirname(signersPath));
+  writeFileAtomic(signersPath, `# Sealit authorized OpenSSH Stage 7 receipt signers (SSHSIG)\n${principal} namespaces="sealit-receipt" ${pubLine}\n`);
+  return { created: true, existed: false, path: signersPath, principal };
+}
+
 export async function installFramework({
   targetDir = '.', sourceRoot = PACKAGE_ROOT, agents = null, globalMode = false,
-  homeDir = null, force = false, yes = false, input = null, output = null, fsImpl = fs
+  homeDir = null, force = false, yes = false, sshsig = false, sshKey = null, input = null, output = null, fsImpl = fs
 } = {}) {
   const absTarget = path.resolve(targetDir);
   const absSource = path.resolve(sourceRoot);
@@ -626,8 +669,9 @@ export async function installFramework({
   scaffoldArchlensPolicy(absTarget, { force: false });
   const hasGit = fileExists(path.join(absTarget, '.git'));
   if (hasGit) installHooks({ repoRoot: absTarget, fsImpl });
+  const sshsigRes = sshsig ? scaffoldAllowedSigners(absTarget, { homeDir, sshKey, warnings }) : { created: false, existed: false };
   const chain = verifyAuditChain(absTarget);
-  const receiptKeyCreated = hasGit && !cfgExists && chain.valid && chain.gateReceiptsCount === 0 && inspectReceiptKeyStatus(absTarget).source === 'none';
+  const receiptKeyCreated = hasGit && !cfgExists && !sshsigRes.created && !sshsigRes.existed && chain.valid && chain.gateReceiptsCount === 0 && inspectReceiptKeyStatus(absTarget).source === 'none';
   if (receiptKeyCreated) loadReceiptKey(absTarget, { create: true });
   assertNoSymlinkAncestors(absTarget, path.join(absTarget, '.github/workflows'));
   installCIWorkflow({ repoRoot: absTarget, force, upgradeLegacy: true });
@@ -678,5 +722,5 @@ export async function installFramework({
     }
   }
 
-  return { success: errors.length === 0, globalMode: false, targetDir: absTarget, agents: selectedAgents, receiptKeyCreated, warnings, errors };
+  return { success: errors.length === 0, globalMode: false, targetDir: absTarget, agents: selectedAgents, receiptKeyCreated, allowedSignersCreated: sshsigRes.created, warnings, errors };
 }

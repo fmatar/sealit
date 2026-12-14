@@ -13,7 +13,8 @@ import {
 import { loadEffectivePolicy } from './config.mjs';
 import {
   AUDIT_LEDGER_FILE, GENESIS_HASH, appendAuditRecord, calculateRecordHash, canonicalJSON,
-  mergeAuditChainFiles, reindexAuditChain, verifyAuditChain, verifyAuditChainContent
+  checkpointAuditChain, mergeAuditChainFiles, reindexAuditChain, verifyAuditChain,
+  verifyAuditChainContent, verifyCheckpointContinuity
 } from './ledger.mjs';
 import {
   computeKernelDigest, computeTreeHash, readActiveSession, readGateCache,
@@ -22,7 +23,7 @@ import {
 
 export {
   AUDIT_LEDGER_FILE, GENESIS_HASH, appendAuditRecord, calculateRecordHash,
-  computeKernelDigest, computeTreeHash, mergeAuditChainFiles, readActiveSession,
+  checkpointAuditChain, computeKernelDigest, computeTreeHash, mergeAuditChainFiles, readActiveSession,
   readGateCache, readSessionStore, reindexAuditChain, verifyAuditChain,
   verifyAuditChainContent, writeActiveSession, writeGateCache
 };
@@ -368,7 +369,7 @@ export function verifyStagedMergeAuditChain({ indexTree, headRef = 'HEAD', p2Ref
     return { valid: false, reason: `Staged ${AUDIT_LEDGER_FILE} in merge index is missing or corrupted.` };
   }
   const headChain = readCommitChain(headRef, repoRoot);
-  if (headChain.present && !extendsLedgerStrict(indexChain, headChain)) {
+  if (headChain.present && !extendsLedgerStrict(indexChain, headChain, { repoRoot, commitRef: indexTree })) {
     return { valid: false, reason: 'Staged merge index truncates or rewrites target branch audit history.' };
   }
   const p2Chain = readCommitChain(p2Ref, repoRoot);
@@ -385,10 +386,12 @@ function hasReceiptSig(chainObj, sigValue) {
   return Boolean(sigValue && chainObj?.valid && (chainObj.records || []).some((r) => r.metadata?.signature?.value === sigValue));
 }
 
-function extendsLedgerStrict(activeChain, baseChain) {
+function extendsLedgerStrict(activeChain, baseChain, opts = null) {
   if (!baseChain?.present) return true;
   if (!baseChain.valid) return false;
-  return baseChain.recordsCount === 0 || (activeChain.recordsCount >= baseChain.recordsCount && activeChain.records[baseChain.recordsCount - 1]?.currentHash === baseChain.chainHead);
+  if (baseChain.recordsCount === 0 || (activeChain.recordsCount >= baseChain.recordsCount && activeChain.records[baseChain.recordsCount - 1]?.currentHash === baseChain.chainHead)) return true;
+  if (opts && activeChain.records?.[0]?.event === 'EPOCH_CHECKPOINT') return verifyCheckpointContinuity(activeChain, baseChain, opts);
+  return false;
 }
 
 function preservesLedgerRecords(activeChain, otherChain) {
@@ -800,7 +803,7 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
   }
   if (!matched) return { valid: false, targetSha, branch, reason: `No valid signed Stage 7 gate receipt found for ${targetSha}.` };
 
-  if (baseCommit && !extendsLedgerStrict(activeChain, baseChain)) {
+  if (baseCommit && !extendsLedgerStrict(activeChain, baseChain, { repoRoot: absRoot, commitRef: targetSha })) {
     return { valid: false, targetSha, branch, reason: 'Audit ledger continuity broken: historical records from base commit were truncated or rewritten.' };
   }
   if (isMultiParent) {

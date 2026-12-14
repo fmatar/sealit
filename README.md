@@ -13,6 +13,8 @@
     <a href="./package.json"><img src="https://img.shields.io/badge/dependencies-0-dc2626.svg" alt="Zero Dependencies" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-475569.svg" alt="License: Apache-2.0" /></a>
   </p>
+
+  <p><img src="./docs/demo.svg" alt="Sealit SSHSIG workflow terminal demo" width="840" /></p>
 </div>
 
 ---
@@ -62,10 +64,14 @@ Requires **Node.js `>= 22`** and **Git `>= 2.38`**.
 ### 1. Initialize your repository (one-time)
 
 ```bash
+# Recommended: OpenSSH SSHSIG (zero shared CI secret — scaffolds .agent/allowed_signers from your SSH key)
+npx --yes @sealit/cli init --sshsig
+
+# Or standard HMAC-SHA256 mode (generates gitignored .agent/.receipt-key)
 npx --yes @sealit/cli init
 ```
 
-The interactive setup detects your language stack, scaffolds `.agent/sealit-config.json`, installs Git hooks and `.github/workflows/sealit-quality-gate.yml`, configures skills for your selected coding agents, and generates `.agent/.receipt-key` (gitignored).
+The interactive setup detects your language stack (including npm/pnpm/Cargo/Go workspace monorepos), scaffolds `.agent/sealit-config.json`, installs Git hooks and `.github/workflows/sealit-quality-gate.yml` (or `.gitlab-ci.yml` via `ci-workflow --provider gitlab`), configures skills for your selected coding agents, and sets up receipt signing.
 
 Upload the signing key to your CI secret store (`SEALIT_RECEIPT_KEY`) once so pipelines can verify receipts:
 
@@ -115,12 +121,13 @@ sealit-verify:
       if { [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ] || [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "master" ]; } && git show-ref --verify --quiet refs/remotes/origin/develop && [ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" != "develop" ]; then
         echo "Merge requests targeting main must originate from develop." && exit 1
       fi
-      TRUSTED_DIR="/tmp/trusted-sealit" && mkdir -p "$TRUSTED_DIR"
+      TRUSTED_DIR="$(mktemp -d)"
+      trap 'rm -rf "$TRUSTED_DIR"' EXIT
       if git cat-file -e "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:.agent/scripts/sealit-engine.mjs" 2>/dev/null; then
         git archive "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" .agent/scripts | tar -x -C "$TRUSTED_DIR"
         ENGINE_BIN="$TRUSTED_DIR/.agent/scripts/sealit-engine.mjs"
       else
-        ENGINE_BIN=".agent/scripts/sealit-engine.mjs"
+        echo "Missing .agent/scripts/sealit-engine.mjs on origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME; refusing untrusted MR verification." && exit 1
       fi
       MR_SHA="${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
       if { [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ] || [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "master" ]; } && [ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" = "develop" ]; then
@@ -213,12 +220,12 @@ Every command supports `--json` for structured machine output. In Claude Code, r
 
 | Command | What it does | Common flags |
 | :--- | :--- | :--- |
-| `init` | Scaffolds `.agent/sealit-config.json`, Git hooks, CI workflow, agent skills, and initial `.agent/.receipt-key` | `--agents`, `--global`, `--yes`, `--force` |
+| `init` | Scaffolds `.agent/sealit-config.json` (with monorepo workspace auto-discovery), Git hooks, CI workflow, agent skills, and receipt signing | `--agents`, `--sshsig`, `--ssh-key`, `--global`, `--yes`, `--force` |
 | `doctor` | Audits Node/Git versions, config validity, `.gitignore`, hooks, CI workflow, receipt key, skills, and ledger continuity | `--fix` (repairs & migrates in place) |
 | `config check` | Validates `.agent/sealit-config.json` schema, thresholds, shell-free commands, and path confinement | `--json` |
 | `hooks install` | Installs or chains 4-layer Git hooks into repo-local hooks directory | `--json` |
 | `protect` | Configures GitHub branch protection rules and installs local Git hooks | `<branches...>`, `--approvals`, `--no-admins` |
-| `ci-workflow` | Generates or upgrades `.github/workflows/sealit-quality-gate.yml` | `--force` |
+| `ci-workflow` | Generates or upgrades `.github/workflows/sealit-quality-gate.yml` or `.gitlab-ci.yml` | `--provider github\|gitlab`, `--force` |
 | `skill-audit` | Checks all 6 canonical skills for frontmatter rules, line budgets, pinned `npx` packages, and plugin version parity | `--json` |
 
 ### Branch Sessions & Spec Alignment
@@ -236,7 +243,7 @@ Every command supports `--json` for structured machine output. In Claude Code, r
 | Command | What it does | Common flags |
 | :--- | :--- | :--- |
 | `test` | Runs configured module test suites, or only unit tests mapped to modified files | `--affected-only` |
-| `coverage` | Executes the coverage command and calculates line coverage strictly across changed diff hunks | `--no-cache` |
+| `coverage` | Executes the coverage command and calculates line coverage strictly across changed diff hunks | `—` |
 | `mutation` | Runs diff-scoped mutation testing on modified lines (or the full module) and evaluates the kill score | `--full`, `--force`, `--no-cache` |
 | `exemption` | Lists (`exemption list`) or records (`exemption add`) an audited waiver for an equivalent mutant (active only after merge) | `--mutant`, `--file`, `--reason` |
 | `gate` | Executes drift, secret scan, lint, build, tests, diff coverage, and diff mutation in one pass and updates session state | `--no-cache`, `--force-mutation`, `--online` |
@@ -244,7 +251,7 @@ Every command supports `--json` for structured machine output. In Claude Code, r
 | `pr-body` | Generates a structured PR description with measured coverage/mutation proof and One-Way vs. Two-Way door blast radius | `--base <branch>` |
 | `receipt` | Signs a standalone `SSHSIG` or `HMAC-SHA256` merge receipt into `docs/AUDIT_CHAIN.jsonl` (e.g., for `docs-only` branches) | `--docs-only`, `--commit` |
 | `verify` | Verifies `docs/AUDIT_CHAIN.jsonl` hash continuity and validates the `SSHSIG` or `HMAC-SHA256` merge receipt for `HEAD` or a target commit | `--sha`, `--branch`, `--chain-only` |
-| `audit` | Verifies (`audit verify`), re-links branch records onto an updated base chain (`audit reindex`), or runs a 3-way Git merge driver (`audit merge-driver`) for concurrent PRs | `--base <branch>`, `--write` |
+| `audit` | Verifies (`audit verify`), re-links branch records onto base (`audit reindex`), archives older epochs (`audit checkpoint`), or runs a 3-way Git merge driver (`audit merge-driver`) | `--base <branch>`, `--keep <n>`, `--write` |
 
 <details>
 <summary><strong>Concurrent PRs & automatic <code>docs/AUDIT_CHAIN.jsonl</code> merge resolution</strong></summary>

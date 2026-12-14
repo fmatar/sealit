@@ -1,0 +1,108 @@
+name: Polyglot E2E Smoke Suite
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sealit-e2e-polyglot-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-node-python-go:
+    name: Real Runner E2E (Node, Python, Go)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Sealit
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js, Python & Go
+        uses: actions/setup-node@v7
+        with:
+          node-version: "lts/*"
+          package-manager-cache: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Install pytest-cov
+        run: python -m pip install --quiet pytest pytest-cov
+
+      - name: E2E — Node.js (LCOV diff coverage + SSHSIG receipt)
+        run: |
+          set -euo pipefail
+          BIN="$GITHUB_WORKSPACE/bin/sealit.mjs"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          ssh-keygen -t ed25519 -N "" -f "$TMP/id_ed25519" -q
+          mkdir -p "$TMP/node-app/src" "$TMP/node-app/tests"
+          cd "$TMP/node-app"
+          git init -q -b main && git config user.name "E2E" && git config user.email "e2e@sealit.dev"
+          printf '{"name":"node-app","type":"module"}\n' > package.json
+          printf 'export const add = (a, b) => a + b;\n' > src/math.mjs
+          printf 'import test from "node:test"; import assert from "node:assert/strict"; import { add } from "../src/math.mjs"; test("add", () => assert.equal(add(1, 2), 3));\n' > tests/math.test.mjs
+          node "$BIN" init --agents claude --sshsig --ssh-key "$TMP/id_ed25519.pub" --yes
+          git add -A && git commit -q -m "chore: initial scaffold" --no-verify
+          node "$BIN" begin --title "add sub" --type feat --checkout
+          printf 'export const add = (a, b) => a + b;\nexport const sub = (a, b) => a - b;\n' > src/math.mjs
+          printf 'import test from "node:test"; import assert from "node:assert/strict"; import { add, sub } from "../src/math.mjs"; test("math", () => { assert.equal(add(1, 2), 3); assert.equal(sub(5, 2), 3); });\n' > tests/math.test.mjs
+          git add -A && git commit -q -m "feat: add sub"
+          node "$BIN" gate --no-cache
+          SEALIT_SIGNING_KEY="$TMP/id_ed25519" node "$BIN" review record --verdict approve --reviewer "e2e@sealit.dev" --notes "E2E OK" --commit
+          node "$BIN" verify
+
+      - name: E2E — Python (pytest + Cobertura XML diff coverage)
+        run: |
+          set -euo pipefail
+          BIN="$GITHUB_WORKSPACE/bin/sealit.mjs"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          mkdir -p "$TMP/py-app"
+          cd "$TMP/py-app"
+          git init -q -b main && git config user.name "E2E" && git config user.email "e2e@sealit.dev"
+          printf '[project]\nname = "py-app"\nversion = "0.1.0"\n' > pyproject.toml
+          printf 'def double(x):\n    return x * 2\n' > calc.py
+          printf 'from calc import double\ndef test_double():\n    assert double(3) == 6\n' > test_calc.py
+          node "$BIN" init --agents claude --yes
+          git add -A && git commit -q -m "chore: initial py scaffold" --no-verify
+          node "$BIN" begin --title "add triple" --type feat --checkout
+          printf 'def double(x):\n    return x * 2\n\ndef triple(x):\n    return x * 3\n' > calc.py
+          printf 'from calc import double, triple\ndef test_calc():\n    assert double(3) == 6\n    assert triple(3) == 9\n' > test_calc.py
+          git add -A && git commit -q -m "feat: add triple"
+          node "$BIN" gate --no-cache
+          node "$BIN" review record --verdict approve --reviewer "@e2e" --notes "E2E OK" --commit
+          node "$BIN" verify
+
+      - name: E2E — Go (go test -coverprofile diff coverage)
+        run: |
+          set -euo pipefail
+          BIN="$GITHUB_WORKSPACE/bin/sealit.mjs"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          mkdir -p "$TMP/go-app"
+          cd "$TMP/go-app"
+          git init -q -b main && git config user.name "E2E" && git config user.email "e2e@sealit.dev"
+          printf 'module example.com/goapp\n\ngo 1.23\n' > go.mod
+          printf 'package goapp\n\nfunc Inc(x int) int { return x + 1 }\n' > calc.go
+          printf 'package goapp\n\nimport "testing"\n\nfunc TestInc(t *testing.T) { if Inc(1) != 2 { t.Fail() } }\n' > calc_test.go
+          node "$BIN" init --agents claude --yes
+          git add -A && git commit -q -m "chore: initial go scaffold" --no-verify
+          node "$BIN" begin --title "add dec" --type feat --checkout
+          printf 'package goapp\n\nfunc Inc(x int) int { return x + 1 }\nfunc Dec(x int) int { return x - 1 }\n' > calc.go
+          printf 'package goapp\n\nimport "testing"\n\nfunc TestCalc(t *testing.T) { if Inc(1) != 2 || Dec(3) != 2 { t.Fail() } }\n' > calc_test.go
+          git add -A && git commit -q -m "feat: add dec"
+          node "$BIN" gate --no-cache
+          node "$BIN" review record --verdict approve --reviewer "@e2e" --notes "E2E OK" --commit
+          node "$BIN" verify

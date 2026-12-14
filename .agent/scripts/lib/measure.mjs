@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
@@ -214,16 +215,22 @@ export function buildMutationPlan(repoRoot = '.', mod = {}, { full = false, forc
     if (sources.length <= 1 || !canScopeTap || new Set(stems).size !== sources.length) return null;
     const paired = sources.map((s) => mapSourceToUnitTest(s, modCwd));
     if (!paired.every(Boolean) || new Set(paired).size !== paired.length) return null;
+    const cpus = typeof os.availableParallelism === 'function' ? os.availableParallelism() : (os.cpus()?.length || 2);
+    const shardPar = Math.min(sources.length, Math.max(1, Number(process.env.SEALIT_SHARD_CONCURRENCY) || Math.min(3, Math.max(1, Math.floor(cpus / 2)))));
+    const perShardConcurrency = shardPar > 1 ? Math.max(1, Math.floor(Math.max(1, cpus - 1) / shardPar)) : strykerCfg.concurrency;
     return sources.map((src, idx) => {
       const stem = stems[idx];
       const reportRel = `reports/mutation/shard-${idx}-${stem}.json`;
+      const tempDirName = `.stryker-tmp/shard-${idx}-${stem}`;
       const cfgRel = writeScopedCfg(`stryker-shard-${idx}-${stem}.config.json`, {
+        tempDirName,
+        ...(perShardConcurrency ? { concurrency: perShardConcurrency } : {}),
         thresholds: { ...(strykerCfg.thresholds || {}), break: null },
         jsonReporter: { ...(strykerCfg.jsonReporter || {}), fileName: reportRel },
         tap: { ...strykerCfg.tap, testFiles: orderTests(paired[idx]) }
       });
       const mutSpec = (targetsBySource?.get(src) || [src]).join(',');
-      return { src, reportRel, commandArgv: appendCliFlags(baseTokens, [cfgRel, '-m', mutSpec, '--incrementalFile', `reports/stryker-${stem}-incremental.json`, ...extraFlags, '--allowEmpty']) };
+      return { src, reportRel, tempDirName, commandArgv: appendCliFlags(baseTokens, [cfgRel, '-m', mutSpec, '--incrementalFile', `reports/stryker-${stem}-incremental.json`, ...extraFlags, '--allowEmpty']) };
     });
   };
 
@@ -370,6 +377,59 @@ function findAddedDisableDirectives(cs, absRepo, modCwd) {
   return hits;
 }
 
+const SHARD_POOL_SCRIPT = [
+  'import fs from "node:fs"; import { spawn } from "node:child_process";',
+  'const { jobs, concurrency, verbose } = JSON.parse(fs.readFileSync(0, "utf8"));',
+  'const env = { ...process.env }; for (const k of ["NODE_TEST_CONTEXT", "NODE_OPTIONS"]) delete env[k];',
+  'let next = 0, failed = null;',
+  'const runOne = (job) => new Promise((resolve) => {',
+  '  const child = spawn(job.file, job.args, { cwd: job.cwd, env, shell: false, stdio: verbose ? "inherit" : ["ignore", "pipe", "pipe"] });',
+  '  let errBuf = ""; if (!verbose && child.stderr) child.stderr.on("data", (d) => { errBuf += String(d).slice(0, 4096); });',
+  '  child.on("error", (e) => resolve({ ok: false, src: job.src, status: 1, msg: e.message }));',
+  '  child.on("close", (code) => resolve({ ok: code === 0, src: job.src, status: code ?? 1, msg: errBuf.trim() || `exit ${code}` }));',
+  '});',
+  'async function worker() { while (!failed && next < jobs.length) { const j = jobs[next++]; const r = await runOne(j); if (!r.ok && !failed) failed = r; } }',
+  'await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker()));',
+  'if (failed) { process.stderr.write(`Shard ${failed.src} failed (exit ${failed.status}): ${failed.msg}\\n`); process.exit(failed.status || 1); }'
+].join('\n');
+
+function runMutationShards(shards, modCwd, { verbose = false, onProgress = null } = {}) {
+  const cpus = typeof os.availableParallelism === 'function' ? os.availableParallelism() : (os.cpus()?.length || 2);
+  const envPar = Number(process.env.SEALIT_SHARD_CONCURRENCY);
+  const maxPar = Math.min(shards.length, Math.max(1, Number.isInteger(envPar) && envPar > 0 ? envPar : Math.min(3, Math.max(1, Math.floor(cpus / 2)))));
+  const shardStarts = new Map();
+  for (const s of shards) {
+    fs.rmSync(path.join(modCwd, s.reportRel), { force: true });
+    if (s.tempDirName) fs.mkdirSync(path.dirname(path.join(modCwd, s.tempDirName)), { recursive: true });
+    shardStarts.set(s.reportRel, Date.now());
+  }
+  if (maxPar <= 1) {
+    for (let i = 0; i < shards.length; i++) {
+      const shard = shards[i];
+      if (onProgress) onProgress(`[gate] Mutation shard ${i + 1}/${shards.length}: ${shard.src}`);
+      runConfiguredCommand(shard.commandArgv, { cwd: modCwd, stdio: verbose ? 'inherit' : 'pipe', encoding: 'utf8' });
+    }
+    return shardStarts;
+  }
+  const jobs = shards.map((s) => {
+    const parsed = parseCommandArgv(s.commandArgv);
+    const resolved = resolveWindowsNodeBin(parsed.file, parsed.args, modCwd);
+    return { src: s.src, file: resolved.file, args: resolved.args, cwd: modCwd };
+  });
+  if (onProgress) onProgress(`[gate] Running ${shards.length} mutation shards in parallel (concurrency=${maxPar}): ${shards.map((s) => s.src).join(', ')}`);
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', SHARD_POOL_SCRIPT], {
+    cwd: modCwd, input: JSON.stringify({ jobs, concurrency: maxPar, verbose }), encoding: 'utf8',
+    stdio: ['pipe', verbose ? 'inherit' : 'pipe', verbose ? 'inherit' : 'pipe']
+  });
+  if (res.error) throw res.error;
+  if (res.status !== 0) {
+    const err = new Error((res.stderr || '').trim() || `Parallel mutation shard failed (exit ${res.status}).`);
+    err.status = res.status;
+    throw err;
+  }
+  return shardStarts;
+}
+
 export function measureModuleMutation(repoRoot = '.', mod = {}, { full = false, forceMutation = false, verbose = false, baseBranch = null, changeSet = null, strykerConfig = null, exemptions = null, onProgress = null } = {}) {
   const plan = buildMutationPlan(repoRoot, mod, { full, forceMutation, baseBranch, changeSet, strykerConfig });
   if (plan.status === 'diff-unmutated-sources') {
@@ -400,13 +460,10 @@ export function measureModuleMutation(repoRoot = '.', mod = {}, { full = false, 
     const mergedReportAbs = path.join(modCwd, 'reports/mutation/mutation.json');
     fs.rmSync(mergedReportAbs, { force: true });
     const mergedFiles = {};
-    for (let i = 0; i < plan.shards.length; i++) {
-      const shard = plan.shards[i];
+    const shardStarts = runMutationShards(plan.shards, modCwd, { verbose, onProgress });
+    for (const shard of plan.shards) {
       const shardAbs = path.join(modCwd, shard.reportRel);
-      fs.rmSync(shardAbs, { force: true });
-      const shardStart = Date.now();
-      if (onProgress) onProgress(`[gate] Mutation shard ${i + 1}/${plan.shards.length}: ${shard.src}`);
-      runConfiguredCommand(shard.commandArgv, { cwd: modCwd, stdio: verbose ? 'inherit' : 'pipe', encoding: 'utf8' });
+      const shardStart = shardStarts.get(shard.reportRel) || startedAt;
       let shardFiles = null;
       if (fileExists(shardAbs) && fs.statSync(shardAbs).mtimeMs + 2000 >= shardStart) {
         try {

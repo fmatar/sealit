@@ -1,5 +1,6 @@
+import fs from 'node:fs';
 import path from 'node:path';
-import { fileExists, readFileSafe } from './git.mjs';
+import { fileExists, readFileSafe, resolveInsideRepo } from './git.mjs';
 
 export const DEFAULT_QUALITY_THRESHOLDS = Object.freeze({
   diffCoverage: 85,
@@ -111,7 +112,14 @@ function detectNodeTestGlobs(abs) {
   return '"tests/**/*.test.mjs"';
 }
 
-export function detectStack(repoRoot = '.') {
+function detectPm(abs) {
+  if (fileExists(path.join(abs, 'pnpm-lock.yaml'))) return 'pnpm';
+  if (fileExists(path.join(abs, 'yarn.lock'))) return 'yarn';
+  if (fileExists(path.join(abs, 'bun.lockb')) || fileExists(path.join(abs, 'bun.lock'))) return 'bun';
+  return null;
+}
+
+export function detectStack(repoRoot = '.', { name = 'root', relPath = '.', parentPm = null } = {}) {
   const abs = path.resolve(repoRoot);
   const pkgPath = path.join(abs, 'package.json');
 
@@ -124,14 +132,8 @@ export function detectStack(repoRoot = '.') {
     const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
     const isTs = fileExists(path.join(abs, 'tsconfig.json')) || Boolean(deps.typescript);
     const hasStryker = Boolean(deps['@stryker-mutator/core']) || fileExists(path.join(abs, 'stryker.config.json'));
-    const pm = fileExists(path.join(abs, 'pnpm-lock.yaml'))
-      ? 'pnpm'
-      : fileExists(path.join(abs, 'yarn.lock'))
-        ? 'yarn'
-        : fileExists(path.join(abs, 'bun.lockb')) || fileExists(path.join(abs, 'bun.lock'))
-          ? 'bun'
-          : 'npm';
-    const runScript = (name, silent = false) => (pm === 'npm' ? (silent ? `npm run --silent ${name}` : `npm run ${name}`) : `${pm} run ${name}`);
+    const pm = detectPm(abs) || parentPm || 'npm';
+    const runScript = (sName, silent = false) => (pm === 'npm' ? (silent ? `npm run --silent ${sName}` : `npm run ${sName}`) : `${pm} run ${sName}`);
     const hasVitest = Boolean(deps.vitest);
     const hasVitestCov = hasVitest && Boolean(deps['@vitest/coverage-v8'] || deps['@vitest/coverage-istanbul']);
     const hasJest = Boolean(deps.jest);
@@ -158,8 +160,8 @@ export function detectStack(repoRoot = '.') {
               : `node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info --test-reporter=dot --test-reporter-destination=stdout ${nodeGlobs}`;
 
     return {
-      name: 'root',
-      path: '.',
+      name,
+      path: relPath,
       language: isTs ? 'typescript' : 'javascript',
       commands: {
         lint: scripts.lint ? runScript('lint', true) : null,
@@ -186,8 +188,8 @@ export function detectStack(repoRoot = '.') {
   for (const [manifests, language, lint, build, test, coverage, coverageFile] of presets) {
     if (manifests.some((m) => fileExists(path.join(abs, m)))) {
       return {
-        name: 'root',
-        path: '.',
+        name,
+        path: relPath,
         language,
         commands: { lint, build, test, coverage, coverageFile, mutation: null },
         thresholds: { diffCoverage: 85, mutationScore: null }
@@ -196,16 +198,122 @@ export function detectStack(repoRoot = '.') {
   }
 
   return {
-    name: 'root',
-    path: '.',
+    name,
+    path: relPath,
     language: 'generic',
     commands: { lint: null, build: null, test: null, coverage: null, coverageFile: null, mutation: null },
     thresholds: { diffCoverage: null, mutationScore: null }
   };
 }
 
+function expandWorkspacePattern(absRoot, rawPat) {
+  const clean = String(rawPat || '').trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  if (!clean || clean.startsWith('!') || clean.includes('..') || clean === '.') return [];
+  const segs = clean.split('/').filter(Boolean);
+  let dirs = [absRoot];
+  for (const seg of segs) {
+    const next = [];
+    for (const d of dirs) {
+      if (seg === '*' || seg === '**') {
+        let entries = [];
+        try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; }
+        for (const e of entries) {
+          if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue;
+          next.push(path.join(d, e.name));
+        }
+      } else {
+        const cand = path.join(d, seg);
+        try { if (fs.statSync(cand).isDirectory()) next.push(cand); } catch {}
+      }
+    }
+    dirs = next;
+  }
+  const out = [];
+  for (const d of dirs) {
+    const rel = path.relative(absRoot, d).replace(/\\/g, '/');
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    try { resolveInsideRepo(absRoot, rel); out.push(rel); } catch {}
+  }
+  return out;
+}
+
+export function detectWorkspaceModules(repoRoot = '.') {
+  const absRoot = path.resolve(repoRoot);
+  const parentPm = detectPm(absRoot);
+  const memberSpecs = [];
+
+  // 1. JS/TS workspaces (package.json workspaces & pnpm-workspace.yaml)
+  const jsPatterns = [];
+  const pkgRaw = readFileSafe(path.join(absRoot, 'package.json'));
+  if (pkgRaw) {
+    try {
+      const pkg = JSON.parse(pkgRaw);
+      const ws = Array.isArray(pkg.workspaces) ? pkg.workspaces : Array.isArray(pkg.workspaces?.packages) ? pkg.workspaces.packages : [];
+      jsPatterns.push(...ws);
+    } catch {}
+  }
+  const pnpmWs = readFileSafe(path.join(absRoot, 'pnpm-workspace.yaml'));
+  if (pnpmWs) {
+    let inPackages = false;
+    for (const line of pnpmWs.replace(/\r\n/g, '\n').split('\n')) {
+      if (/^\s*packages\s*:/.test(line)) { inPackages = true; continue; }
+      if (inPackages && /^\S/.test(line)) inPackages = false;
+      const m = inPackages && line.match(/^\s*-\s*(.+?)\s*$/);
+      if (m) jsPatterns.push(m[1].replace(/\s+#.*$/, '').trim());
+    }
+  }
+  for (const pat of jsPatterns) {
+    for (const rel of expandWorkspacePattern(absRoot, pat)) {
+      if (fileExists(path.join(absRoot, rel, 'package.json'))) memberSpecs.push(rel);
+    }
+  }
+
+  // 2. Rust Cargo workspace
+  const cargoRaw = readFileSafe(path.join(absRoot, 'Cargo.toml'));
+  if (cargoRaw && /^\s*\[workspace\]/m.test(cargoRaw)) {
+    const m = cargoRaw.match(/\[workspace\][\s\S]*?members\s*=\s*\[([\s\S]*?)\]/);
+    if (m) {
+      for (const item of m[1].matchAll(/["']([^"']+)["']/g)) {
+        for (const rel of expandWorkspacePattern(absRoot, item[1])) {
+          if (fileExists(path.join(absRoot, rel, 'Cargo.toml'))) memberSpecs.push(rel);
+        }
+      }
+    }
+  }
+
+  // 3. Go workspace (go.work)
+  const goWork = readFileSafe(path.join(absRoot, 'go.work'));
+  if (goWork) {
+    for (const block of goWork.matchAll(/use\s*\(([\s\S]*?)\)/g)) {
+      for (const line of block[1].split(/\r?\n/)) {
+        const cleaned = line.replace(/\/\/.*$/, '').trim().replace(/^["']|["']$/g, '');
+        for (const rel of expandWorkspacePattern(absRoot, cleaned)) {
+          if (fileExists(path.join(absRoot, rel, 'go.mod'))) memberSpecs.push(rel);
+        }
+      }
+    }
+    for (const single of goWork.matchAll(/^\s*use\s+([^\s(]+)\s*$/gm)) {
+      for (const rel of expandWorkspacePattern(absRoot, single[1])) {
+        if (fileExists(path.join(absRoot, rel, 'go.mod'))) memberSpecs.push(rel);
+      }
+    }
+  }
+
+  const uniqueRels = [...new Set(memberSpecs)].sort();
+  if (uniqueRels.length === 0) return [detectStack(absRoot)];
+
+  const usedNames = new Set();
+  return uniqueRels.map((rel) => {
+    const baseName = path.posix.basename(rel).replace(/[^A-Za-z0-9._-]/g, '-') || 'pkg';
+    let modName = usedNames.has(baseName) ? rel.replace(/[^A-Za-z0-9._-]/g, '-') : baseName;
+    while (usedNames.has(modName)) modName += '_';
+    usedNames.add(modName);
+    return detectStack(path.join(absRoot, rel), { name: modName, relPath: rel, parentPm });
+  });
+}
+
 export function generateConfig(repoRoot = '.') {
-  const detected = detectStack(repoRoot);
+  const modules = detectWorkspaceModules(repoRoot);
   return {
     $schema: './schemas/sealit-config.schema.json',
     version: '0.1.0',
@@ -217,7 +325,7 @@ export function generateConfig(repoRoot = '.') {
       enabled: true,
       policyPath: '.archlens/policy.json'
     },
-    modules: [detected],
+    modules,
     exemptions: []
   };
 }

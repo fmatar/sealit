@@ -378,8 +378,108 @@ export function workflowNeedsUpgrade(raw = '', repoRoot = null) {
   return (raw.includes('sealit-engine.mjs') || raw.includes('sdlc-engine.mjs')) && setupNodeCacheIsBroken(raw, repoRoot);
 }
 
-export function installCIWorkflow({ repoRoot = '.', force = false, upgradeLegacy = false } = {}) {
+export function buildGitLabCIWorkflow({ repoRoot = '.' } = {}) {
   const absRoot = path.resolve(repoRoot);
+  const pm = fileExists(path.join(absRoot, 'pnpm-lock.yaml'))
+    ? 'pnpm'
+    : fileExists(path.join(absRoot, 'yarn.lock'))
+      ? 'yarn'
+      : fileExists(path.join(absRoot, 'package-lock.json'))
+        ? 'npm'
+        : null;
+  const installLine = pm === 'pnpm'
+    ? 'corepack enable && pnpm install --frozen-lockfile'
+    : pm === 'yarn'
+      ? 'corepack enable && yarn install --frozen-lockfile'
+      : pm === 'npm'
+        ? 'npm ci --no-audit --no-fund'
+        : null;
+  return `stages:
+  - verify
+  - gate
+
+sealit-verify:
+  stage: verify
+  image: node:22-alpine
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  script:
+    - apk add --no-cache git openssh-client
+    - git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" "+refs/heads/develop:refs/remotes/origin/develop" || git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - |
+      if { [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ] || [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "master" ]; } && git show-ref --verify --quiet refs/remotes/origin/develop && [ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" != "develop" ]; then
+        echo "Merge requests targeting $CI_MERGE_REQUEST_TARGET_BRANCH_NAME must originate from develop." >&2
+        exit 1
+      fi
+      if [ -z "$SEALIT_RECEIPT_KEY" ] && ! git cat-file -e "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:.agent/allowed_signers" 2>/dev/null; then
+        echo "Missing SEALIT_RECEIPT_KEY secret (and no .agent/allowed_signers on target branch)." >&2
+        exit 1
+      fi
+      TRUSTED_DIR="$(mktemp -d)"
+      trap 'rm -rf "$TRUSTED_DIR"' EXIT
+      if git cat-file -e "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:.agent/scripts/sealit-engine.mjs" 2>/dev/null; then
+        git archive "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" .agent/scripts | tar -x -C "$TRUSTED_DIR"
+        ENGINE_BIN="$TRUSTED_DIR/.agent/scripts/sealit-engine.mjs"
+      else
+        echo "Missing .agent/scripts/sealit-engine.mjs on origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME; refusing untrusted MR verification." >&2
+        exit 1
+      fi
+      MR_SHA="\${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
+      if { [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ] || [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "master" ]; } && [ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" = "develop" ]; then
+        node "$ENGINE_BIN" guard verify --sha "$MR_SHA"
+      else
+        node "$ENGINE_BIN" guard verify --sha "$MR_SHA" --branch "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME"
+      fi
+
+sealit-gate:
+  stage: gate
+  needs:
+    - job: sealit-verify
+      optional: true
+  image: node:22-alpine
+  variables:
+    GIT_DEPTH: "0"
+    SEALIT_RECEIPT_KEY: "ci-dummy-test-key"
+    SDLC_RECEIPT_KEY: "ci-dummy-test-key"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "master" || $CI_COMMIT_BRANCH == "develop"'
+  script:
+    - apk add --no-cache git openssh-client${installLine ? `\n    - ${installLine}` : ''}
+    - |
+      GATE_BIN=".agent/scripts/sealit-engine.mjs"
+      if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ] && [ -n "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" ]; then
+        git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" || true
+        if git cat-file -e "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:.agent/scripts/sealit-engine.mjs" 2>/dev/null; then
+          TRUSTED_GATE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TRUSTED_GATE_DIR"' EXIT
+          git archive "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" .agent/scripts | tar -x -C "$TRUSTED_GATE_DIR"
+          GATE_BIN="$TRUSTED_GATE_DIR/.agent/scripts/sealit-engine.mjs"
+        fi
+      fi
+      node "$GATE_BIN" config check
+      node "$GATE_BIN" verify --chain-only
+      node "$GATE_BIN" skill-audit
+      node "$GATE_BIN" gate --no-cache
+`;
+}
+
+export function installCIWorkflow({ repoRoot = '.', force = false, upgradeLegacy = false, provider = 'github' } = {}) {
+  const absRoot = path.resolve(repoRoot);
+  const normProvider = String(provider || 'github').trim().toLowerCase();
+  if (normProvider === 'gitlab') {
+    const glPath = path.join(absRoot, '.gitlab-ci.yml');
+    assertNoSymlinkAncestors(absRoot, path.dirname(glPath));
+    const exists = fileExists(glPath);
+    if (exists && !force) return { installed: false, upgraded: false, skipped: true, provider: 'gitlab', path: glPath };
+    writeFileAtomic(glPath, buildGitLabCIWorkflow({ repoRoot }));
+    return { installed: !exists, upgraded: exists, skipped: false, provider: 'gitlab', path: glPath };
+  }
+  if (normProvider !== 'github') {
+    throw new Error(`Unsupported CI provider '${provider}'. Expected 'github' or 'gitlab'.`);
+  }
   const wfPath = path.join(absRoot, '.github/workflows/sealit-quality-gate.yml');
   const legacyWfPath = path.join(absRoot, '.github/workflows/sdlc-quality-gate.yml');
   assertNoSymlinkAncestors(absRoot, path.dirname(wfPath));

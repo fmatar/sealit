@@ -1115,6 +1115,36 @@ describe('Ring 2: lib/install.mjs', () => {
       assert.equal(badPolDoc.policyOk, false);
       assert.equal(badPolDoc.passed, false);
       fs.writeFileSync(path.join(dir, '.archlens/policy.json'), savedPolicy, 'utf8');
+
+      // Track 2A: installFramework --sshsig scaffolds .agent/allowed_signers from SSH pubkey and skips .agent/.receipt-key
+      const sshRepo = createTempGitRepo();
+      cleanups.push(sshRepo.cleanup);
+      const sshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-ssh-home-'));
+      cleanups.push(() => fs.rmSync(sshHome, { recursive: true, force: true }));
+      fs.mkdirSync(path.join(sshHome, '.ssh'), { recursive: true });
+      fs.writeFileSync(path.join(sshHome, '.ssh/id_ed25519.pub'), 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyMaterialForUnitTestOnly test@example.com\n', 'utf8');
+      const prevSshEnv = process.env.SEALIT_SIGNING_KEY;
+      delete process.env.SEALIT_SIGNING_KEY;
+      try {
+        const sshRes = await installFramework({ targetDir: sshRepo.dir, sourceRoot: src.srcDir, agents: ['claude'], homeDir: sshHome, sshsig: true, yes: true });
+        assert.equal(sshRes.success, true);
+        assert.equal(sshRes.allowedSignersCreated, true);
+        assert.equal(sshRes.receiptKeyCreated, false);
+        assert.equal(fs.existsSync(path.join(sshRepo.dir, '.agent/.receipt-key')), false);
+        const signersTxt = fs.readFileSync(path.join(sshRepo.dir, '.agent/allowed_signers'), 'utf8');
+        assert.match(signersTxt, /namespaces="sealit-receipt" ssh-ed25519 AAAAC3Nza/);
+
+        // When no SSH key exists, warns cleanly and falls back to receipt key creation
+        const noKeyRepo = createTempGitRepo();
+        cleanups.push(noKeyRepo.cleanup);
+        const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-empty-ssh-'));
+        cleanups.push(() => fs.rmSync(emptyHome, { recursive: true, force: true }));
+        const noKeyRes = await installFramework({ targetDir: noKeyRepo.dir, sourceRoot: src.srcDir, agents: ['claude'], homeDir: emptyHome, sshsig: true, yes: true });
+        assert.equal(noKeyRes.allowedSignersCreated, false);
+        assert.ok(noKeyRes.warnings.some((w) => /--sshsig requested/i.test(w)));
+      } finally {
+        if (prevSshEnv !== undefined) process.env.SEALIT_SIGNING_KEY = prevSshEnv;
+      }
     });
   });
 });

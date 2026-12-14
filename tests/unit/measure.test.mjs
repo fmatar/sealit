@@ -422,6 +422,8 @@ describe('Ring 2: lib/measure.mjs', () => {
     const multiPlan = buildMutationPlan(dir, { name: 'root', path: '.', commands: { mutation: './node_modules/.bin/stryker run' } });
     assert.equal(Array.isArray(multiPlan.shards), true);
     assert.equal(multiPlan.shards.length, 2);
+    assert.equal(new Set(multiPlan.shards.map((s) => s.tempDirName)).size, 2, 'each shard gets an isolated .stryker-tmp/ tempDirName');
+    assert.ok(multiPlan.shards.every((s) => s.tempDirName.startsWith('.stryker-tmp/shard-')));
     const fullPlan = buildMutationPlan(dir, { name: 'root', path: '.', commands: { mutation: './node_modules/.bin/stryker run' } }, { full: true });
     assert.equal(Array.isArray(fullPlan.shards) && fullPlan.shards.length === 3, true);
 
