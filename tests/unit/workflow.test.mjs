@@ -230,6 +230,25 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
 
     const installed = installCIWorkflow({ repoRoot: glDir, provider: 'gitlab', force: true });
     assert.equal(installed.installed, true);
+    assert.equal(installed.upgraded, false);
     assert.equal(fs.existsSync(path.join(glDir, '.gitlab-ci.yml')), true);
+    // Second install without force skips cleanly; force upgrades cleanly; provider is case-insensitive
+    const glSkip = installCIWorkflow({ repoRoot: glDir, provider: 'GitLab', force: false });
+    assert.equal(glSkip.skipped, true);
+    assert.equal(glSkip.installed, false);
+    const glUp = installCIWorkflow({ repoRoot: glDir, provider: 'gitlab', force: true });
+    assert.equal(glUp.upgraded, true);
+
+    // GitLab package manager detection across pnpm, yarn, and npm
+    for (const [lockfile, expectedCmd] of [
+      ['pnpm-lock.yaml', 'corepack enable && pnpm install --frozen-lockfile'],
+      ['yarn.lock', 'corepack enable && yarn install --frozen-lockfile'],
+      ['package-lock.json', 'npm ci --no-audit --no-fund']
+    ]) {
+      const pmDir = makeTmpDir();
+      fs.writeFileSync(path.join(pmDir, 'package.json'), JSON.stringify({ name: 'pm-gl' }), 'utf8');
+      fs.writeFileSync(path.join(pmDir, lockfile), '', 'utf8');
+      assert.ok(buildGitLabCIWorkflow({ repoRoot: pmDir }).includes(expectedCmd), `Expected ${expectedCmd} for ${lockfile}`);
+    }
   });
 });

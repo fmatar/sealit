@@ -456,9 +456,15 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       const auditSha = await runCLI(['audit', 'verify', '--sha', 'deadbeef'], null, dir);
       assert.equal(auditSha.success, false);
       assert.match(auditSha.error || '', /Cannot resolve commit|No valid/i);
-      // Track 3A / 3B CLI input validation
+      // Track 3A / 3B CLI input validation + dry-run/write checkpoint & gitlab ci-workflow
       assert.equal((await runCLI(['audit', 'checkpoint', '--keep', ''], null, dir)).exitCode, 2);
       assert.equal((await runCLI(['audit', 'checkpoint', '--keep', 'abc'], null, dir)).exitCode, 2);
+      const cpDry = await runCLI(['audit', 'checkpoint', '--keep', '0'], null, dir);
+      assert.equal(cpDry.success, true);
+      assert.equal(cpDry.audit.written, false);
+      const glCli = await runCLI(['ci-workflow', '--provider', 'gitlab', '--force'], null, dir);
+      assert.equal(glCli.success, true);
+      assert.equal(fs.existsSync(path.join(dir, '.gitlab-ci.yml')), true);
       const badAuditSub = await runCLI(['audit', 'bogus'], null, dir);
       assert.equal(badAuditSub.exitCode, 2);
       assert.match(badAuditSub.error || '', /checkpoint/);

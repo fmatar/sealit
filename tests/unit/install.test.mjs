@@ -1141,6 +1141,18 @@ describe('Ring 2: lib/install.mjs', () => {
         const signersTxt = fs.readFileSync(path.join(sshRepo.dir, '.agent/allowed_signers'), 'utf8');
         assert.match(signersTxt, /namespaces="sealit-receipt" ssh-ed25519 AAAAC3Nza/);
 
+        // Second --sshsig run preserves existing non-comment allowed_signers verbatim without creating .receipt-key
+        const sshSecond = await installFramework({ targetDir: sshRepo.dir, sourceRoot: src.srcDir, agents: ['claude'], homeDir: sshHome, sshsig: true, yes: true });
+        assert.equal(sshSecond.allowedSignersCreated, false);
+        assert.equal(sshSecond.receiptKeyCreated, false);
+        assert.equal(fs.readFileSync(path.join(sshRepo.dir, '.agent/allowed_signers'), 'utf8'), signersTxt);
+
+        // Comment-only allowed_signers IS populated when --sshsig is passed
+        fs.writeFileSync(path.join(sshRepo.dir, '.agent/allowed_signers'), '# only comment\n', 'utf8');
+        const sshPopulated = await installFramework({ targetDir: sshRepo.dir, sourceRoot: src.srcDir, agents: ['claude'], homeDir: sshHome, sshsig: true, yes: true });
+        assert.equal(sshPopulated.allowedSignersCreated, true);
+        assert.match(fs.readFileSync(path.join(sshRepo.dir, '.agent/allowed_signers'), 'utf8'), /namespaces="sealit-receipt" ssh-ed25519/);
+
         // When no SSH key exists, warns cleanly and falls back to receipt key creation
         const noKeyRepo = createTempGitRepo();
         cleanups.push(noKeyRepo.cleanup);

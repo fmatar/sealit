@@ -469,6 +469,21 @@ describe('Ring 2: lib/measure.mjs', () => {
       const parallelRes = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} tests/helpers/noisy-stryker-shard.mjs run` }, thresholds: { mutationScore: 80 } });
       assert.equal(parallelRes.passed, true);
       assert.equal(parallelRes.killed, 2);
+
+      // Sequential shard path (SEALIT_SHARD_CONCURRENCY=1) invokes onProgress per shard cleanly
+      process.env.SEALIT_SHARD_CONCURRENCY = '1';
+      const progressMsgs = [];
+      const seqRes = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} tests/helpers/fake-stryker-shard.mjs run` }, thresholds: { mutationScore: 80 } }, { onProgress: (m) => progressMsgs.push(m) });
+      assert.equal(seqRes.passed, true);
+      assert.equal(seqRes.killed, 2);
+      assert.equal(progressMsgs.filter((m) => /Mutation shard \d+\/2/.test(m)).length, 2);
+
+      // Invalid/non-numeric SEALIT_SHARD_CONCURRENCY falls back cleanly to parallel pool
+      process.env.SEALIT_SHARD_CONCURRENCY = 'invalid';
+      const parMsgs = [];
+      const fallbackRes = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} tests/helpers/fake-stryker-shard.mjs run` }, thresholds: { mutationScore: 80 } }, { onProgress: (m) => parMsgs.push(m) });
+      assert.equal(fallbackRes.passed, true);
+      assert.ok(parMsgs.some((m) => /Running 2 mutation shards in parallel/.test(m)));
     } finally {
       if (prevConc === undefined) delete process.env.SEALIT_SHARD_CONCURRENCY;
       else process.env.SEALIT_SHARD_CONCURRENCY = prevConc;

@@ -8,6 +8,7 @@ import {
   AUDIT_LEDGER_FILE,
   appendAuditRecord,
   checkpointAuditChain,
+  hasArchivedReceiptSig,
   mergeAuditChainFiles,
   reindexAuditChain,
   verifyAuditChain,
@@ -310,8 +311,26 @@ describe('Ring 1: lib/ledger.mjs — Concurrent-PR Audit Reindex & 3-Way Git Mer
     assert.equal(activeChain.records[2].metadata.id, 'ADR-005');
     assert.equal(verifyCheckpointContinuity(activeChain, baseChain, { repoRoot: dir }), true);
 
-    // Tampering with the archived file breaks SHA-256 continuity (fail closed!)
+    // Rejects invalid path traversal, symlinked archive, mismatched archivedGateReceiptsCount, and mismatched retained timestamp
+    const badPathChain = { ...activeChain, records: [{ ...activeChain.records[0], metadata: { ...activeChain.records[0].metadata, archivedFile: '../escape.jsonl' } }, ...activeChain.records.slice(1)] };
+    assert.equal(verifyCheckpointContinuity(badPathChain, baseChain, { repoRoot: dir }), false);
+    const badCountChain = { ...activeChain, records: [{ ...activeChain.records[0], metadata: { ...activeChain.records[0].metadata, archivedGateReceiptsCount: 99 } }, ...activeChain.records.slice(1)] };
+    assert.equal(verifyCheckpointContinuity(badCountChain, baseChain, { repoRoot: dir }), false);
+    const badTsBase = { ...baseChain, records: baseChain.records.map((r, i) => (i === 3 ? { ...r, timestamp: '1999-01-01T00:00:00.000Z' } : r)) };
+    assert.equal(verifyCheckpointContinuity(activeChain, badTsBase, { repoRoot: dir }), false);
+    assert.equal(hasArchivedReceiptSig(activeChain, 'deadbeef', { repoRoot: dir }), false);
+
+    // Tampering with the archived file breaks SHA-256 continuity and fails closed on archived signature check
     fs.appendFileSync(path.join(dir, cp.archivedFile), '\n', 'utf8');
+    assert.equal(verifyCheckpointContinuity(activeChain, baseChain, { repoRoot: dir }), false);
+    assert.equal(hasArchivedReceiptSig(activeChain, 'deadbeef', { repoRoot: dir }), true);
+
+    // Symlinked archive on disk is refused
+    const outsideArch = path.join(os.tmpdir(), `sealit-sym-arch-${Date.now()}.jsonl`);
+    cleanups.push(() => fs.rmSync(outsideArch, { force: true }));
+    fs.writeFileSync(outsideArch, 'x', 'utf8');
+    fs.unlinkSync(path.join(dir, cp.archivedFile));
+    fs.symlinkSync(outsideArch, path.join(dir, cp.archivedFile));
     assert.equal(verifyCheckpointContinuity(activeChain, baseChain, { repoRoot: dir }), false);
   });
 });
