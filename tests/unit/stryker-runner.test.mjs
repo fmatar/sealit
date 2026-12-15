@@ -26,9 +26,8 @@ function runParityShard(cfg, testFiles) {
       'const failed = dry.tests.filter((t) => t.status !== "success" && t.status !== 0);',
       'process.stdout.write(JSON.stringify({ count: dry.tests.length, failed }) + "\\n");'
     ].join('\n');
-    const env = { ...process.env };
+    const env = { ...process.env, NODE_V8_COVERAGE: '' };
     delete env.NODE_TEST_CONTEXT;
-    delete env.NODE_V8_COVERAGE;
     const child = spawn(process.execPath, ['--input-type=module', '-e', script], { cwd: REPO_ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let err = '';

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  buildGitLabCIWorkflow,
   buildQualityGateWorkflow,
   installCIWorkflow,
   workflowNeedsUpgrade
@@ -126,6 +127,21 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
     assert.equal(verifySection.includes('sealit-trusted-verifier'), false);
     assert.equal(verifySection.includes('elif [ -f ".agent/scripts/sealit-engine.mjs" ]'), false);
     assert.equal(workflowNeedsUpgrade(strykerYaml.replace('TRUSTED_DIR="$(mktemp -d)"', 'TRUSTED_DIR="/tmp/sealit-trusted-verifier"'), strykerDir), true);
+
+    // Track 3A: ci-workflow --provider gitlab generates hardened .gitlab-ci.yml with pre-install verify & mktemp -d
+    const glDir = makeTmpDir();
+    fs.writeFileSync(path.join(glDir, 'package.json'), '{"name":"gl-app"}\n', 'utf8');
+    fs.writeFileSync(path.join(glDir, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n', 'utf8');
+    const glRes = installCIWorkflow({ repoRoot: glDir, provider: 'gitlab' });
+    assert.equal(glRes.installed, true);
+    assert.equal(glRes.provider, 'gitlab');
+    const glYaml = fs.readFileSync(path.join(glDir, '.gitlab-ci.yml'), 'utf8');
+    assert.equal(glYaml, buildGitLabCIWorkflow({ repoRoot: glDir }));
+    assert.ok(glYaml.indexOf('sealit-verify:') < glYaml.indexOf('sealit-gate:'));
+    assert.match(glYaml, /TRUSTED_DIR="\$\(mktemp -d\)"/);
+    assert.match(glYaml, /pnpm install --frozen-lockfile/);
+    assert.equal(installCIWorkflow({ repoRoot: glDir, provider: 'gitlab' }).skipped, true);
+    assert.throws(() => installCIWorkflow({ repoRoot: glDir, provider: 'jenkins' }), /Unsupported CI provider/);
     assert.match(strykerYaml, /uses: actions\/cache\/restore@v4/);
     assert.match(strykerYaml, /uses: actions\/cache\/save@v4/);
     assert.match(strykerYaml, /if: github\.event_name == 'push' && \(github\.ref == 'refs\/heads\/develop' \|\| github\.ref == 'refs\/heads\/main'\)/);
@@ -199,5 +215,40 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
     fs.writeFileSync(path.join(bunDir, 'package.json'), JSON.stringify({ name: 'b' }), 'utf8');
     assert.match(buildQualityGateWorkflow({ repoRoot: bunDir }), /oven-sh\/setup-bun/);
     assert.match(buildQualityGateWorkflow({ repoRoot: bunDir }), /bun install --frozen-lockfile/);
+  });
+
+  it('Track 3A & SEC-04: buildGitLabCIWorkflow enforces fork MR guard, scrubs HMAC secrets inside sealit-gate script, and fails closed on fetch', () => {
+    const glDir = makeTmpDir();
+    fs.writeFileSync(path.join(glDir, 'package.json'), JSON.stringify({ name: 'gl-app' }), 'utf8');
+    const glYaml = buildGitLabCIWorkflow({ repoRoot: glDir });
+    assert.match(glYaml, /sealit-verify:/);
+    assert.match(glYaml, /sealit-gate:/);
+    assert.match(glYaml, /CI_MERGE_REQUEST_SOURCE_PROJECT_ID/);
+    assert.match(glYaml, /unset SEALIT_RECEIPT_KEY SDLC_RECEIPT_KEY/);
+    assert.match(glYaml, /export SEALIT_RECEIPT_KEY="ci-dummy" SDLC_RECEIPT_KEY="ci-dummy"/);
+    assert.doesNotMatch(glYaml, /git fetch origin .* \|\| true/);
+
+    const installed = installCIWorkflow({ repoRoot: glDir, provider: 'gitlab', force: true });
+    assert.equal(installed.installed, true);
+    assert.equal(installed.upgraded, false);
+    assert.equal(fs.existsSync(path.join(glDir, '.gitlab-ci.yml')), true);
+    // Second install without force skips cleanly; force upgrades cleanly; provider is case-insensitive
+    const glSkip = installCIWorkflow({ repoRoot: glDir, provider: 'GitLab', force: false });
+    assert.equal(glSkip.skipped, true);
+    assert.equal(glSkip.installed, false);
+    const glUp = installCIWorkflow({ repoRoot: glDir, provider: 'gitlab', force: true });
+    assert.equal(glUp.upgraded, true);
+
+    // GitLab package manager detection across pnpm, yarn, and npm
+    for (const [lockfile, expectedCmd] of [
+      ['pnpm-lock.yaml', 'corepack enable && pnpm install --frozen-lockfile'],
+      ['yarn.lock', 'corepack enable && yarn install --frozen-lockfile'],
+      ['package-lock.json', 'npm ci --no-audit --no-fund']
+    ]) {
+      const pmDir = makeTmpDir();
+      fs.writeFileSync(path.join(pmDir, 'package.json'), JSON.stringify({ name: 'pm-gl' }), 'utf8');
+      fs.writeFileSync(path.join(pmDir, lockfile), '', 'utf8');
+      assert.ok(buildGitLabCIWorkflow({ repoRoot: pmDir }).includes(expectedCmd), `Expected ${expectedCmd} for ${lockfile}`);
+    }
   });
 });

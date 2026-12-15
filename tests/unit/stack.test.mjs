@@ -7,6 +7,7 @@ import {
   DEFAULT_CI_RUNS_ON,
   DEFAULT_QUALITY_GATE_CHECK,
   detectStack,
+  detectWorkspaceModules,
   generateConfig,
   migrateConfigObject,
   upgradeConfigToV010
@@ -121,5 +122,60 @@ describe('Ring 0: lib/stack.mjs — Polyglot Stack Detection & Config Migration'
     assert.equal(upgraded.ci.runsOn, DEFAULT_CI_RUNS_ON);
     assert.equal(upgraded.ci.checkName, DEFAULT_QUALITY_GATE_CHECK);
     assert.equal(upgraded.gates, undefined);
+  });
+
+  it('auto-discovers npm/pnpm, Cargo, and go.work workspace monorepo modules with unique names', () => {
+    // 1. pnpm-workspace.yaml + package.json workspaces with colliding basenames (apps/web + packages/web), ignored/traversal/trailing-slash patterns
+    const pnpmMono = makeTmpDir();
+    fs.writeFileSync(path.join(pnpmMono, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n', 'utf8');
+    fs.writeFileSync(path.join(pnpmMono, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*/' # comment\n  - 'apps/*'\n  - '!packages/ignored'\n  - '../escape'\n  - '.'\nother:\n  - 'not-packages/*'\n", 'utf8');
+    fs.writeFileSync(path.join(pnpmMono, 'package.json'), JSON.stringify({ name: 'mono', private: true, workspaces: { packages: ['packages/*'] } }), 'utf8');
+    for (const rel of ['apps/web', 'packages/api', 'packages/web']) {
+      fs.mkdirSync(path.join(pnpmMono, rel), { recursive: true });
+      fs.writeFileSync(path.join(pnpmMono, rel, 'package.json'), JSON.stringify({ name: rel, scripts: { test: 'node --test', lint: 'eslint .' } }), 'utf8');
+    }
+    const pnpmCfg = generateConfig(pnpmMono);
+    assert.equal(pnpmCfg.modules.length, 3);
+    assert.deepEqual(pnpmCfg.modules.map((m) => m.path), ['apps/web', 'packages/api', 'packages/web']);
+    assert.equal(new Set(pnpmCfg.modules.map((m) => m.name)).size, 3, 'duplicate basenames must get distinct module names');
+    assert.equal(pnpmCfg.modules[0].commands.test, 'pnpm test', 'workspace members inherit root pnpm lockfile');
+    assert.equal(pnpmCfg.modules[0].commands.lint, 'pnpm run lint');
+
+    // Yarn & Bun root lockfiles propagate parentPm to workspace members
+    for (const [lockfile, expectedTest] of [['yarn.lock', 'yarn test'], ['bun.lock', 'bun run test']]) {
+      const pmMono = makeTmpDir();
+      fs.writeFileSync(path.join(pmMono, lockfile), '', 'utf8');
+      fs.writeFileSync(path.join(pmMono, 'package.json'), JSON.stringify({ name: 'pm', workspaces: ['pkgs/*'] }), 'utf8');
+      fs.mkdirSync(path.join(pmMono, 'pkgs/a'), { recursive: true });
+      fs.writeFileSync(path.join(pmMono, 'pkgs/a/package.json'), JSON.stringify({ name: 'a', scripts: { test: 'echo ok' } }), 'utf8');
+      const mods = detectWorkspaceModules(pmMono);
+      assert.equal(mods.length, 1);
+      assert.equal(mods[0].commands.test, expectedTest);
+    }
+
+    // 2. Cargo workspace followed by another TOML section + symlinked crate ignored
+    const rsMono = makeTmpDir();
+    fs.writeFileSync(path.join(rsMono, 'Cargo.toml'), '[workspace]\nmembers = ["crates/*"]\n\n[profile.release]\nmembers = ["fake/*"]\n', 'utf8');
+    for (const c of ['crates/core', 'crates/cli']) {
+      fs.mkdirSync(path.join(rsMono, c), { recursive: true });
+      fs.writeFileSync(path.join(rsMono, c, 'Cargo.toml'), `[package]\nname="${path.basename(c)}"\n`, 'utf8');
+    }
+    const outsideCrate = makeTmpDir();
+    fs.writeFileSync(path.join(outsideCrate, 'Cargo.toml'), '[package]\nname="evil"\n', 'utf8');
+    fs.symlinkSync(outsideCrate, path.join(rsMono, 'crates/sym'));
+    const rsMods = detectWorkspaceModules(rsMono);
+    assert.deepEqual(rsMods.map((m) => m.path), ['crates/cli', 'crates/core']);
+    assert.ok(rsMods.every((m) => m.language === 'rust'));
+
+    // 3. Go workspace (go.work) with both use (...) block and single-line use ./svc-c
+    const goMono = makeTmpDir();
+    fs.writeFileSync(path.join(goMono, 'go.work'), 'go 1.22\n\nuse (\n  ./svc-a\n  ./svc-b // comment\n)\nuse ./svc-c\n', 'utf8');
+    for (const g of ['svc-a', 'svc-b', 'svc-c']) {
+      fs.mkdirSync(path.join(goMono, g), { recursive: true });
+      fs.writeFileSync(path.join(goMono, g, 'go.mod'), `module example.com/${g}\n`, 'utf8');
+    }
+    const goMods = detectWorkspaceModules(goMono);
+    assert.deepEqual(goMods.map((m) => m.path), ['svc-a', 'svc-b', 'svc-c']);
+    assert.ok(goMods.every((m) => m.language === 'go'));
   });
 });
