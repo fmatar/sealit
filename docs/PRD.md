@@ -1,4 +1,4 @@
-# Product Requirements Document (PRD): `sealit` (v0.0.5)
+# Product Requirements Document (PRD): `sealit`
 
 ## 1. Meta & Traceability
 - **Product Title**: Sealit Alignment + Proof Kernel (`sealit` · [sealit.dev](https://sealit.dev))

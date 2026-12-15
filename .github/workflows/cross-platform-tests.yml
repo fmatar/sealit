@@ -1,0 +1,50 @@
+name: Cross-Platform Test Matrix
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sealit-cross-platform-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-matrix:
+    name: Test Matrix (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js Runtime
+        uses: actions/setup-node@v7
+        with:
+          node-version: "lts/*"
+          cache: 'npm'
+
+      - name: Install Dev Dependencies (Stryker Runner Parity)
+        run: npm ci --no-audit --no-fund
+
+      - name: Run Full Test Suite
+        shell: bash
+        env:
+          SEALIT_RECEIPT_KEY: ci-dummy-test-key
+          SDLC_RECEIPT_KEY: ci-dummy-test-key
+        run: |
+          node --check bin/sealit.mjs .agent/scripts/sealit-engine.mjs .agent/scripts/lib/*.mjs tests/helpers/*.mjs tests/unit/*.mjs
+          npm test

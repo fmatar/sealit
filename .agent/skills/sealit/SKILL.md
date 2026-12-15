@@ -19,13 +19,13 @@ Check whether `.agent/sealit-config.json` exists in the repository:
 
 | Chat Command | CLI Execution |
 | :--- | :--- |
-| `/sealit init [flags]` | `node .agent/scripts/sealit-engine.mjs init [flags]` |
+| `/sealit init [flags]` | `node .agent/scripts/sealit-engine.mjs init [--sshsig] [--ssh-key <pub>] [flags]` |
 | `/sealit doctor` | `node .agent/scripts/sealit-engine.mjs doctor` |
 | `/sealit doctor fix` | `node .agent/scripts/sealit-engine.mjs doctor --fix` |
 | `/sealit config check` | `node .agent/scripts/sealit-engine.mjs config check` |
 | `/sealit hooks install` | `node .agent/scripts/sealit-engine.mjs hooks install` |
 | `/sealit protect [branches...]` | `node .agent/scripts/sealit-engine.mjs protect [branches...] [--approvals <n>] [--no-admins]` |
-| `/sealit ci-workflow [--force]` | `node .agent/scripts/sealit-engine.mjs ci-workflow [--force]` |
+| `/sealit ci-workflow [flags]` | `node .agent/scripts/sealit-engine.mjs ci-workflow [--provider github\|gitlab] [--force]` |
 | `/sealit skill-audit` | `node .agent/scripts/sealit-engine.mjs skill-audit` |
 | `/sealit begin <#id-or-title>` | `node .agent/scripts/sealit-engine.mjs begin --checkout` (`--issue <id>` or `--title "<desc>"`; supports `--base <branch>`, `--worktree <dir>`) |
 | `/sealit status` | `node .agent/scripts/sealit-engine.mjs status` |
@@ -40,7 +40,7 @@ Check whether `.agent/sealit-config.json` exists in the repository:
 | `/sealit pr-body` | `node .agent/scripts/sealit-engine.mjs pr-body` |
 | `/sealit receipt` | `node .agent/scripts/sealit-engine.mjs receipt` |
 | `/sealit verify` | `node .agent/scripts/sealit-engine.mjs verify` |
-| `/sealit audit <verify\|reindex>` | `node .agent/scripts/sealit-engine.mjs audit <verify\|reindex\|merge-driver> [flags]` |
+| `/sealit audit <verify\|reindex\|checkpoint>` | `node .agent/scripts/sealit-engine.mjs audit <verify\|reindex\|checkpoint\|merge-driver> [flags]` |
 | `/sealit end [id]` | `node .agent/scripts/sealit-engine.mjs end [--issue <id>]` |
 
 ## Receipt Signing Walkthrough (`init` / `doctor`)

@@ -7,7 +7,7 @@ Set Height 440
 Set Padding 24
 Set TypingSpeed 40ms
 
-Type "npx --yes github:fmatar/sealit init --agents antigravity,claude,cursor --yes"
+Type "npx --yes @sealit/cli init --sshsig --agents antigravity,claude,cursor --yes"
 Enter
 Sleep 3s
 Type "node .agent/scripts/sealit-engine.mjs doctor"

@@ -199,7 +199,7 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       const ver = await runCLI(['--version'], null, dir);
       assert.equal(ver.success, true);
       assert.equal(ver.version, expectedPkgVer);
-      assert.notEqual(ver.version, '0.1.0');
+      assert.equal(ver.version, '0.1.0');
       assert.match(formatCLIResult('version', ver), /^\d+\.\d+\.\d+/);
 
       fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'sealit', version: '9.8.7' }), 'utf8');
@@ -331,7 +331,7 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
 
     const verRes = await capture(['--version']);
     assert.equal(verRes.code, 0);
-    assert.equal(verRes.out.trim(), '0.0.7');
+    assert.equal(verRes.out.trim(), '0.1.0');
     assert.equal(verRes.err, '');
 
     const jsonRes = await capture(['config', 'check', '--json'], async (_argv, _cfg, _root, opts) => {
@@ -456,6 +456,19 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       const auditSha = await runCLI(['audit', 'verify', '--sha', 'deadbeef'], null, dir);
       assert.equal(auditSha.success, false);
       assert.match(auditSha.error || '', /Cannot resolve commit|No valid/i);
+      // Track 3A / 3B CLI input validation + dry-run/write checkpoint & gitlab ci-workflow
+      assert.equal((await runCLI(['audit', 'checkpoint', '--keep', ''], null, dir)).exitCode, 2);
+      assert.equal((await runCLI(['audit', 'checkpoint', '--keep', 'abc'], null, dir)).exitCode, 2);
+      const cpDry = await runCLI(['audit', 'checkpoint', '--keep', '0'], null, dir);
+      assert.equal(cpDry.success, true);
+      assert.equal(cpDry.audit.written, false);
+      const glCli = await runCLI(['ci-workflow', '--provider', 'gitlab', '--force'], null, dir);
+      assert.equal(glCli.success, true);
+      assert.equal(fs.existsSync(path.join(dir, '.gitlab-ci.yml')), true);
+      const badAuditSub = await runCLI(['audit', 'bogus'], null, dir);
+      assert.equal(badAuditSub.exitCode, 2);
+      assert.match(badAuditSub.error || '', /checkpoint/);
+      assert.equal((await runCLI(['ci-workflow', '--provider', 'bogus'], null, dir)).exitCode, 2);
 
       assert.match(formatCLIResult('config', { command: 'config', success: false, config: { valid: false, errors: ['bad field'], warnings: ['warn1'] } }), /bad field/);
       assert.match(formatCLIResult('skill-audit', { command: 'skill-audit', success: false, skillAudit: { passed: false, skillsCount: 6, findings: [{ skill: 'sealit', rule: 'L1', message: 'too long' }] } }), /too long/);

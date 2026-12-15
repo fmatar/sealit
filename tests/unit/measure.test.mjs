@@ -422,6 +422,13 @@ describe('Ring 2: lib/measure.mjs', () => {
     const multiPlan = buildMutationPlan(dir, { name: 'root', path: '.', commands: { mutation: './node_modules/.bin/stryker run' } });
     assert.equal(Array.isArray(multiPlan.shards), true);
     assert.equal(multiPlan.shards.length, 2);
+    assert.equal(new Set(multiPlan.shards.map((s) => s.tempDirName)).size, 2, 'each shard gets an isolated .stryker-tmp/ tempDirName');
+    assert.ok(multiPlan.shards.every((s) => s.tempDirName.startsWith('.stryker-tmp/shard-')));
+    for (const s of multiPlan.shards) {
+      const cfgArg = s.commandArgv.find((a) => a.endsWith('.config.json'));
+      const sc = JSON.parse(fs.readFileSync(path.join(dir, cfgArg), 'utf8'));
+      assert.ok(Array.isArray(sc.ignorePatterns) && sc.ignorePatterns.includes('.stryker-tmp'), 'shard config must ignore sibling .stryker-tmp sandboxes');
+    }
     const fullPlan = buildMutationPlan(dir, { name: 'root', path: '.', commands: { mutation: './node_modules/.bin/stryker run' } }, { full: true });
     assert.equal(Array.isArray(fullPlan.shards) && fullPlan.shards.length === 3, true);
 
@@ -440,6 +447,52 @@ describe('Ring 2: lib/measure.mjs', () => {
     const shardedRes = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} tests/helpers/fake-stryker-shard.mjs run` }, thresholds: { mutationScore: 80 } });
     assert.equal(shardedRes.passed, true);
     assert.equal(shardedRes.killed, 2);
+
+    // B2 / SEC-05: Parallel shard runner (SEALIT_SHARD_CONCURRENCY=2) drains/ignores heavy >128KB stdout without pipe deadlock and strips NODE_V8_COVERAGE
+    fs.writeFileSync(
+      path.join(dir, 'tests/helpers/noisy-stryker-shard.mjs'),
+      `import fs from 'node:fs'; import path from 'node:path';
+       if (process.env.NODE_V8_COVERAGE) process.exit(4);
+       process.stdout.write('X'.repeat(200000) + '\\n');
+       const cfg = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+       const out = cfg.jsonReporter.fileName;
+       fs.mkdirSync(path.dirname(out), { recursive: true });
+       const src = process.argv[5].split(':')[0];
+       fs.writeFileSync(out, JSON.stringify({ files: { [src]: { mutants: [{ id: '1', status: 'Killed', location: { start: { line: 1 }, end: { line: 1 } } }] } } }));`,
+      'utf8'
+    );
+    const prevConc = process.env.SEALIT_SHARD_CONCURRENCY;
+    const prevCov = process.env.NODE_V8_COVERAGE;
+    process.env.SEALIT_SHARD_CONCURRENCY = '2';
+    process.env.NODE_V8_COVERAGE = '/tmp/should-be-stripped';
+    try {
+      const parMsgs = [];
+      const parallelRes = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} tests/helpers/noisy-stryker-shard.mjs run` }, thresholds: { mutationScore: 80 } }, { onProgress: (m) => parMsgs.push(m) });
+      assert.equal(parallelRes.passed, true);
+      assert.equal(parallelRes.killed, 2);
+      assert.ok(parMsgs.some((m) => /Running 2 mutation shards in parallel/.test(m)));
+
+      // Sequential shard path (SEALIT_SHARD_CONCURRENCY=1) invokes onProgress per shard cleanly
+      process.env.SEALIT_SHARD_CONCURRENCY = '1';
+      const progressMsgs = [];
+      const seqRes = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} tests/helpers/fake-stryker-shard.mjs run` }, thresholds: { mutationScore: 80 } }, { onProgress: (m) => progressMsgs.push(m) });
+      assert.equal(seqRes.passed, true);
+      assert.equal(seqRes.killed, 2);
+      assert.equal(progressMsgs.filter((m) => /Mutation shard \d+\/2/.test(m)).length, 2);
+
+      // Invalid/non-numeric SEALIT_SHARD_CONCURRENCY falls back cleanly to CPU-derived concurrency
+      process.env.SEALIT_SHARD_CONCURRENCY = 'invalid';
+      const fallbackMsgs = [];
+      const fallbackRes = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} tests/helpers/fake-stryker-shard.mjs run` }, thresholds: { mutationScore: 80 } }, { onProgress: (m) => fallbackMsgs.push(m) });
+      assert.equal(fallbackRes.passed, true);
+      assert.equal(fallbackRes.killed, 2);
+      assert.ok(fallbackMsgs.length > 0);
+    } finally {
+      if (prevConc === undefined) delete process.env.SEALIT_SHARD_CONCURRENCY;
+      else process.env.SEALIT_SHARD_CONCURRENCY = prevConc;
+      if (prevCov === undefined) delete process.env.NODE_V8_COVERAGE;
+      else process.env.NODE_V8_COVERAGE = prevCov;
+    }
 
     // Crashing shard (missing/stale shard report) MUST fail closed instead of bypassing via diff-zero-mutants
     fs.writeFileSync(path.join(dir, 'tests/helpers/crash-stryker-shard.mjs'), 'process.exit(2);\n', 'utf8');

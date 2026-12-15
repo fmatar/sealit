@@ -1115,6 +1115,80 @@ describe('Ring 2: lib/install.mjs', () => {
       assert.equal(badPolDoc.policyOk, false);
       assert.equal(badPolDoc.passed, false);
       fs.writeFileSync(path.join(dir, '.archlens/policy.json'), savedPolicy, 'utf8');
+
+      // Track 2A: installFramework --sshsig scaffolds .agent/allowed_signers from SSH pubkey and skips .agent/.receipt-key
+      // B4: Isolate GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM so host user.signingkey never leaks into tests
+      const sshRepo = createTempGitRepo();
+      cleanups.push(sshRepo.cleanup);
+      const sshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-ssh-home-'));
+      cleanups.push(() => fs.rmSync(sshHome, { recursive: true, force: true }));
+      const emptyGitCfg = path.join(sshHome, 'empty-gitconfig');
+      fs.writeFileSync(emptyGitCfg, '', 'utf8');
+      fs.mkdirSync(path.join(sshHome, '.ssh'), { recursive: true });
+      fs.writeFileSync(path.join(sshHome, '.ssh/id_ed25519.pub'), 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyMaterialForUnitTestOnly test@example.com\n', 'utf8');
+      const prevSshEnv = process.env.SEALIT_SIGNING_KEY;
+      const prevGitCfgGlobal = process.env.GIT_CONFIG_GLOBAL;
+      const prevGitCfgNoSys = process.env.GIT_CONFIG_NOSYSTEM;
+      delete process.env.SEALIT_SIGNING_KEY;
+      process.env.GIT_CONFIG_GLOBAL = emptyGitCfg;
+      process.env.GIT_CONFIG_NOSYSTEM = '1';
+      try {
+        const sshRes = await installFramework({ targetDir: sshRepo.dir, sourceRoot: src.srcDir, agents: ['claude'], homeDir: sshHome, sshsig: true, yes: true });
+        assert.equal(sshRes.success, true);
+        assert.equal(sshRes.allowedSignersCreated, true);
+        assert.equal(sshRes.receiptKeyCreated, false);
+        assert.equal(fs.existsSync(path.join(sshRepo.dir, '.agent/.receipt-key')), false);
+        const signersTxt = fs.readFileSync(path.join(sshRepo.dir, '.agent/allowed_signers'), 'utf8');
+        assert.match(signersTxt, /namespaces="sealit-receipt" ssh-ed25519 AAAAC3Nza/);
+
+        // Second --sshsig run preserves existing non-comment allowed_signers verbatim without creating .receipt-key
+        const sshSecond = await installFramework({ targetDir: sshRepo.dir, sourceRoot: src.srcDir, agents: ['claude'], homeDir: sshHome, sshsig: true, yes: true });
+        assert.equal(sshSecond.allowedSignersCreated, false);
+        assert.equal(sshSecond.receiptKeyCreated, false);
+        assert.equal(fs.readFileSync(path.join(sshRepo.dir, '.agent/allowed_signers'), 'utf8'), signersTxt);
+
+        // Comment-only allowed_signers IS populated when --sshsig is passed
+        fs.writeFileSync(path.join(sshRepo.dir, '.agent/allowed_signers'), '# only comment\n', 'utf8');
+        const sshPopulated = await installFramework({ targetDir: sshRepo.dir, sourceRoot: src.srcDir, agents: ['claude'], homeDir: sshHome, sshsig: true, yes: true });
+        assert.equal(sshPopulated.allowedSignersCreated, true);
+        assert.match(fs.readFileSync(path.join(sshRepo.dir, '.agent/allowed_signers'), 'utf8'), /namespaces="sealit-receipt" ssh-ed25519/);
+
+        // When no SSH key exists, warns cleanly and falls back to receipt key creation
+        const noKeyRepo = createTempGitRepo();
+        cleanups.push(noKeyRepo.cleanup);
+        const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-empty-ssh-'));
+        cleanups.push(() => fs.rmSync(emptyHome, { recursive: true, force: true }));
+        const noKeyRes = await installFramework({ targetDir: noKeyRepo.dir, sourceRoot: src.srcDir, agents: ['claude'], homeDir: emptyHome, sshsig: true, yes: true });
+        assert.equal(noKeyRes.allowedSignersCreated, false);
+        assert.ok(noKeyRes.warnings.some((w) => /--sshsig requested/i.test(w)));
+
+        // SEC-06: Rejects invalid SSH key material and refuses symlinked .agent/allowed_signers
+        const badKeyFile = path.join(sshHome, 'bad.pub');
+        fs.writeFileSync(badKeyFile, 'not-a-valid-key-type bogus\n', 'utf8');
+        const badKeyRepo = createTempGitRepo();
+        cleanups.push(badKeyRepo.cleanup);
+        const badKeyRes = await installFramework({ targetDir: badKeyRepo.dir, sourceRoot: src.srcDir, agents: ['claude'], homeDir: sshHome, sshsig: true, sshKey: badKeyFile, yes: true });
+        assert.equal(badKeyRes.allowedSignersCreated, false);
+        assert.ok(badKeyRes.warnings.some((w) => /valid SSH public key/i.test(w)));
+
+        const symSignersRepo = createTempGitRepo();
+        cleanups.push(symSignersRepo.cleanup);
+        const outsideSigners = path.join(sshHome, 'outside_signers');
+        fs.writeFileSync(outsideSigners, 'DO_NOT_TOUCH\n', 'utf8');
+        fs.mkdirSync(path.join(symSignersRepo.dir, '.agent'), { recursive: true });
+        fs.symlinkSync(outsideSigners, path.join(symSignersRepo.dir, '.agent/allowed_signers'));
+        await assert.rejects(
+          () => installFramework({ targetDir: symSignersRepo.dir, sourceRoot: src.srcDir, agents: ['claude'], homeDir: sshHome, sshsig: true, yes: true }),
+          /symlink/i
+        );
+        assert.equal(fs.readFileSync(outsideSigners, 'utf8'), 'DO_NOT_TOUCH\n');
+      } finally {
+        if (prevSshEnv !== undefined) process.env.SEALIT_SIGNING_KEY = prevSshEnv;
+        if (prevGitCfgGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+        else process.env.GIT_CONFIG_GLOBAL = prevGitCfgGlobal;
+        if (prevGitCfgNoSys === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+        else process.env.GIT_CONFIG_NOSYSTEM = prevGitCfgNoSys;
+      }
     });
   });
 });

@@ -11,6 +11,7 @@ import { verifyMergeGuard } from '../../.agent/scripts/lib/guard.mjs';
 import {
   RECEIPT_KEY_FILE,
   calculateRecordHash,
+  checkpointAuditChain,
   signReceiptPayload,
   signReceiptSsh,
   verifyReceiptSsh,
@@ -1312,6 +1313,143 @@ describe('Ring 1: lib/receipt.mjs', () => {
       } finally {
         if (prevSigningKey === undefined) delete process.env.SEALIT_SIGNING_KEY;
         else process.env.SEALIT_SIGNING_KEY = prevSigningKey;
+      }
+    });
+  });
+
+  it('Track 3B: verifyGateReceipt honors verifiable EPOCH_CHECKPOINT continuity and rejects tampered archives', () => {
+    withoutReceiptEnv(() => {
+      const { dir, cleanup } = createTempGitRepo();
+      cleanups.push(cleanup);
+      const key = loadReceiptKey(dir, { create: true });
+      process.env.SEALIT_RECEIPT_KEY = key.toString('utf8');
+
+      for (let i = 1; i <= 4; i++) {
+        appendAuditRecord({ event: 'ADR_APPROVED', metadata: { id: `ADR-00${i}` }, repoRoot: dir });
+      }
+      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+      git(dir, 'commit', '-q', '-m', 'chore: base ledger with 4 records');
+
+      git(dir, 'checkout', '-q', '-b', 'feat/checkpoint-epoch', 'develop');
+      const cp = checkpointAuditChain({ keep: 1, write: true, repoRoot: dir });
+      assert.equal(cp.success, true, cp.error);
+      fs.writeFileSync(path.join(dir, 'src.mjs'), 'export const ok = 1;\n', 'utf8');
+      git(dir, 'add', 'src.mjs', 'docs/AUDIT_CHAIN.jsonl', cp.archivedFile);
+      git(dir, 'commit', '-q', '-m', 'chore: checkpoint ledger and add src');
+      const headSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      seedPassingSession(dir, 'feat/checkpoint-epoch', headSha, 'code');
+      const issued = issueGateReceipt({ repoRoot: dir });
+      assert.equal(issued.success, true, issued.reason);
+      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+      git(dir, 'commit', '-q', '-m', 'chore(audit): seal receipt');
+      const sealedSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+
+      const ver = verifyGateReceipt({ headSha: sealedSha, branch: 'feat/checkpoint-epoch', repoRoot: dir });
+      assert.equal(ver.valid, true, ver.reason);
+
+      // Deleting the archive file in git index ONLY (leaving it on disk) must still break continuity (B1 / SEC-03)
+      git(dir, 'rm', '--cached', '-q', cp.archivedFile);
+      git(dir, 'commit', '-q', '-m', 'evil: untrack archived epoch while leaving file on disk');
+      const untrackedSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      assert.equal(fs.existsSync(path.join(dir, cp.archivedFile)), true);
+      assert.equal(verifyGateReceipt({ headSha: untrackedSha, branch: 'feat/checkpoint-epoch', repoRoot: dir }).valid, false);
+    });
+  });
+
+  it('SEC-01 & SEC-02: blocks replay of archived receipts across EPOCH_CHECKPOINT and refuses --keep 0 SSHSIG bootstrap bypass', () => {
+    const sshProbe = spawnSync('ssh-keygen', ['-Y', 'sign', '-h'], { stdio: 'pipe' });
+    withoutReceiptEnv(() => {
+      // 1. SEC-01: Archived receipt on base branch cannot be replayed after EPOCH_CHECKPOINT
+      const { dir, cleanup } = createTempGitRepo();
+      cleanups.push(cleanup);
+      const key = loadReceiptKey(dir, { create: true });
+      process.env.SEALIT_RECEIPT_KEY = key.toString('utf8');
+
+      // Land a valid receipt on develop via feat/legit
+      git(dir, 'checkout', '-q', '-b', 'feat/legit', 'develop');
+      fs.writeFileSync(path.join(dir, 'app.mjs'), 'export const x = 1;\n', 'utf8');
+      git(dir, 'add', 'app.mjs');
+      git(dir, 'commit', '-q', '-m', 'feat: legit change');
+      const legitHead = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      seedPassingSession(dir, 'feat/legit', legitHead, 'code');
+      const legitIssued = issueGateReceipt({ repoRoot: dir });
+      assert.equal(legitIssued.success, true, legitIssued.reason);
+      const legitRecordLine = fs.readFileSync(path.join(dir, 'docs/AUDIT_CHAIN.jsonl'), 'utf8').trim().split('\n').pop();
+      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+      git(dir, 'commit', '-q', '-m', 'chore(audit): seal legit receipt');
+      git(dir, 'checkout', '-q', 'develop');
+      git(dir, 'merge', '--ff-only', '-q', 'feat/legit');
+
+      // Now checkpoint develop with keep: 0 so legitIssued moves into docs/audit-archive/*.jsonl
+      const cp = checkpointAuditChain({ keep: 0, write: true, repoRoot: dir });
+      assert.equal(cp.success, true, cp.error);
+      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl', cp.archivedFile);
+      git(dir, 'commit', '-q', '-m', 'chore(audit): checkpoint develop with keep=0');
+
+      // Attacker creates a branch with identical treeSha and replays legitIssued's signed receipt into active docs/AUDIT_CHAIN.jsonl
+      git(dir, 'checkout', '-q', '-b', 'feat/replay-archived', 'develop');
+      const legitRec = JSON.parse(legitRecordLine);
+      appendAuditRecord({ event: 'STAGE_7_GATE_RECEIPT_SIGNED', metadata: legitRec.metadata, repoRoot: dir });
+      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+      git(dir, 'commit', '-q', '-m', 'evil: replay archived receipt');
+      const replaySha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      const replayVer = verifyGateReceipt({ headSha: replaySha, branch: 'feat/legit', baseBranch: 'develop', repoRoot: dir });
+      assert.equal(replayVer.valid, false);
+
+      // 2. SEC-02: Base branch checkpointed with keep: 0 (no HMAC key) must NOT allow PR-injected allowed_signers bootstrap
+      if (!sshProbe.error) {
+        delete process.env.SEALIT_RECEIPT_KEY;
+        fs.rmSync(path.join(dir, '.agent/.receipt-key'), { force: true });
+        const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-sec02-keys-'));
+        cleanups.push(() => fs.rmSync(keyDir, { recursive: true, force: true }));
+        const eveKey = path.join(keyDir, 'id_eve');
+        assert.equal(spawnSync('ssh-keygen', ['-t', 'ed25519', '-N', '', '-f', eveKey, '-q'], { stdio: 'pipe' }).status, 0);
+        const evePub = fs.readFileSync(`${eveKey}.pub`, 'utf8').trim();
+
+        git(dir, 'checkout', '-q', '-b', 'feat/eve-bootstrap', 'develop');
+        fs.mkdirSync(path.join(dir, '.agent'), { recursive: true });
+        fs.writeFileSync(path.join(dir, '.agent/allowed_signers'), `@eve namespaces="sealit-receipt" ${evePub}\n`, 'utf8');
+        fs.writeFileSync(path.join(dir, 'backdoor.mjs'), 'export const pwn = true;\n', 'utf8');
+        git(dir, 'add', '.agent/allowed_signers', 'backdoor.mjs');
+        git(dir, 'commit', '-q', '-m', 'evil: inject allowed_signers after keep=0 checkpoint');
+        const eveHead = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+        seedPassingSession(dir, 'feat/eve-bootstrap', eveHead, 'code');
+
+        const prevSign = process.env.SEALIT_SIGNING_KEY;
+        process.env.SEALIT_SIGNING_KEY = eveKey;
+        try {
+          // Attacker forges an SSHSIG receipt signed by PR-injected allowed_signers (without any HMAC key in CI)
+          const eveSigners = `@eve namespaces="sealit-receipt" ${evePub}\n`;
+          const evePayload = {
+            receiptId: `GATE-RECEIPT-#99-${eveHead.slice(0, 8)}`,
+            version: '0.1.0',
+            issueId: 99,
+            branch: 'feat/eve-bootstrap',
+            baseBranch: 'develop',
+            headSha: eveHead,
+            treeSha: computeContentTreeSha(eveHead, dir),
+            mode: 'code',
+            diffCoveragePct: 100,
+            mutationPct: 100,
+            mutationStatus: 'measured',
+            peerReviewApproved: true,
+            reviewer: '@eve',
+            driftPassed: true,
+            driftCheckPassed: true,
+            archPassed: true,
+            issuedAt: new Date().toISOString()
+          };
+          const eveSig = signReceiptSsh(evePayload, eveKey, eveSigners);
+          appendAuditRecord({ event: 'STAGE_7_GATE_RECEIPT_SIGNED', metadata: { ...evePayload, signature: eveSig }, repoRoot: dir });
+          git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+          git(dir, 'commit', '-q', '-m', 'evil: commit forged SSHSIG receipt');
+          const eveSealed = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+          const eveVer = verifyGateReceipt({ headSha: eveSealed, branch: 'feat/eve-bootstrap', baseBranch: 'develop', repoRoot: dir });
+          assert.equal(eveVer.valid, false, 'PR-injected allowed_signers must be rejected when base has EPOCH_CHECKPOINT');
+        } finally {
+          if (prevSign === undefined) delete process.env.SEALIT_SIGNING_KEY;
+          else process.env.SEALIT_SIGNING_KEY = prevSign;
+        }
       }
     });
   });

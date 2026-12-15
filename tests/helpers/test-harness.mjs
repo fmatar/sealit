@@ -61,7 +61,14 @@ function getOrBuildTemplateRepo(initialBranch, withDevelop) {
 export function createTempGitRepo({ prefix = 'sealit-v001-', withDevelop = true, initialBranch = 'main' } = {}) {
   const tpl = getOrBuildTemplateRepo(initialBranch, withDevelop);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  fs.cpSync(tpl, dir, { recursive: true });
+  try {
+    fs.cpSync(tpl, dir, { recursive: true });
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    fs.cpSync(getOrBuildTemplateRepo(initialBranch, withDevelop), dir, { recursive: true });
+  }
   const cleanup = () => {
     try {
       fs.rmSync(dir, { recursive: true, force: true });
