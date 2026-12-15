@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-14
+
+### Added
+- **One-Command Zero-Secret SSHSIG Setup (`init --sshsig`, `init --ssh-key <pub>`)**: Scaffolds `.agent/allowed_signers` directly from an existing SSH key (with `~/` expansion, key-type + base64 validation, strict principal sanitization, and symlink refusal) and skips `.agent/.receipt-key`.
+- **Workspace & Monorepo Auto-Discovery (`stack.mjs`)**: Automatically discovers workspace modules from `package.json` `workspaces`, `pnpm-workspace.yaml`, Cargo `[workspace]`, and `go.work`, with root package-manager propagation, unique module naming, `lstatSync` symlink exclusion, and bounded glob depth/fanout.
+- **Bounded Parallel Stryker Mutation Shards (`measure.mjs`)**: Runs multi-file Stryker mutation shards concurrently (`SEALIT_SHARD_CONCURRENCY`) with isolated `.stryker-tmp/shard-*` sandboxes (ignoring `.stryker-tmp` in shard configs to eliminate sibling sandbox races), non-blocking stdio, `NODE_V8_COVERAGE` neutralization, and symlink-ancestor checks.
+- **Hardened GitLab CI Generator (`ci-workflow --provider gitlab`)**: Generates `.gitlab-ci.yml` with fork-MR guards, trusted base-branch engine extraction, script-level secret scrubbing (`unset` + non-secret override), and fail-closed `git fetch`.
+- **Tamper-Proof Audit Ledger Checkpoints (`audit checkpoint [--keep <n>] [--write]`)**: Archives older `docs/AUDIT_CHAIN.jsonl` records to `docs/audit-archive/*.jsonl` linked via an `EPOCH_CHECKPOINT` genesis record with strict Git-object continuity verification, recursive archived-receipt replay blocking (`hasArchivedReceiptSig`), and `--keep 0` SSHSIG bootstrap protection.
+- **Multi-OS CI Matrix, Polyglot E2E Smoke & Demo Proof**: Added `.github/workflows/cross-platform-tests.yml` (`ubuntu-latest`, `macos-latest`, `windows-latest`), `.github/workflows/e2e-polyglot.yml` (Node, Python, Go), and embedded `docs/demo.svg` in `README.md` (`ADR-035`).
+
 ## [0.0.7] - 2026-12-13
 
 ### Security
