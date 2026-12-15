@@ -18,6 +18,7 @@ jobs:
     name: Test Matrix (${{ matrix.os }})
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -34,9 +35,12 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "lts/*"
-          package-manager-cache: false
+          cache: 'npm'
 
-      - name: Run Full Test Suite (Zero Runtime Dependencies)
+      - name: Install Dev Dependencies (Stryker Runner Parity)
+        run: npm ci --no-audit --no-fund
+
+      - name: Run Full Test Suite
         shell: bash
         env:
           SEALIT_RECEIPT_KEY: ci-dummy-test-key

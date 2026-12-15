@@ -466,9 +466,11 @@ describe('Ring 2: lib/measure.mjs', () => {
     process.env.SEALIT_SHARD_CONCURRENCY = '2';
     process.env.NODE_V8_COVERAGE = '/tmp/should-be-stripped';
     try {
-      const parallelRes = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} tests/helpers/noisy-stryker-shard.mjs run` }, thresholds: { mutationScore: 80 } });
+      const parMsgs = [];
+      const parallelRes = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} tests/helpers/noisy-stryker-shard.mjs run` }, thresholds: { mutationScore: 80 } }, { onProgress: (m) => parMsgs.push(m) });
       assert.equal(parallelRes.passed, true);
       assert.equal(parallelRes.killed, 2);
+      assert.ok(parMsgs.some((m) => /Running 2 mutation shards in parallel/.test(m)));
 
       // Sequential shard path (SEALIT_SHARD_CONCURRENCY=1) invokes onProgress per shard cleanly
       process.env.SEALIT_SHARD_CONCURRENCY = '1';
@@ -478,12 +480,13 @@ describe('Ring 2: lib/measure.mjs', () => {
       assert.equal(seqRes.killed, 2);
       assert.equal(progressMsgs.filter((m) => /Mutation shard \d+\/2/.test(m)).length, 2);
 
-      // Invalid/non-numeric SEALIT_SHARD_CONCURRENCY falls back cleanly to parallel pool
+      // Invalid/non-numeric SEALIT_SHARD_CONCURRENCY falls back cleanly to CPU-derived concurrency
       process.env.SEALIT_SHARD_CONCURRENCY = 'invalid';
-      const parMsgs = [];
-      const fallbackRes = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} tests/helpers/fake-stryker-shard.mjs run` }, thresholds: { mutationScore: 80 } }, { onProgress: (m) => parMsgs.push(m) });
+      const fallbackMsgs = [];
+      const fallbackRes = measureModuleMutation(dir, { name: 'root', path: '.', commands: { mutation: `${process.execPath} tests/helpers/fake-stryker-shard.mjs run` }, thresholds: { mutationScore: 80 } }, { onProgress: (m) => fallbackMsgs.push(m) });
       assert.equal(fallbackRes.passed, true);
-      assert.ok(parMsgs.some((m) => /Running 2 mutation shards in parallel/.test(m)));
+      assert.equal(fallbackRes.killed, 2);
+      assert.ok(fallbackMsgs.length > 0);
     } finally {
       if (prevConc === undefined) delete process.env.SEALIT_SHARD_CONCURRENCY;
       else process.env.SEALIT_SHARD_CONCURRENCY = prevConc;
