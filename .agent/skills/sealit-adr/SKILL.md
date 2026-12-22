@@ -47,7 +47,7 @@ node .agent/scripts/sealit-engine.mjs adr create \
 node .agent/scripts/sealit-engine.mjs adr decide \
   --id ADR-00X \
   --status approve \
-  --by "@reviewer" \
+  --reviewer "@reviewer" \
   --reason "<rationale>"
 ```
 
@@ -55,4 +55,4 @@ node .agent/scripts/sealit-engine.mjs adr decide \
 - Running `adr decide --status approve` on any ADR (`pending_approval` and `proposed` ADRs require explicit human sign-off).
 
 ## Done when
-`node .agent/scripts/sealit-engine.mjs drift` exits `0` with `0` unapproved ADRs and `0` Concentric Ring violations.
+When `.agent/sealit-config.json` is present, `node .agent/scripts/sealit-engine.mjs drift` exits `0` with `0` unapproved ADRs and `0` Concentric Ring violations (standalone mode: the human has signed off on the MADR file).

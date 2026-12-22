@@ -216,11 +216,29 @@ function expandWorkspacePattern(absRoot, rawPat) {
     const next = [];
     for (const d of dirs) {
       if (next.length >= 256) break;
-      if (seg === '*' || seg === '**') {
+      if (seg === '**') {
+        const seenDirs = new Set(next);
+        const queue = [{ dir: d, depth: 0 }];
+        while (queue.length > 0 && next.length < 256) {
+          const { dir: curDir, depth } = queue.shift();
+          if (!seenDirs.has(curDir)) {
+            seenDirs.add(curDir);
+            next.push(curDir);
+            if (next.length >= 256) break;
+          }
+          if (depth >= 8) continue;
+          let entries = [];
+          try { entries = fs.readdirSync(curDir, { withFileTypes: true }); } catch { continue; }
+          for (const e of entries) {
+            if (!e.isDirectory() || e.isSymbolicLink() || e.name.startsWith('.') || e.name === 'node_modules') continue;
+            queue.push({ dir: path.join(curDir, e.name), depth: depth + 1 });
+          }
+        }
+      } else if (seg === '*') {
         let entries = [];
         try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; }
         for (const e of entries) {
-          if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue;
+          if (!e.isDirectory() || e.isSymbolicLink() || e.name.startsWith('.') || e.name === 'node_modules') continue;
           next.push(path.join(d, e.name));
           if (next.length >= 256) break;
         }

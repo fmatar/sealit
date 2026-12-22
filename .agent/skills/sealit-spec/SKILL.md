@@ -28,7 +28,7 @@ Check for `.agent/sealit-config.json`:
 1. **Resolve Open Branches & Vocabulary**:
    Complete the discovery loop above and update `GLOSSARY.md` if domain terms were added or clarified.
 2. **Author or Update Alignment Artifacts**:
-   - Read `docs/templates/PRODUCT_TEMPLATE.md`, `docs/templates/PRD_TEMPLATE.md`, and `docs/templates/SRS_TEMPLATE.md` when bootstrapping.
+   - Read `docs/templates/PRODUCT_TEMPLATE.md`, `docs/templates/PRD_TEMPLATE.md`, and `docs/templates/SRS_TEMPLATE.md` when bootstrapping (if present in the repo; standalone skill-only installs omit them).
    - Write concrete, testable invariants in `PRODUCT.md` and capability contracts (`Inputs`, `Domain Rules`, `Public Seam & Test Strategy`, `Out of Scope`, `Outputs & Acceptance Criteria`) in `docs/specs/cap-XX-<slug>.md`.
 3. **Verify Spec Drift**:
    ```bash
@@ -40,4 +40,4 @@ Check for `.agent/sealit-config.json`:
 - Overwriting an existing `PRODUCT.md` or `docs/specs/cap-XX-*.md` contract.
 
 ## Done when
-Open design branches are resolved, `GLOSSARY.md` (when applicable), `PRODUCT.md`, and `docs/specs/cap-XX-*.md` capture the agreed contract and out-of-scope boundaries, and `node .agent/scripts/sealit-engine.mjs drift` exits `0`.
+Open design branches are resolved, `GLOSSARY.md` (when applicable), `PRODUCT.md`, and `docs/specs/cap-XX-*.md` capture the agreed contract and out-of-scope boundaries, and (when `.agent/sealit-config.json` is present) `node .agent/scripts/sealit-engine.mjs drift` exits `0`.

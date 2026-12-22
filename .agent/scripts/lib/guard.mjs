@@ -303,28 +303,32 @@ export function recordReviewVerdict({
     recordedAt: new Date().toISOString()
   };
 
-  writeActiveSession(repoRoot, (store) => {
-    const key = String(normalizeTicketId(active.issueId) || active.issueId);
-    if (store.sessions[key]) {
-      store.sessions[key].peerReview = reviewObj;
-      store.sessions[key].updatedAt = reviewObj.recordedAt;
-    }
-    return store;
-  });
+  const savePeerReview = () =>
+    writeActiveSession(repoRoot, (store) => {
+      const key = String(normalizeTicketId(active.issueId) || active.issueId);
+      if (store.sessions[key]) {
+        store.sessions[key].peerReview = reviewObj;
+        store.sessions[key].updatedAt = reviewObj.recordedAt;
+      }
+      return store;
+    });
 
   let receiptRes = null;
   let commitRes = null;
   if (normVerdict === 'approve') {
-    receiptRes = issueGateReceipt({ repoRoot, reviewerOverride: reviewObj.reviewer });
+    receiptRes = issueGateReceipt({ repoRoot, reviewerOverride: reviewObj.reviewer, peerReviewOverride: reviewObj });
     if (!receiptRes.success) {
       return { success: false, review: reviewObj, reason: receiptRes.reason };
     }
+    savePeerReview();
     if (commit) {
       commitRes = commitAndVerifyAuditReceipt({ receiptId: receiptRes.receipt?.receiptId, branch, repoRoot });
       if (!commitRes.success) {
         return { success: false, review: reviewObj, receipt: receiptRes.receipt, reason: commitRes.reason };
       }
     }
+  } else {
+    savePeerReview();
   }
 
   let prCommented = false;
@@ -729,7 +733,9 @@ export function buildReviewPlan(repoRoot = '.', { baseBranch = null } = {}) {
     fullDiff += `${chunk}\n`;
     changedLines += chunk.split('\n').filter((l) => (l.startsWith('+') && !l.startsWith('+++')) || (l.startsWith('-') && !l.startsWith('---'))).length;
   }
-  const boundedDiff = fullDiff.length > 32000 ? `${fullDiff.slice(0, 32000)}\n... [diff truncated at 32kB]` : fullDiff;
+  const diffTruncated = fullDiff.length > 32000;
+  const boundedDiff = diffTruncated ? `${fullDiff.slice(0, 32000)}\n... [diff truncated at 32kB]` : fullDiff;
+  const truncNote = diffTruncated ? '\nIMPORTANT: Diff above is truncated at 32kB; inspect omitted modifiedFiles directly via git diff before issuing a verdict.' : '';
 
   const policy = loadEffectivePolicy({ repoRoot, baseSha: mergeBase, headSha: null, changedPaths: modifiedFiles });
   const pendingExemptions = policy.pendingExemptions;
@@ -746,17 +752,17 @@ export function buildReviewPlan(repoRoot = '.', { baseBranch = null } = {}) {
             role: 'Spec Fidelity & Peer Reviewer',
             axis: 'spec',
             focus: 'Verify faithful implementation of spec/ticket requirements, flag unrequested scope creep, and audit public-seam behavioral tests (no tautological assertions).',
-            prompt: `Review branch diff (${mergeBase?.slice(0, 7) || effectiveBase}..${headSha?.slice(0, 7) || 'HEAD'}) on the Spec Fidelity axis (advisory: includes uncommitted changes).${sessionLine}${ptrLine}\nModified files: ${modifiedFiles.join(', ')}\nReport separately without merging into style notes: (a) missing/partial spec requirements, (b) unrequested scope creep, (c) behavioral or public-seam TDD defects (tautological assertions, private-helper coupling).\nReturn structured verdict: approve | request-changes, blockers: [], notes.\n\nDiff:\n${boundedDiff}`
+            prompt: `Review branch diff (${mergeBase?.slice(0, 7) || effectiveBase}..${headSha?.slice(0, 7) || 'HEAD'}) on the Spec Fidelity axis (advisory: includes uncommitted changes).${sessionLine}${ptrLine}\nModified files: ${modifiedFiles.join(', ')}${truncNote}\nReport separately without merging into style notes: (a) missing/partial spec requirements, (b) unrequested scope creep, (c) behavioral or public-seam TDD defects (tautological assertions, private-helper coupling).\nReturn structured verdict: approve | request-changes, blockers: [], notes.\n\nDiff:\n${boundedDiff}`
           },
           {
             role: 'Architecture & Security Reviewer',
             axis: 'standards-architecture',
             focus: 'Verify Concentric Clean Architecture ring boundaries, fail-closed error handling, shell-free execution (INV-04), repo coding standards, and deep-module vs. Fowler code smells.',
-            prompt: `Audit security and architecture invariants on diff (${mergeBase?.slice(0, 7) || effectiveBase}..${headSha?.slice(0, 7) || 'HEAD'}) (advisory: includes uncommitted changes).${sessionLine}${ptrLine}\nModified files: ${modifiedFiles.join(', ')}${pendNote}\nDistinguish hard violations (Concentric ring inversions, shell interpolation INV-04, secret/path traversal leaks, documented repo standards) from heuristic code-smell judgement calls (Feature Envy, Shotgun Surgery, Divergent Change, Primitive Obsession, Speculative Generality).\nReturn structured verdict: approve | request-changes, blockers: [], notes.\n\nDiff:\n${boundedDiff}`
+            prompt: `Audit security and architecture invariants on diff (${mergeBase?.slice(0, 7) || effectiveBase}..${headSha?.slice(0, 7) || 'HEAD'}) (advisory: includes uncommitted changes).${sessionLine}${ptrLine}\nModified files: ${modifiedFiles.join(', ')}${pendNote}${truncNote}\nDistinguish hard violations (Concentric ring inversions, shell interpolation INV-04, secret/path traversal leaks, documented repo standards) from heuristic code-smell judgement calls (Feature Envy, Shotgun Surgery, Divergent Change, Primitive Obsession, Speculative Generality).\nReturn structured verdict: approve | request-changes, blockers: [], notes.\n\nDiff:\n${boundedDiff}`
           }
         ];
 
-  return { advisory: true, source: 'worktree', mode, baseBranch: effectiveBase, mergeBase, headSha, changedLines, modifiedFiles, contextPointers, pendingExemptions, reviewers };
+  return { advisory: true, source: 'worktree', mode, baseBranch: effectiveBase, mergeBase, headSha, changedLines, diffTruncated, modifiedFiles, contextPointers, pendingExemptions, reviewers };
 }
 
 export function buildPrSummary(repoRoot = '.', { baseBranch = null } = {}) {

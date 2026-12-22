@@ -23,6 +23,7 @@ import {
   migrateConfigObject,
   upgradeConfigToV010
 } from './stack.mjs';
+import { globSegmentToRegex, stableJson } from './io.mjs';
 
 export {
   CONFIG_SCHEMA_KEYS,
@@ -32,6 +33,7 @@ export {
   detectStack,
   generateConfig,
   migrateConfigObject,
+  stableJson,
   upgradeConfigToV010
 };
 
@@ -291,17 +293,6 @@ export function resolveActiveExemptions(exemptions = []) {
   return { activeSet, warnings };
 }
 
-function globSegmentToRegex(seg) {
-  return seg
-    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*\*\//g, '\0D\0')
-    .replace(/\*\*/g, '\0G\0')
-    .replace(/\*/g, '[^/]*')
-    .replace(/\?/g, '[^/]')
-    .replace(/\0D\0/g, '(?:.+/)?')
-    .replace(/\0G\0/g, '.*');
-}
-
 export function matchesMutatePatterns(relFile, patterns) {
   let matched = false;
   for (const raw of patterns) {
@@ -385,12 +376,6 @@ export function addExemption({ id, file, reason, repoRoot = '.' } = {}) {
     writeFileAtomic(cfgPath, JSON.stringify(base, null, 2) + '\n');
     return { success: true, exemption: entry };
   });
-}
-
-export function stableJson(val) {
-  if (val === null || val === undefined || typeof val !== 'object') return JSON.stringify(val ?? null);
-  if (Array.isArray(val)) return `[${val.map(stableJson).join(',')}]`;
-  return `{${Object.keys(val).sort().map((k) => `${JSON.stringify(k)}:${stableJson(val[k])}`).join(',')}}`;
 }
 
 function parseJsonSafe(raw) {

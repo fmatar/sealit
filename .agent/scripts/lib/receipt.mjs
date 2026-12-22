@@ -449,7 +449,7 @@ function verifyTwoParentCleanMerge(receipt, targetSha, repoRoot, depth = 0) {
   return verifyCleanThreeWayMergeTrees({ mbSha: mb, p1Ref: p1, p2Ref: p2, targetRef: targetSha, repoRoot });
 }
 
-export function issueGateReceipt({ repoRoot = '.', docsOnly = false, reviewerOverride = null } = {}) {
+export function issueGateReceipt({ repoRoot = '.', docsOnly = false, reviewerOverride = null, peerReviewOverride = null } = {}) {
   if (hasDirtyNonGovernanceFiles(repoRoot, { allowAuditChain: true })) {
     return {
       success: false,
@@ -547,7 +547,7 @@ export function issueGateReceipt({ repoRoot = '.', docsOnly = false, reviewerOve
 
   let reviewer = reviewerOverride || null;
   if (effectiveMode === 'code') {
-    const pr = session.peerReview;
+    const pr = peerReviewOverride || session.peerReview;
     if (!pr || pr.verdict !== 'approve') {
       return {
         success: false,

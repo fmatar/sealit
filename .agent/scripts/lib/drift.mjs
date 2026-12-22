@@ -553,7 +553,7 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
         triggers: [],
         linkedADRs: [],
         blockingADRs: blockingAdrs.map((a) => a.id),
-        remediationCommand: `node .agent/scripts/sealit-engine.mjs adr decide --id ${blockingAdrs[0].id} --status approve --by "@reviewer" --reason "<rationale>"`,
+        remediationCommand: `node .agent/scripts/sealit-engine.mjs adr decide --id ${blockingAdrs[0].id} --status approve --reviewer "@reviewer" --reason "<rationale>"`,
         message: `UNAPPROVED_ADR_DRIFT: ADR(s) ${blockingAdrs.map((a) => `${a.id} (${a.status})`).join(', ')} require approval.`
       };
     }
@@ -596,7 +596,7 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
     blockingADRs: blockingAdrs.map((a) => a.id),
     remediationCommand:
       blockingAdrs.length > 0
-        ? `node .agent/scripts/sealit-engine.mjs adr decide --id ${blockingAdrs[0].id} --status approve --by "@reviewer" --reason "<rationale>"`
+        ? `node .agent/scripts/sealit-engine.mjs adr decide --id ${blockingAdrs[0].id} --status approve --reviewer "@reviewer" --reason "<rationale>"`
         : `node .agent/scripts/sealit-engine.mjs adr create --title "<decision>" --scope ${reqScope} --ticket ${normTicket || '<id>'} --files "${uncoveredFiles.join(',')}"`,
     message: passed
       ? `Spec drift verified and governed by ${acceptedAdrs.map((a) => a.id).join(', ')}.`
