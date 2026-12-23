@@ -344,7 +344,7 @@ function assertNotShellInvocation(file, args, rawSpec) {
   throw new Error(`Refusing deeply nested wrapper invocation in configuration ('${rawSpec}'): invoke the target binary directly (INV-04).`);
 }
 
-export function parseCommandArgv(cmdSpec) {
+export function parseCommandArgv(cmdSpec, { platform = process.platform } = {}) {
   if (Array.isArray(cmdSpec)) {
     if (cmdSpec.length === 0 || !cmdSpec.every((item) => typeof item === 'string')) {
       throw new Error('Configured command argv array must contain only strings with at least an executable name.');
@@ -396,7 +396,7 @@ export function parseCommandArgv(cmdSpec) {
       continue;
     }
 
-    if (ch === '\\' && next !== undefined) {
+    if (platform !== 'win32' && ch === '\\' && next !== undefined) {
       current += next;
       hasToken = true;
       i++;

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createTempGitRepo, git } from '../helpers/test-harness.mjs';
 import {
   buildManagedHookBlock,
@@ -118,22 +119,20 @@ describe('Ring 2: lib/hooks.mjs — Marker-Delimited Hook Chaining & Husky/Lefth
     cleanups.push(cleanup);
 
     // Copy real engine into scratch repo so chained pre-push hook actually executes Sealit + downstream hook
-    const srcEngineRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
+    const srcEngineRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
     fs.cpSync(path.join(srcEngineRoot, '.agent/scripts'), path.join(dir, '.agent/scripts'), { recursive: true });
     git(dir, 'checkout', '-q', '-b', 'feat/stdin-pass', 'develop');
     const headSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
 
     const capturedFile = path.join(dir, 'captured-stdin.txt');
     const prePushPath = path.join(dir, '.git/hooks/pre-push');
-    fs.writeFileSync(prePushPath, `#!/usr/bin/env sh\ncat > "${capturedFile}"\n`, { encoding: 'utf8', mode: 0o755 });
+    fs.writeFileSync(prePushPath, `#!/usr/bin/env sh\ncat > "${capturedFile.replace(/\\/g, '/')}"\n`, { encoding: 'utf8', mode: 0o755 });
     installHooks({ repoRoot: dir });
 
     const refLine = `refs/heads/feat/stdin-pass ${headSha} refs/heads/feat/stdin-pass ${'0'.repeat(40)}\n`;
-    const run = spawnSync(prePushPath, ['origin', 'https://example.invalid/repo.git'], {
-      cwd: dir,
-      input: refLine,
-      encoding: 'utf8'
-    });
+    const run = process.platform === 'win32'
+      ? spawnSync('bash', [prePushPath, 'origin', 'https://example.invalid/repo.git'], { cwd: dir, input: refLine, encoding: 'utf8' })
+      : spawnSync(prePushPath, ['origin', 'https://example.invalid/repo.git'], { cwd: dir, input: refLine, encoding: 'utf8' });
     assert.equal(run.status, 0, run.stderr);
     assert.equal(fs.readFileSync(capturedFile, 'utf8'), refLine, 'downstream chained pre-push hook must receive full stdin');
 

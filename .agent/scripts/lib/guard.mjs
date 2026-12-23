@@ -77,8 +77,9 @@ function resolveSafeWorktreePath(absRoot, worktree) {
       rest.unshift(path.basename(probe));
       probe = parent;
     }
-    const realParent = path.join(fs.realpathSync(probe), ...rest);
-    const realRepo = fs.realpathSync(absRoot);
+    const realpath = fs.realpathSync.native || fs.realpathSync;
+    const realParent = path.join(realpath(probe), ...rest);
+    const realRepo = realpath(absRoot);
     return realParent === path.dirname(realRepo) || realParent === path.join(realRepo, '.worktrees') ? target : null;
   } catch {
     return null;

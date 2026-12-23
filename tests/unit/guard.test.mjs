@@ -332,18 +332,20 @@ describe('Ring 2: lib/guard.mjs', () => {
     assert.equal(health.upToDate, true);
     assert.deepEqual(health.missingHooks, []);
 
-    // chmodSync failure throws instead of silently leaving non-executable hook
-    assert.throws(() =>
-      installHooks({
-        repoRoot: dir,
-        fsImpl: {
-          ...fs,
-          chmodSync: () => {
-            throw new Error('EPERM chmod denied');
+    // chmodSync failure throws instead of silently leaving non-executable hook (POSIX only)
+    if (process.platform !== 'win32') {
+      assert.throws(() =>
+        installHooks({
+          repoRoot: dir,
+          fsImpl: {
+            ...fs,
+            chmodSync: () => {
+              throw new Error('EPERM chmod denied');
+            }
           }
-        }
-      })
-    );
+        })
+      );
+    }
 
     // applyBranchProtection invokes gh api with DEFAULT_QUALITY_GATE_CHECK and preserves existing CODEOWNERS/restrictions (Bug 18)
     const calls = [];
@@ -386,9 +388,29 @@ describe('Ring 2: lib/guard.mjs', () => {
     // Installed hook fails closed (exit non-zero) when no engine exists in repo, HOME, or PATH
     const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-empty-home-'));
     cleanups.push(() => fs.rmSync(emptyHome, { recursive: true, force: true }));
-    const hookRun = spawnSync(path.join(dir, '.git/hooks/pre-push'), [], {
+    const hookPath = path.join(dir, '.git/hooks/pre-push');
+    let hookCmd = hookPath;
+    let hookArgs = [];
+    let hookEnv = { HOME: emptyHome, PATH: '/usr/bin:/bin' };
+    if (process.platform === 'win32') {
+      const execPath = git(dir, '--exec-path').stdout.trim();
+      const candidates = [
+        execPath && path.resolve(execPath, '../../../bin/bash.exe'),
+        execPath && path.resolve(execPath, '../../../usr/bin/bash.exe'),
+        path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe')
+      ].filter(Boolean);
+      hookCmd = candidates.find((p) => fs.existsSync(p)) || 'bash';
+      hookArgs = [hookPath.replace(/\\/g, '/')];
+      hookEnv = {
+        HOME: emptyHome,
+        PATH: '/usr/bin:/bin',
+        TMPDIR: emptyHome,
+        ...(process.env.SYSTEMROOT ? { SYSTEMROOT: process.env.SYSTEMROOT } : {})
+      };
+    }
+    const hookRun = spawnSync(hookCmd, hookArgs, {
       cwd: dir,
-      env: { HOME: emptyHome, PATH: '/usr/bin:/bin' },
+      env: hookEnv,
       encoding: 'utf8'
     });
     assert.notEqual(hookRun.status, 0);

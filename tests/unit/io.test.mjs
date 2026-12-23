@@ -158,7 +158,11 @@ describe('Ring 0: lib/io.mjs — Safe I/O, Lockfile, .env & Shell-Free Command E
 
   it('parses shell-free argv commands, rejects shell operators, and strips nested test env vars', () => {
     assert.deepEqual(parseCommandArgv(['node', '-e', '1']), { file: 'node', args: ['-e', '1'] });
-    assert.deepEqual(parseCommandArgv('node -e "hello \\"world\\"" \'a b\' foo\\ bar'), {
+    assert.deepEqual(parseCommandArgv('C:\\hostedtoolcache\\windows\\node\\node.exe tests\\app.test.mjs', { platform: 'win32' }), {
+      file: 'C:\\hostedtoolcache\\windows\\node\\node.exe',
+      args: ['tests\\app.test.mjs']
+    });
+    assert.deepEqual(parseCommandArgv('node -e "hello \\"world\\"" \'a b\' foo\\ bar', { platform: 'linux' }), {
       file: 'node',
       args: ['-e', 'hello "world"', 'a b', 'foo bar']
     });

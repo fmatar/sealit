@@ -153,8 +153,9 @@ describe('Ring 0: lib/git.mjs', () => {
     });
 
     assert.equal(git(dir, 'worktree', 'add', '-q', '-b', 'feat/wt', wtDir, 'develop').status, 0);
-    assert.equal(fs.realpathSync(resolveGitCommonRepoRoot(wtDir)), fs.realpathSync(dir));
-    assert.equal(fs.realpathSync(resolveGitHooksDir(wtDir)), fs.realpathSync(path.join(dir, '.git/hooks')));
+    const realpath = fs.realpathSync.native || fs.realpathSync;
+    assert.equal(realpath(resolveGitCommonRepoRoot(wtDir)), realpath(dir));
+    assert.equal(realpath(resolveGitHooksDir(wtDir)), realpath(path.join(dir, '.git/hooks')));
     assert.equal(getCurrentGitBranch(wtDir), 'feat/wt');
 
     // Unborn 0-commit repository resolves symbolic HEAD branch instead of empty string
@@ -394,22 +395,26 @@ describe('Ring 0: lib/git.mjs', () => {
     fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'src/secret.mjs'), `export const key = "${fakeAwsId}";\n`, 'utf8');
     const quotedRel = 'src/quote"file.mjs';
-    fs.writeFileSync(path.join(dir, quotedRel), 'export const q = 2;\n', 'utf8');
-    git(dir, 'add', 'package-lock.json', 'src/secret.mjs', quotedRel);
+    if (process.platform !== 'win32') {
+      fs.writeFileSync(path.join(dir, quotedRel), 'export const q = 2;\n', 'utf8');
+      git(dir, 'add', 'package-lock.json', 'src/secret.mjs', quotedRel);
+    } else {
+      git(dir, 'add', 'package-lock.json', 'src/secret.mjs');
+    }
     git(dir, 'commit', '-q', '-m', 'feat: large lockfile plus source');
 
-    // Stage a NUL-padded source file as well
-    fs.writeFileSync(path.join(dir, 'src/nul.mjs'), Buffer.from('\x00export const n = 3;\x00\n', 'latin1'));
-    git(dir, 'add', 'src/nul.mjs');
+    // Stage a NUL-padded source file as well (avoid DOS reserved name nul.*)
+    fs.writeFileSync(path.join(dir, 'src/nulbyte.mjs'), Buffer.from('\x00export const n = 3;\x00\n', 'latin1'));
+    git(dir, 'add', 'src/nulbyte.mjs');
 
     const wtRange = resolveRange({ repoRoot: dir });
     const wtCs = readChangeSet({ ...wtRange, source: 'worktree', repoRoot: dir });
     assert.equal(wtCs.paths.includes('src/secret.mjs'), true);
-    assert.equal(wtCs.paths.includes(quotedRel), true);
-    assert.equal(wtCs.paths.includes('src/nul.mjs'), true);
+    if (process.platform !== 'win32') assert.equal(wtCs.paths.includes(quotedRel), true);
+    assert.equal(wtCs.paths.includes('src/nulbyte.mjs'), true);
     assert.equal((wtCs.patches.get('src/secret.mjs') || '').includes(`+export const key = "${fakeAwsId}";`), true);
-    assert.match(wtCs.patches.get(quotedRel) || '', /\+export const q = 2;/);
-    assert.match(wtCs.patches.get('src/nul.mjs') || '', /Binary files .* differ/);
+    if (process.platform !== 'win32') assert.match(wtCs.patches.get(quotedRel) || '', /\+export const q = 2;/);
+    assert.match(wtCs.patches.get('src/nulbyte.mjs') || '', /Binary files .* differ/);
   });
 
   it('computeContentTreeSha is invariant across docs/AUDIT_CHAIN.jsonl commits and changes on code edits', () => {
@@ -651,13 +656,13 @@ describe('Ring 0: lib/git.mjs', () => {
 
     // Commit binary file with " b/" in name (symmetric header parsing) + 100%-identical rename (rename to header)
     fs.mkdirSync(path.join(dir, 'src/my b'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'src/my b/nul.mjs'), Buffer.from('\x00export const sym = 1;\n', 'latin1'));
+    fs.writeFileSync(path.join(dir, 'src/my b/nulbyte.mjs'), Buffer.from('\x00export const sym = 1;\n', 'latin1'));
     git(dir, 'mv', 'docs/specs/cap-01.md', 'docs/specs/cap-01-renamed.md');
     git(dir, 'add', '-A');
     git(dir, 'commit', '-q', '-m', 'feat: symmetric binary header and pure 100% rename');
     const symHead = git(dir, 'rev-parse', 'HEAD').stdout.trim();
     const symCs = readChangeSet({ baseSha: subSha, headSha: symHead, source: 'commit', repoRoot: dir });
-    assert.equal(symCs.patches.has('src/my b/nul.mjs'), true);
+    assert.equal(symCs.patches.has('src/my b/nulbyte.mjs'), true);
     assert.equal(symCs.patches.has('docs/specs/cap-01-renamed.md'), true);
 
     // Worktree stat-dirty unmodified file is filtered out via blob SHA-1 check; untracked symlink/NUL/empty files synthesize patches
@@ -706,7 +711,7 @@ describe('Ring 0: lib/git.mjs', () => {
       source: 'commit',
       repoRoot: dir,
       _rawPatchOverride: [
-        'diff --git a/src/my b/nul.mjs b/src/my b/nul.mjs\nBinary files a/src/my b/nul.mjs and b/src/my b/nul.mjs differ',
+        'diff --git a/src/my b/nulbyte.mjs b/src/my b/nulbyte.mjs\nBinary files a/src/my b/nulbyte.mjs and b/src/my b/nulbyte.mjs differ',
         'diff --git a/docs/specs/cap-01.md b/docs/specs/cap-01-renamed.md\nsimilarity index 100%\nrename from docs/specs/cap-01.md\nrename to docs/specs/cap-01-renamed.md',
         'diff --git a/z b/a.mjs b/z b/a.mjs\nBinary files a/z b/a.mjs and b/z b/a.mjs differ',
         'diff --git a/a.mjs b/a.mjs\nBinary files a/a.mjs and b/a.mjs differ',
@@ -744,7 +749,7 @@ describe('Ring 0: lib/git.mjs', () => {
     const wtEdgeCs = readChangeSet({ baseSha: devHead, headSha: devHead, source: 'worktree', repoRoot: dir });
     assert.equal(wtEdgeCs.paths.includes('src/staged-only.js'), true);
     assert.ok(wtEdgeCs.patches.get('src/staged-only.js').includes('+export const s = 1;'));
-    assert.equal(wtEdgeCs.entries.find((e) => e.path === 'src/untracked-exec.sh')?.newMode, '100755');
+    assert.equal(wtEdgeCs.entries.find((e) => e.path === 'src/untracked-exec.sh')?.newMode, process.platform === 'win32' ? '100644' : '100755');
   });
 
   it('v0.0.5: resolveGitToplevel, octal unquoteGitPath, multi-line YAML lists, PURE_DOC_ALLOW_RE extensions, and spaced dirty filenames', () => {
@@ -754,7 +759,7 @@ describe('Ring 0: lib/git.mjs', () => {
     // resolveGitToplevel from nested subdir
     const nested = path.join(dir, 'packages/app/src');
     fs.mkdirSync(nested, { recursive: true });
-    assert.equal(fs.realpathSync(resolveGitToplevel(nested)), fs.realpathSync(dir));
+    assert.equal((fs.realpathSync.native || fs.realpathSync)(resolveGitToplevel(nested)), (fs.realpathSync.native || fs.realpathSync)(dir));
 
     // parseFrontmatter multi-line YAML block list & inline --- preservation
     const { frontmatter: fm } = parseFrontmatter('---\nid: ADR-050\ntitle: "foo --- bar"\nstatus: accepted\nfiles:\n  - docs/specs/a.md\n  - "docs/specs/b.md"\n---\n# Body\n---\nmore\n');
