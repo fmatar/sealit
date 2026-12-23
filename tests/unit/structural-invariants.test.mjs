@@ -161,7 +161,7 @@ describe('sealit v0.1.0 Structural & Governance Invariants', () => {
   });
 
   it('Invariant 4: Workflows enforce self-hosted runner policy, main-branch release receipt guard, and env-isolated tests', async () => {
-    const qg = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/sealit-quality-gate.yml'), 'utf8');
+    const qg = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/sealit-quality-gate.yml'), 'utf8').replace(/\r\n/g, '\n');
     const cfg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.agent/sealit-config.json'), 'utf8'));
     assert.match(cfg.ci.runsOn, /vars\.SEALIT_RUNS_ON/);
     assert.match(cfg.ci.runsOn, /vars\.SDLC_RUNS_ON/);
@@ -178,7 +178,7 @@ describe('sealit v0.1.0 Structural & Governance Invariants', () => {
     assert.ok(qg.indexOf('Restore Stryker Incremental Cache') > qg.indexOf('Install Dependencies'), 'Stryker cache restore must run after Install Dependencies');
     assert.ok(qg.indexOf('Save Stryker Incremental Cache') > qg.indexOf('Verify Universal Quality Gate'), 'Stryker cache save must run after gate passes');
 
-    const rel = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/release.yml'), 'utf8');
+    const rel = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/release.yml'), 'utf8').replace(/\r\n/g, '\n');
     const splitIdx = rel.indexOf('\n  publish-npm:');
     assert.ok(splitIdx > 0, 'release.yml must define a dedicated publish-npm job');
     const beforePublish = rel.slice(0, splitIdx);

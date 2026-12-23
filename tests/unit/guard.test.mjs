@@ -332,18 +332,20 @@ describe('Ring 2: lib/guard.mjs', () => {
     assert.equal(health.upToDate, true);
     assert.deepEqual(health.missingHooks, []);
 
-    // chmodSync failure throws instead of silently leaving non-executable hook
-    assert.throws(() =>
-      installHooks({
-        repoRoot: dir,
-        fsImpl: {
-          ...fs,
-          chmodSync: () => {
-            throw new Error('EPERM chmod denied');
+    // chmodSync failure throws instead of silently leaving non-executable hook (POSIX only)
+    if (process.platform !== 'win32') {
+      assert.throws(() =>
+        installHooks({
+          repoRoot: dir,
+          fsImpl: {
+            ...fs,
+            chmodSync: () => {
+              throw new Error('EPERM chmod denied');
+            }
           }
-        }
-      })
-    );
+        })
+      );
+    }
 
     // applyBranchProtection invokes gh api with DEFAULT_QUALITY_GATE_CHECK and preserves existing CODEOWNERS/restrictions (Bug 18)
     const calls = [];

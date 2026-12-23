@@ -121,7 +121,7 @@ describe('Ring 2: lib/measure.mjs', () => {
     assert.equal(res.secretViolations.some((v) => v.file === 'src/deleted.js'), false);
   });
 
-  it('literal pathspecs stop ":!" filenames from excluding secret files', () => {
+  it('literal pathspecs stop ":!" filenames from excluding secret files', { skip: process.platform === 'win32' }, () => {
     const { dir, cleanup } = createTempGitRepo();
     cleanups.push(cleanup);
 

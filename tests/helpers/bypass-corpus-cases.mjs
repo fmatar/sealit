@@ -229,6 +229,7 @@ export function buildBypassCases(seedBaselineRepo) {
     },
     {
       id: '11: secret next to a :!src/leak.mjs file -> gate and pre-push fail',
+      skip: process.platform === 'win32',
       setup() {
         const dir = seedBaselineRepo();
         fs.mkdirSync(path.join(dir, ':!src'), { recursive: true });
@@ -770,6 +771,7 @@ export function buildBypassCases(seedBaselineRepo) {
 }
 
 export function runBypassCase(tc, settings) {
+  if (tc.skip) return;
   const dir = tc.setup();
   for (const setting of settings) {
     const savedEnv = {};
