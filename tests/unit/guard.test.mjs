@@ -898,4 +898,31 @@ describe('Ring 2: lib/guard.mjs', () => {
       }
     });
   });
+
+  it('keeps session.peerReview untouched when recordReviewVerdict approve fails receipt issuance and flags diffTruncated > 32kB', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    fs.writeFileSync(path.join(dir, 'index.js'), 'export const a = 1;\n', 'utf8');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'init');
+    git(dir, 'checkout', '-qb', 'feat/review-atomic');
+
+    const begun = beginSession({ issueId: 'R-1', title: 'atomic review', repoRoot: dir });
+    assert.equal(begun.success, true);
+
+    const failRec = recordReviewVerdict({ verdict: 'approve', reviewer: '@lead', repoRoot: dir });
+    assert.equal(failRec.success, false);
+    const stored = JSON.parse(fs.readFileSync(path.join(dir, '.agent/.sealit-session.json'), 'utf8'));
+    assert.equal(stored.sessions['R-1'].peerReview, null, 'failed receipt issuance must not persist peerReview=approve');
+
+    // Large diff (>32kB) sets diffTruncated=true and appends inspection guidance to both reviewer prompts
+    fs.writeFileSync(path.join(dir, 'big.js'), `export const big = "${'x'.repeat(34000)}";\n`, 'utf8');
+    const plan = buildReviewPlan(dir);
+    assert.equal(plan.diffTruncated, true);
+    assert.equal(plan.reviewers.length, 2);
+    for (const r of plan.reviewers) {
+      assert.match(r.prompt, /truncated at 32kB; inspect omitted modifiedFiles directly/i);
+    }
+  });
 });

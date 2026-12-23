@@ -177,5 +177,18 @@ describe('Ring 0: lib/stack.mjs — Polyglot Stack Detection & Config Migration'
     const goMods = detectWorkspaceModules(goMono);
     assert.deepEqual(goMods.map((m) => m.path), ['svc-a', 'svc-b', 'svc-c']);
     assert.ok(goMods.every((m) => m.language === 'go'));
+
+    // 4. Recursive globstar ** workspace patterns discover nested packages and skip symlinks/node_modules/dotfiles
+    const deepMono = makeTmpDir();
+    fs.writeFileSync(path.join(deepMono, 'package.json'), JSON.stringify({ name: 'deep', workspaces: ['packages/**'] }), 'utf8');
+    for (const rel of ['packages/a', 'packages/group/api', 'packages/group/sub/worker', 'packages/node_modules/skip', 'packages/.hidden']) {
+      fs.mkdirSync(path.join(deepMono, rel), { recursive: true });
+      fs.writeFileSync(path.join(deepMono, rel, 'package.json'), JSON.stringify({ name: rel, scripts: { test: 'node --test' } }), 'utf8');
+    }
+    const symTarget = makeTmpDir();
+    fs.writeFileSync(path.join(symTarget, 'package.json'), JSON.stringify({ name: 'sym-outside' }), 'utf8');
+    fs.symlinkSync(symTarget, path.join(deepMono, 'packages/group/sym'));
+    const deepMods = detectWorkspaceModules(deepMono);
+    assert.deepEqual(deepMods.map((m) => m.path), ['packages/a', 'packages/group/api', 'packages/group/sub/worker']);
   });
 });

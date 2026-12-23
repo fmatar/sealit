@@ -107,19 +107,33 @@ Pre-existing Git hooks (such as Husky or Lefthook under `core.hooksPath`) are pr
 `sealit` works with any Git host and auto-detects target/source branch variables across GitHub (`GITHUB_BASE_REF`), GitLab (`CI_MERGE_REQUEST_TARGET_BRANCH_NAME`), Bitbucket (`BITBUCKET_PR_DESTINATION_BRANCH`), and Azure DevOps (`SYSTEM_PULLREQUEST_TARGETBRANCH`). Store `.agent/.receipt-key` as masked secret `SEALIT_RECEIPT_KEY` and verify the merge receipt from the trusted base branch **before** installing dependencies:
 
 ```yaml
-# .gitlab-ci.yml example
+# .gitlab-ci.yml (generate via: npx @sealit/cli ci-workflow --provider gitlab)
+stages:
+  - verify
+  - gate
+
 sealit-verify:
+  stage: verify
   image: node:22-alpine
   variables:
-    GIT_DEPTH: 0
+    GIT_DEPTH: "0"
   rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   script:
     - apk add --no-cache git openssh-client
     - git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" "+refs/heads/develop:refs/remotes/origin/develop" || git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - |
+      if [ -n "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" ] && [ "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" != "$CI_PROJECT_ID" ]; then
+        echo "Fork merge request requires maintainer branch verification and a signed Stage 7 gate receipt." >&2
+        exit 1
+      fi
       if { [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ] || [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "master" ]; } && git show-ref --verify --quiet refs/remotes/origin/develop && [ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" != "develop" ]; then
-        echo "Merge requests targeting main must originate from develop." && exit 1
+        echo "Merge requests targeting $CI_MERGE_REQUEST_TARGET_BRANCH_NAME must originate from develop." >&2
+        exit 1
+      fi
+      if [ -z "$SEALIT_RECEIPT_KEY" ] && ! git cat-file -e "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:.agent/allowed_signers" 2>/dev/null; then
+        echo "Missing SEALIT_RECEIPT_KEY secret (and no .agent/allowed_signers on target branch)." >&2
+        exit 1
       fi
       TRUSTED_DIR="$(mktemp -d)"
       trap 'rm -rf "$TRUSTED_DIR"' EXIT
@@ -127,14 +141,54 @@ sealit-verify:
         git archive "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" .agent/scripts | tar -x -C "$TRUSTED_DIR"
         ENGINE_BIN="$TRUSTED_DIR/.agent/scripts/sealit-engine.mjs"
       else
-        echo "Missing .agent/scripts/sealit-engine.mjs on origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME; refusing untrusted MR verification." && exit 1
+        echo "Missing .agent/scripts/sealit-engine.mjs on origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME; refusing untrusted MR verification." >&2
+        exit 1
       fi
       MR_SHA="${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
       if { [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ] || [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "master" ]; } && [ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" = "develop" ]; then
-        node "$ENGINE_BIN" verify --sha "$MR_SHA"
+        node "$ENGINE_BIN" guard verify --sha "$MR_SHA"
       else
-        node "$ENGINE_BIN" verify --sha "$MR_SHA" --branch "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME"
+        node "$ENGINE_BIN" guard verify --sha "$MR_SHA" --branch "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME"
       fi
+
+sealit-gate:
+  stage: gate
+  needs:
+    - job: sealit-verify
+      optional: true
+  image: node:22-alpine
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "master" || $CI_COMMIT_BRANCH == "develop"'
+  script:
+    - unset SEALIT_RECEIPT_KEY SDLC_RECEIPT_KEY
+    - export SEALIT_RECEIPT_KEY="ci-dummy" SDLC_RECEIPT_KEY="ci-dummy"
+    - |
+      if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ] && [ -n "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" ] && [ "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" != "$CI_PROJECT_ID" ]; then
+        echo "Fork merge request requires maintainer branch verification." >&2
+        exit 1
+      fi
+    - apk add --no-cache git openssh-client
+    - |
+      GATE_BIN=".agent/scripts/sealit-engine.mjs"
+      if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ] && [ -n "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" ]; then
+        git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+        if git cat-file -e "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:.agent/scripts/sealit-engine.mjs" 2>/dev/null; then
+          TRUSTED_GATE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TRUSTED_GATE_DIR"' EXIT
+          git archive "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" .agent/scripts | tar -x -C "$TRUSTED_GATE_DIR"
+          GATE_BIN="$TRUSTED_GATE_DIR/.agent/scripts/sealit-engine.mjs"
+        else
+          echo "Missing .agent/scripts/sealit-engine.mjs on origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME; refusing untrusted MR gate." >&2
+          exit 1
+        fi
+      fi
+      node "$GATE_BIN" config check
+      node "$GATE_BIN" verify --chain-only
+      node "$GATE_BIN" skill-audit
+      node "$GATE_BIN" gate --no-cache
 ```
 
 </details>
@@ -226,7 +280,7 @@ Every command supports `--json` for structured machine output. In Claude Code, r
 | `hooks install` | Installs or chains 4-layer Git hooks into repo-local hooks directory | `--json` |
 | `protect` | Configures GitHub branch protection rules and installs local Git hooks | `<branches...>`, `--approvals`, `--no-admins` |
 | `ci-workflow` | Generates or upgrades `.github/workflows/sealit-quality-gate.yml` or `.gitlab-ci.yml` | `--provider github\|gitlab`, `--force` |
-| `skill-audit` | Checks all 6 canonical skills for frontmatter rules, line budgets, pinned `npx` packages, and plugin version parity | `--json` |
+| `skill-audit` | Checks all 6 canonical skills for frontmatter rules, line budgets, allowlisted `npx` packages, and plugin version parity | `--json` |
 
 ### Branch Sessions & Spec Alignment
 
@@ -279,8 +333,8 @@ echo "docs/AUDIT_CHAIN.jsonl merge=sealit-audit" >> .gitattributes
 | Ecosystem | Manifests Detected | Per-Line Diff Coverage Formats | Mutation Formats |
 | :--- | :--- | :--- | :--- |
 | **JavaScript / TypeScript** | `package.json`, `tsconfig.json` | LCOV (`lcov.info` — summary-only `coverage-summary.json` fails closed on source diffs) | Stryker (`mutation.json`) |
-| **Python** | `pyproject.toml`, `requirements.txt` | Cobertura XML (`coverage.xml`), LCOV (`lcov.info`) | `mutmut` (`.mutmut-results.json`, `.txt`) |
-| **Go** | `go.mod` | `go test -coverprofile` (`cover.out`) | `go-mutesting` (`go-mutesting.txt`) |
+| **Python** | `pyproject.toml`, `requirements.txt` | Cobertura XML (`coverage.xml`), LCOV (`lcov.info`) | `mutmut` (`.mutmut-results.json`, `.txt` — whole-repo summary; warns when diff-scoped) |
+| **Go** | `go.mod` | `go test -coverprofile` (`cover.out`) | `go-mutesting` (`go-mutesting.txt` — supports `GoMutant@line:col#hash` exemptions) |
 | **Rust** | `Cargo.toml` | LCOV (`lcov.info`), Cobertura XML (`coverage.xml`) | `cargo-mutants` (`outcomes.json`) |
 | **Java / Kotlin** | `pom.xml`, `build.gradle(.kts)` | JaCoCo XML (`jacoco.xml` — summary-only `jacoco.csv` fails closed on source diffs) | PITest (`mutations.xml`) |
 

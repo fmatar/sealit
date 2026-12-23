@@ -13,14 +13,9 @@ import {
   withFileLock,
   writeFileAtomic
 } from './git.mjs';
+import { stableJson } from './io.mjs';
 
 const DEFAULT_SCRIPTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-
-function stablePolicyJson(val) {
-  if (val === null || val === undefined || typeof val !== 'object') return JSON.stringify(val ?? null);
-  if (Array.isArray(val)) return `[${val.map(stablePolicyJson).join(',')}]`;
-  return `{${Object.keys(val).sort().map((k) => `${JSON.stringify(k)}:${stablePolicyJson(val[k])}`).join(',')}}`;
-}
 
 export function computeKernelDigest(scriptsDir = null) {
   const baseDir = path.resolve(scriptsDir || DEFAULT_SCRIPTS_DIR);
@@ -123,7 +118,7 @@ export function computeTreeHash({
   const absRoot = path.resolve(repoRoot);
   const hash = crypto.createHash('sha256');
   const kernelDigest = computeKernelDigest(kernelDir);
-  const policySig = modulePolicy ? stablePolicyJson(modulePolicy) : '';
+  const policySig = modulePolicy ? stableJson(modulePolicy) : '';
   hash.update(`kernel:${kernelDigest}\nmodule:${modulePath}\nnode:${process.version}\ncheckType:${checkType}\nbase:${baseBranch || ''}\npolicy:${policySig}\n`);
 
   const range = precomputed?.range || resolveRange({ baseBranch, head: 'HEAD', repoRoot: absRoot });

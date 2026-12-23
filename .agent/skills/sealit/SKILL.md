@@ -27,7 +27,7 @@ Check whether `.agent/sealit-config.json` exists in the repository:
 | `/sealit protect [branches...]` | `node .agent/scripts/sealit-engine.mjs protect [branches...] [--approvals <n>] [--no-admins]` |
 | `/sealit ci-workflow [flags]` | `node .agent/scripts/sealit-engine.mjs ci-workflow [--provider github\|gitlab] [--force]` |
 | `/sealit skill-audit` | `node .agent/scripts/sealit-engine.mjs skill-audit` |
-| `/sealit begin <#id-or-title>` | `node .agent/scripts/sealit-engine.mjs begin --checkout` (`--issue <id>` or `--title "<desc>"`; supports `--base <branch>`, `--worktree <dir>`) |
+| `/sealit begin <#id-or-title>` | `node .agent/scripts/sealit-engine.mjs begin --checkout` (`--issue <id>` or `--title "<desc>"`; supports `--type <feat\|fix\|hotfix\|chore\|docs\|refactor>`, `--branch <name>`, `--base <branch>`, `--worktree <dir>`) |
 | `/sealit status` | `node .agent/scripts/sealit-engine.mjs status` |
 | `/sealit drift` | `node .agent/scripts/sealit-engine.mjs drift` |
 | `/sealit adr <create\|list\|decide>` | `node .agent/scripts/sealit-engine.mjs adr <subcommand> [flags]` |
@@ -40,7 +40,7 @@ Check whether `.agent/sealit-config.json` exists in the repository:
 | `/sealit pr-body` | `node .agent/scripts/sealit-engine.mjs pr-body` |
 | `/sealit receipt` | `node .agent/scripts/sealit-engine.mjs receipt` |
 | `/sealit verify` | `node .agent/scripts/sealit-engine.mjs verify` |
-| `/sealit audit <verify\|reindex\|checkpoint>` | `node .agent/scripts/sealit-engine.mjs audit <verify\|reindex\|checkpoint\|merge-driver> [flags]` |
+| `/sealit audit <verify\|reindex\|checkpoint\|merge-driver>` | `node .agent/scripts/sealit-engine.mjs audit <verify\|reindex\|checkpoint\|merge-driver> [flags]` |
 | `/sealit end [id]` | `node .agent/scripts/sealit-engine.mjs end [--issue <id>]` |
 
 ## Receipt Signing Walkthrough (`init` / `doctor`)

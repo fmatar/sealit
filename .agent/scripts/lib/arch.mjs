@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileExists, listTree, readBlobs, readFileSafe, resolveInsideRepo } from './git.mjs';
+import { globSegmentToRegex } from './io.mjs';
 
 const SOURCE_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs', '.js', '.jsx'];
 const SOURCE_EXT_SET = new Set(SOURCE_EXTS);
@@ -12,18 +13,7 @@ export function patternMatchesPath(pattern, relPath) {
   if (!normPat.includes('*') && !normPat.includes('?')) {
     return normRel.startsWith(normPat.endsWith('/') ? normPat : `${normPat}/`);
   }
-  const regexStr =
-    '^' +
-    normPat
-      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-      .replace(/\*\*\//g, '\0D\0')
-      .replace(/\*{2,}/g, '\0G\0')
-      .replace(/\*/g, '[^/]*')
-      .replace(/\?/g, '[^/]')
-      .replace(/\0D\0/g, '(?:.+/)?')
-      .replace(/\0G\0/g, '.*') +
-    '$';
-  return new RegExp(regexStr).test(normRel);
+  return new RegExp(`^${globSegmentToRegex(normPat)}$`).test(normRel);
 }
 
 const REGEX_PRECEDING_KEYWORDS = new Set(['return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'else', 'do', 'default']);
