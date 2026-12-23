@@ -162,7 +162,7 @@ describe('Ring 0: lib/io.mjs — Safe I/O, Lockfile, .env & Shell-Free Command E
       file: 'C:\\hostedtoolcache\\windows\\node\\node.exe',
       args: ['tests\\app.test.mjs']
     });
-    assert.deepEqual(parseCommandArgv('node -e "hello \\"world\\"" \'a b\' foo\\ bar'), {
+    assert.deepEqual(parseCommandArgv('node -e "hello \\"world\\"" \'a b\' foo\\ bar', { platform: 'linux' }), {
       file: 'node',
       args: ['-e', 'hello "world"', 'a b', 'foo bar']
     });

@@ -749,7 +749,7 @@ describe('Ring 0: lib/git.mjs', () => {
     const wtEdgeCs = readChangeSet({ baseSha: devHead, headSha: devHead, source: 'worktree', repoRoot: dir });
     assert.equal(wtEdgeCs.paths.includes('src/staged-only.js'), true);
     assert.ok(wtEdgeCs.patches.get('src/staged-only.js').includes('+export const s = 1;'));
-    assert.equal(wtEdgeCs.entries.find((e) => e.path === 'src/untracked-exec.sh')?.newMode, '100755');
+    assert.equal(wtEdgeCs.entries.find((e) => e.path === 'src/untracked-exec.sh')?.newMode, process.platform === 'win32' ? '100644' : '100755');
   });
 
   it('v0.0.5: resolveGitToplevel, octal unquoteGitPath, multi-line YAML lists, PURE_DOC_ALLOW_RE extensions, and spaced dirty filenames', () => {
