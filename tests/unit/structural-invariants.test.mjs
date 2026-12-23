@@ -60,7 +60,7 @@ describe('sealit v0.1.0 Structural & Governance Invariants', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
     assert.equal(pkg.name, '@sealit/cli');
     assert.equal(pkg.publishConfig?.access, 'public');
-    assert.equal(pkg.version, '0.1.0');
+    assert.equal(pkg.version, '0.1.1');
     assert.equal(pkg.homepage, 'https://sealit.dev');
     assert.equal(readPackageVersion('/nonexistent/sealit-missing/scripts'), pkg.version);
     assert.equal(pkg.engines?.node, '>=22.0.0');
@@ -92,7 +92,7 @@ describe('sealit v0.1.0 Structural & Governance Invariants', () => {
 
     const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.claude-plugin/plugin.json'), 'utf8'));
     assert.equal(pluginJson.name, 'sealit');
-    assert.equal(pluginJson.version, '0.1.0');
+    assert.equal(pluginJson.version, '0.1.1');
     assert.deepEqual(pluginJson.skills, CANONICAL_SKILLS.map((s) => `./.agent/skills/${s}`));
     for (const s of CANONICAL_SKILLS) {
       assert.equal(fs.existsSync(path.join(REPO_ROOT, `.agent/skills/${s}/agents/openai.yaml`)), true, `Missing openai.yaml for ${s}`);

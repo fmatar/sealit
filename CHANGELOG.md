@@ -7,15 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-23
+
 ### Fixed
+- **Stryker 9.6.1 `ignoreStatic` Compatibility (`parsers.mjs`)**: Dropped the `mut.static !== false` filter so real Stryker 9.6.1 `Static mutant (and "ignoreStatic" was enabled)` entries (which emit `static: false`) are recognized properly without false gate failures while preserving `allowStaticIgnored` and disable-directive enforcement.
 - **Audit Ledger Lock Safety & Chained Checkpoints (`ledger.mjs`)**: Moved `verifyAuditChain` and archive slicing inside `.audit-chain.lock` in `checkpointAuditChain({ write: true })` to prevent lost concurrent appends; extended `verifyCheckpointContinuity` to recursively traverse chained `EPOCH_CHECKPOINT` archives (with cycle and depth guards) against original and intermediate bases; hoisted `preservesRecordsByFingerprint` to module scope.
 - **Parser Fail-Closed Hardening (`parsers.mjs`)**: Failed closed (`EMPTY_REPORT`, `emptyReport: true`) on empty `lcov.info` files when source files changed; added stable `GoMutant@line:col#hash` exemption matching in `parseGoMutestingText`; emitted `diffScopedUnsupported: true` + warning when `mutmut` summary reports are evaluated under diff-scoped `targets`.
 - **Recursive Monorepo Discovery & Ring 0 Deduplication (`io.mjs`, `stack.mjs`, `config.mjs`, `session.mjs`, `arch.mjs`)**: Fixed `expandWorkspacePattern` so globstar `**` walks subdirectories recursively (skipping dotfiles, `node_modules`, and symlinks); consolidated `stableJson` and `globSegmentToRegex` into Ring 0 (`io.mjs`) and removed unused `SDLC_GITIGNORE_ENTRIES` / `CLAUDE_SDLC_ALLOW_RULES` aliases from `install.mjs`.
 - **Atomic Review Recording & Diff Truncation Signalling (`receipt.mjs`, `guard.mjs`)**: Validated and issued Stage 7 receipts before persisting `session.peerReview` on `approve` so failed issuance leaves session state clean; added `diffTruncated` and direct `git diff` reviewer guidance when `buildReviewPlan` truncates diffs past 32 kB.
 - **Skills, README & Drift CLI Parity (`sealit*`, `drift.mjs`, `README.md`, `docs/specs/*`)**: Guarded standalone-mode template reads and `drift` checks behind `.agent/sealit-config.json` presence, added truncation handling to `sealit-gate`, standardized `adr decide` examples and remediation on `--reviewer` (`--by` kept as alias), completed `sealit/SKILL.md` flag table (`--type`/`--branch`, `merge-driver`), synced the README GitLab CI snippet with `buildGitLabCIWorkflow`, clarified `allowlisted npx packages`, and updated `cap-02`/`cap-04`/`cap-05`/`cap-06`.
+- **Windows CI Parity (`io.mjs`, `guard.mjs`, `tests/**`)**: Preserved literal backslashes in `parseCommandArgv` on `win32`, normalized Windows 8.3 short paths with `fs.realpathSync.native`, handled NTFS execute-bit and CRLF differences, and invoked Git Bash directly in isolated hook fail-closed tests.
 
 ### Changed
-- **Windows CI Gate (`cross-platform-tests.yml`)**: Removed `continue-on-error` from `windows-latest` so Windows regressions fail CI (`ADR-036`).
+- **Windows CI Gate (`cross-platform-tests.yml`)**: Removed `continue-on-error` from `windows-latest` so Linux, macOS, and Windows are all required CI checks (`ADR-036`).
 
 ## [0.1.0] - 2026-12-14
 
