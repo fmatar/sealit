@@ -333,4 +333,38 @@ describe('Ring 1: lib/ledger.mjs — Concurrent-PR Audit Reindex & 3-Way Git Mer
     fs.symlinkSync(outsideArch, path.join(dir, cp.archivedFile));
     assert.equal(verifyCheckpointContinuity(activeChain, baseChain, { repoRoot: dir }), false);
   });
+
+  it('checkpointAuditChain holds lock across read+write and chained checkpoints preserve continuity against original and intermediate bases', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    for (let i = 1; i <= 6; i++) {
+      appendAuditRecord({ event: 'ADR_APPROVED', metadata: { id: `ADR-00${i}` }, repoRoot: dir });
+    }
+    const origBase = { present: true, ...verifyAuditChain(dir) };
+
+    const cp1 = checkpointAuditChain({ keep: 3, write: true, repoRoot: dir });
+    assert.equal(cp1.success, true, cp1.error);
+    const midBase = { present: true, ...verifyAuditChain(dir) };
+
+    const cp2 = checkpointAuditChain({ keep: 2, write: true, repoRoot: dir });
+    assert.equal(cp2.success, true, cp2.error);
+    const active2 = { present: true, ...verifyAuditChain(dir) };
+
+    assert.equal(verifyCheckpointContinuity(active2, origBase, { repoRoot: dir }), true);
+    assert.equal(verifyCheckpointContinuity(active2, midBase, { repoRoot: dir }), true);
+
+    // Chained checkpoint fails closed when maxDepth is exceeded
+    assert.equal(verifyCheckpointContinuity(active2, origBase, { repoRoot: dir, maxDepth: 1 }), false);
+
+    // Lock contention blocks checkpointAuditChain --write before reading/rewriting ledger
+    const lockPath = path.join(dir, '.agent/.audit-chain.lock');
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'held', createdAt: Date.now() }), 'utf8');
+    try {
+      assert.throws(() => checkpointAuditChain({ keep: 1, write: true, repoRoot: dir }), (e) => e.code === 'FILE_LOCK_TIMEOUT');
+    } finally {
+      fs.unlinkSync(lockPath);
+    }
+  });
 });

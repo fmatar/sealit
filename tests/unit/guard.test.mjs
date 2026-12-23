@@ -332,18 +332,20 @@ describe('Ring 2: lib/guard.mjs', () => {
     assert.equal(health.upToDate, true);
     assert.deepEqual(health.missingHooks, []);
 
-    // chmodSync failure throws instead of silently leaving non-executable hook
-    assert.throws(() =>
-      installHooks({
-        repoRoot: dir,
-        fsImpl: {
-          ...fs,
-          chmodSync: () => {
-            throw new Error('EPERM chmod denied');
+    // chmodSync failure throws instead of silently leaving non-executable hook (POSIX only)
+    if (process.platform !== 'win32') {
+      assert.throws(() =>
+        installHooks({
+          repoRoot: dir,
+          fsImpl: {
+            ...fs,
+            chmodSync: () => {
+              throw new Error('EPERM chmod denied');
+            }
           }
-        }
-      })
-    );
+        })
+      );
+    }
 
     // applyBranchProtection invokes gh api with DEFAULT_QUALITY_GATE_CHECK and preserves existing CODEOWNERS/restrictions (Bug 18)
     const calls = [];
@@ -386,9 +388,29 @@ describe('Ring 2: lib/guard.mjs', () => {
     // Installed hook fails closed (exit non-zero) when no engine exists in repo, HOME, or PATH
     const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-empty-home-'));
     cleanups.push(() => fs.rmSync(emptyHome, { recursive: true, force: true }));
-    const hookRun = spawnSync(path.join(dir, '.git/hooks/pre-push'), [], {
+    const hookPath = path.join(dir, '.git/hooks/pre-push');
+    let hookCmd = hookPath;
+    let hookArgs = [];
+    let hookEnv = { HOME: emptyHome, PATH: '/usr/bin:/bin' };
+    if (process.platform === 'win32') {
+      const execPath = git(dir, '--exec-path').stdout.trim();
+      const candidates = [
+        execPath && path.resolve(execPath, '../../../bin/bash.exe'),
+        execPath && path.resolve(execPath, '../../../usr/bin/bash.exe'),
+        path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe')
+      ].filter(Boolean);
+      hookCmd = candidates.find((p) => fs.existsSync(p)) || 'bash';
+      hookArgs = [hookPath.replace(/\\/g, '/')];
+      hookEnv = {
+        HOME: emptyHome,
+        PATH: '/usr/bin:/bin',
+        TMPDIR: emptyHome,
+        ...(process.env.SYSTEMROOT ? { SYSTEMROOT: process.env.SYSTEMROOT } : {})
+      };
+    }
+    const hookRun = spawnSync(hookCmd, hookArgs, {
       cwd: dir,
-      env: { HOME: emptyHome, PATH: '/usr/bin:/bin' },
+      env: hookEnv,
       encoding: 'utf8'
     });
     assert.notEqual(hookRun.status, 0);
@@ -897,5 +919,32 @@ describe('Ring 2: lib/guard.mjs', () => {
         else process.env[`GITHEAD_${fakeSha256}`] = prevGitHead256;
       }
     });
+  });
+
+  it('keeps session.peerReview untouched when recordReviewVerdict approve fails receipt issuance and flags diffTruncated > 32kB', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    fs.writeFileSync(path.join(dir, 'index.js'), 'export const a = 1;\n', 'utf8');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'init');
+    git(dir, 'checkout', '-qb', 'feat/review-atomic');
+
+    const begun = beginSession({ issueId: 'R-1', title: 'atomic review', repoRoot: dir });
+    assert.equal(begun.success, true);
+
+    const failRec = recordReviewVerdict({ verdict: 'approve', reviewer: '@lead', repoRoot: dir });
+    assert.equal(failRec.success, false);
+    const stored = JSON.parse(fs.readFileSync(path.join(dir, '.agent/.sealit-session.json'), 'utf8'));
+    assert.equal(stored.sessions['R-1'].peerReview, null, 'failed receipt issuance must not persist peerReview=approve');
+
+    // Large diff (>32kB) sets diffTruncated=true and appends inspection guidance to both reviewer prompts
+    fs.writeFileSync(path.join(dir, 'big.js'), `export const big = "${'x'.repeat(34000)}";\n`, 'utf8');
+    const plan = buildReviewPlan(dir);
+    assert.equal(plan.diffTruncated, true);
+    assert.equal(plan.reviewers.length, 2);
+    for (const r of plan.reviewers) {
+      assert.match(r.prompt, /truncated at 32kB; inspect omitted modifiedFiles directly/i);
+    }
   });
 });

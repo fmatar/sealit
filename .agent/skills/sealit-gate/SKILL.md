@@ -26,7 +26,7 @@ Run both reviewers in parallel with fresh contexts and **keep their findings sep
    node .agent/scripts/sealit-engine.mjs review plan --json
    ```
    - In `docs-only` mode: run `sealit gate --no-cache` and `sealit receipt --docs-only --commit`.
-   - In `code` mode: spawn two isolated read-only subagents (your harness's subagent tool, e.g. Claude Code's `Task`) in parallel for `reviewPlan.reviewers`, instructing each to return `verdict: approve | request-changes`, `blockers: []`, and `notes`.
+   - In `code` mode: spawn two isolated read-only subagents (your harness's subagent tool, e.g. Claude Code's `Task`) in parallel for `reviewPlan.reviewers`, instructing each to return `verdict: approve | request-changes`, `blockers: []`, and `notes`. If `reviewPlan.diffTruncated` is `true`, tell both subagents to inspect the omitted `modifiedFiles` directly via `git diff` before returning a verdict.
 
 2. **Remediate Blockers & Commit Refactors Before Gating**:
    Fix every blocker (and any worthwhile smell refactors) with failing-first tests and **commit to clean `HEAD`** before running the gate, because merge receipts bind exact `headSha` and `treeSha`.

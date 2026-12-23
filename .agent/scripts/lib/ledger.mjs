@@ -156,6 +156,23 @@ function extendsStrict(child, parent) {
   );
 }
 
+function preservesRecordsByFingerprint(supersetChain, subsetChain) {
+  if (!subsetChain || subsetChain.recordsCount === 0) return true;
+  if (!supersetChain?.valid || supersetChain.recordsCount < subsetChain.recordsCount) return false;
+  const counts = new Map();
+  for (const r of supersetChain.records || []) {
+    const fp = recordDedupKey(r);
+    counts.set(fp, (counts.get(fp) || 0) + 1);
+  }
+  for (const r of subsetChain.records || []) {
+    const fp = recordDedupKey(r);
+    const n = counts.get(fp) || 0;
+    if (n <= 0) return false;
+    counts.set(fp, n - 1);
+  }
+  return true;
+}
+
 function relinkRecordsOntoBase(baseChain, incomingChain) {
   const baseRecords = baseChain.records || [];
   const seen = new Set(baseRecords.map(recordDedupKey));
@@ -221,23 +238,6 @@ export function reindexAuditChain({ baseBranch = null, repoRoot = '.', write = f
     if (!localChain.valid) {
       return { success: false, baseBranch: effBase, error: `Local audit ledger is corrupted: ${localChain.error}` };
     }
-function preservesRecordsByFingerprint(supersetChain, subsetChain) {
-  if (!subsetChain || subsetChain.recordsCount === 0) return true;
-  if (!supersetChain?.valid || supersetChain.recordsCount < subsetChain.recordsCount) return false;
-  const counts = new Map();
-  for (const r of supersetChain.records || []) {
-    const fp = recordDedupKey(r);
-    counts.set(fp, (counts.get(fp) || 0) + 1);
-  }
-  for (const r of subsetChain.records || []) {
-    const fp = recordDedupKey(r);
-    const n = counts.get(fp) || 0;
-    if (n <= 0) return false;
-    counts.set(fp, n - 1);
-  }
-  return true;
-}
-
     if (ancestorChain && !extendsStrict(localChain, ancestorChain) && !preservesRecordsByFingerprint(localChain, ancestorChain)) {
       return { success: false, baseBranch: effBase, error: 'Refusing ledger reindex: local audit ledger truncated or rewrote merge-base history.' };
     }
@@ -378,21 +378,49 @@ export function hasArchivedReceiptSig(chainObj, sigValue, { repoRoot = '.', comm
   return true; // fail closed if archive depth exceeds maxDepth
 }
 
-export function verifyCheckpointContinuity(activeChain, baseChain, { repoRoot = '.', commitRef = null } = {}) {
-  const cp = activeChain?.records?.[0]?.event === 'EPOCH_CHECKPOINT' ? activeChain.records[0].metadata : null;
-  const hop = loadVerifiedArchiveHop(cp, { repoRoot, commitRef });
-  if (!hop) return false;
-  const { archChain } = hop;
+export function verifyCheckpointContinuity(activeChain, baseChain, { repoRoot = '.', commitRef = null, maxDepth = 32 } = {}) {
+  const visited = new Set();
+  const baseIsCheckpointed = baseChain?.records?.[0]?.event === 'EPOCH_CHECKPOINT';
+  const baseCpKey = baseIsCheckpointed ? canonicalJSON(baseChain.records[0].metadata) : null;
+  let cur = activeChain;
+  let retained = [];
+  let matchedCheckpointedBase = false;
+
+  for (let depth = 0; depth <= maxDepth; depth++) {
+    const first = cur?.records?.[0];
+    if (first?.event !== 'EPOCH_CHECKPOINT') break;
+    if (depth === maxDepth) return false;
+    const hop = loadVerifiedArchiveHop(first.metadata, { repoRoot, commitRef });
+    if (!hop || visited.has(hop.relArchive)) return false;
+    visited.add(hop.relArchive);
+    retained = [...cur.records.slice(1), ...retained];
+    if (baseIsCheckpointed && canonicalJSON(first.metadata) === baseCpKey) {
+      cur = hop.archChain;
+      matchedCheckpointedBase = true;
+      break;
+    }
+    cur = hop.archChain;
+  }
+
+  if (visited.size === 0) return false;
   if (!baseChain?.present || baseChain.recordsCount === 0) return true;
   if (!baseChain.valid) return false;
-  if (baseChain.recordsCount <= archChain.recordsCount) {
-    return archChain.records[baseChain.recordsCount - 1]?.currentHash === baseChain.chainHead;
+  if (matchedCheckpointedBase) {
+    const remainingBase = baseChain.records.slice(1);
+    if (retained.length < remainingBase.length) return false;
+    return remainingBase.every((br, idx) => {
+      const ar = retained[idx];
+      return ar && ar.event === br.event && ar.timestamp === br.timestamp && canonicalJSON(ar.metadata) === canonicalJSON(br.metadata);
+    });
   }
-  if (baseChain.records[archChain.recordsCount - 1]?.currentHash !== archChain.chainHead) return false;
-  const remainingBase = baseChain.records.slice(archChain.recordsCount);
-  if (activeChain.records.length - 1 < remainingBase.length) return false;
+  if (baseChain.recordsCount <= cur.recordsCount) {
+    return cur.records[baseChain.recordsCount - 1]?.currentHash === baseChain.chainHead;
+  }
+  if (baseChain.records[cur.recordsCount - 1]?.currentHash !== cur.chainHead) return false;
+  const remainingBase = baseChain.records.slice(cur.recordsCount);
+  if (retained.length < remainingBase.length) return false;
   return remainingBase.every((br, idx) => {
-    const ar = activeChain.records[1 + idx];
+    const ar = retained[idx];
     return ar && ar.event === br.event && ar.timestamp === br.timestamp && canonicalJSON(ar.metadata) === canonicalJSON(br.metadata);
   });
 }
@@ -403,65 +431,70 @@ export function checkpointAuditChain({ keep = 50, write = false, repoRoot = '.' 
     return { success: false, error: `Invalid --keep value '${keep}': expected a non-negative integer.` };
   }
   const absRoot = path.resolve(repoRoot);
-  const current = verifyAuditChain(absRoot);
-  if (!current.valid) return { success: false, error: `Audit ledger corrupted: ${current.error}` };
-  if (current.recordsCount <= keepCount || current.recordsCount === 0) {
-    return {
-      success: true,
-      needed: false,
-      written: false,
-      recordsCount: current.recordsCount,
-      message: `Audit chain has ${current.recordsCount} record(s) (<= keep=${keepCount}); no checkpoint needed.`
-    };
-  }
-  const splitIdx = current.recordsCount - keepCount;
-  const archived = current.records.slice(0, splitIdx);
-  const retained = current.records.slice(splitIdx);
-  const archivedContent = serializeAuditRecords(archived);
-  const archivedRootHash = archived[archived.length - 1].currentHash;
-  const archivedChainSha256 = crypto.createHash('sha256').update(archivedContent, 'utf8').digest('hex');
-  const archivedGateReceiptsCount = archived.filter((r) => r.event === 'STAGE_7_GATE_RECEIPT_SIGNED' || r.event === 'GATE_RECEIPT_ISSUED').length;
-  const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15).replace('T', '-');
-  const archivedFile = `${AUDIT_ARCHIVE_DIR}/AUDIT_CHAIN-${stamp}-${archivedRootHash.slice(0, 8)}.jsonl`;
+  const execute = () => {
+    const current = verifyAuditChain(absRoot);
+    if (!current.valid) return { success: false, error: `Audit ledger corrupted: ${current.error}` };
+    if (current.recordsCount <= keepCount || current.recordsCount === 0) {
+      return {
+        success: true,
+        needed: false,
+        written: false,
+        recordsCount: current.recordsCount,
+        message: `Audit chain has ${current.recordsCount} record(s) (<= keep=${keepCount}); no checkpoint needed.`
+      };
+    }
+    const splitIdx = current.recordsCount - keepCount;
+    const archived = current.records.slice(0, splitIdx);
+    const retained = current.records.slice(splitIdx);
+    const archivedContent = serializeAuditRecords(archived);
+    const archivedRootHash = archived[archived.length - 1].currentHash;
+    const archivedChainSha256 = crypto.createHash('sha256').update(archivedContent, 'utf8').digest('hex');
+    const archivedGateReceiptsCount = archived.filter((r) => r.event === 'STAGE_7_GATE_RECEIPT_SIGNED' || r.event === 'GATE_RECEIPT_ISSUED').length;
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15).replace('T', '-');
+    const archivedFile = `${AUDIT_ARCHIVE_DIR}/AUDIT_CHAIN-${stamp}-${archivedRootHash.slice(0, 8)}.jsonl`;
 
-  const cpMeta = { archivedFile, archivedRecordsCount: archived.length, archivedGateReceiptsCount, archivedRootHash, archivedChainSha256 };
-  const cpTs = new Date().toISOString();
-  const cpHash = calculateRecordHash({ index: 0, timestamp: cpTs, event: 'EPOCH_CHECKPOINT', metadata: cpMeta, previousHash: GENESIS_HASH });
-  const nextRecords = [{ index: 0, timestamp: cpTs, event: 'EPOCH_CHECKPOINT', metadata: cpMeta, previousHash: GENESIS_HASH, currentHash: cpHash }];
-  let prevHash = cpHash;
-  for (const r of retained) {
-    const index = nextRecords.length;
-    const currentHash = calculateRecordHash({ index, timestamp: r.timestamp, event: r.event, metadata: r.metadata, previousHash: prevHash });
-    nextRecords.push({ index, timestamp: r.timestamp, event: r.event, metadata: r.metadata, previousHash: prevHash, currentHash });
-    prevHash = currentHash;
-  }
-  const serialized = serializeAuditRecords(nextRecords);
-  const verified = verifyAuditChainContent(serialized);
-  if (!verified.valid) return { success: false, error: `Checkpointed ledger failed verification: ${verified.error}` };
+    const cpMeta = { archivedFile, archivedRecordsCount: archived.length, archivedGateReceiptsCount, archivedRootHash, archivedChainSha256 };
+    const cpTs = new Date().toISOString();
+    const cpHash = calculateRecordHash({ index: 0, timestamp: cpTs, event: 'EPOCH_CHECKPOINT', metadata: cpMeta, previousHash: GENESIS_HASH });
+    const nextRecords = [{ index: 0, timestamp: cpTs, event: 'EPOCH_CHECKPOINT', metadata: cpMeta, previousHash: GENESIS_HASH, currentHash: cpHash }];
+    let prevHash = cpHash;
+    for (const r of retained) {
+      const index = nextRecords.length;
+      const currentHash = calculateRecordHash({ index, timestamp: r.timestamp, event: r.event, metadata: r.metadata, previousHash: prevHash });
+      nextRecords.push({ index, timestamp: r.timestamp, event: r.event, metadata: r.metadata, previousHash: prevHash, currentHash });
+      prevHash = currentHash;
+    }
+    const serialized = serializeAuditRecords(nextRecords);
+    const verified = verifyAuditChainContent(serialized);
+    if (!verified.valid) return { success: false, error: `Checkpointed ledger failed verification: ${verified.error}` };
 
-  if (write) {
-    const lockPath = path.join(resolveGitCommonRepoRoot(absRoot), '.agent', '.audit-chain.lock');
-    withFileLock(lockPath, () => {
+    if (write) {
       const auditPath = assertSafeAuditPath(absRoot);
       const absArchive = resolveInsideRepo(absRoot, archivedFile);
       assertNoSymlinkAncestors(absRoot, path.dirname(absArchive));
       fs.mkdirSync(path.dirname(absArchive), { recursive: true });
       writeFileAtomic(absArchive, archivedContent);
       writeFileAtomic(auditPath, serialized);
-    });
-  }
+    }
 
-  return {
-    success: true,
-    needed: true,
-    written: Boolean(write),
-    archivedFile,
-    archivedRecordsCount: archived.length,
-    retainedRecordsCount: retained.length,
-    recordsCount: verified.recordsCount,
-    chainHead: verified.chainHead,
-    message: write
-      ? `Checkpointed ${archived.length} record(s) to '${archivedFile}' (${verified.recordsCount} active record(s) remaining).`
-      : `Dry-run: would archive ${archived.length} record(s) to '${archivedFile}' and keep ${retained.length} record(s) (pass --write to apply).`
+    return {
+      success: true,
+      needed: true,
+      written: Boolean(write),
+      archivedFile,
+      archivedRecordsCount: archived.length,
+      retainedRecordsCount: retained.length,
+      recordsCount: verified.recordsCount,
+      chainHead: verified.chainHead,
+      message: write
+        ? `Checkpointed ${archived.length} record(s) to '${archivedFile}' (${verified.recordsCount} active record(s) remaining).`
+        : `Dry-run: would archive ${archived.length} record(s) to '${archivedFile}' and keep ${retained.length} record(s) (pass --write to apply).`
+    };
   };
+
+  if (write) {
+    const lockPath = path.join(resolveGitCommonRepoRoot(absRoot), '.agent', '.audit-chain.lock');
+    return withFileLock(lockPath, execute);
+  }
+  return execute();
 }

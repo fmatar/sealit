@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   assertNoSymlinkAncestors,
   fileExists,
+  globSegmentToRegex,
   normalizeTicketId,
   parseCommandArgv,
   parseEnvFile,
@@ -15,6 +16,7 @@ import {
   resolveWindowsNodeBin,
   runConfiguredCommand,
   sameShaPrefix,
+  stableJson,
   withFileLock,
   writeFileAtomic
 } from '../../.agent/scripts/lib/io.mjs';
@@ -156,7 +158,11 @@ describe('Ring 0: lib/io.mjs — Safe I/O, Lockfile, .env & Shell-Free Command E
 
   it('parses shell-free argv commands, rejects shell operators, and strips nested test env vars', () => {
     assert.deepEqual(parseCommandArgv(['node', '-e', '1']), { file: 'node', args: ['-e', '1'] });
-    assert.deepEqual(parseCommandArgv('node -e "hello \\"world\\"" \'a b\' foo\\ bar'), {
+    assert.deepEqual(parseCommandArgv('C:\\hostedtoolcache\\windows\\node\\node.exe tests\\app.test.mjs', { platform: 'win32' }), {
+      file: 'C:\\hostedtoolcache\\windows\\node\\node.exe',
+      args: ['tests\\app.test.mjs']
+    });
+    assert.deepEqual(parseCommandArgv('node -e "hello \\"world\\"" \'a b\' foo\\ bar', { platform: 'linux' }), {
       file: 'node',
       args: ['-e', 'hello "world"', 'a b', 'foo bar']
     });
@@ -263,5 +269,15 @@ describe('Ring 0: lib/io.mjs — Safe I/O, Lockfile, .env & Shell-Free Command E
     assert.throws(() => runConfiguredCommand(['env', '-uS', 'sh', '-c', 'id']), /Refusing shell interpreter/);
     assert.throws(() => runConfiguredCommand(['env', '-', 'sh', '-c', 'id']), /Refusing shell interpreter/);
     assert.throws(() => runConfiguredCommand(['env', '--ignore-signal', 'sh', '-c', 'id']), /Refusing shell interpreter/);
+  });
+
+  it('serializes stableJson deterministically and converts glob segments to regexes', () => {
+    assert.equal(stableJson({ b: 2, a: [1, { d: 4, c: 3 }] }), stableJson({ a: [1, { c: 3, d: 4 }], b: 2 }));
+    assert.equal(stableJson(undefined), 'null');
+    assert.equal(new RegExp(`^${globSegmentToRegex('src/**/*.mjs')}$`).test('src/a/b/c.mjs'), true);
+    assert.equal(new RegExp(`^${globSegmentToRegex('src/*.mjs')}$`).test('src/a/b.mjs'), false);
+    assert.equal(new RegExp(`^${globSegmentToRegex('foo?.txt')}$`).test('foo1.txt'), true);
+    assert.equal(new RegExp(`^${globSegmentToRegex('foo?.txt')}$`).test('fo.txt'), false);
+    assert.equal(new RegExp(`^${globSegmentToRegex('a+b(1).js')}$`).test('a+b(1).js'), true);
   });
 });

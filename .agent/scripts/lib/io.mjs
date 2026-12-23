@@ -42,6 +42,23 @@ export function sameShaPrefix(a, b) {
   return sa === sb || sa.startsWith(sb) || sb.startsWith(sa);
 }
 
+export function stableJson(val) {
+  if (val === null || val === undefined || typeof val !== 'object') return JSON.stringify(val ?? null);
+  if (Array.isArray(val)) return `[${val.map(stableJson).join(',')}]`;
+  return `{${Object.keys(val).sort().map((k) => `${JSON.stringify(k)}:${stableJson(val[k])}`).join(',')}}`;
+}
+
+export function globSegmentToRegex(seg) {
+  return seg
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*\//g, '\0D\0')
+    .replace(/\*{2,}/g, '\0G\0')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\?/g, '[^/]')
+    .replace(/\0D\0/g, '(?:.+/)?')
+    .replace(/\0G\0/g, '.*');
+}
+
 function isSameOrUnder(candidate, base, platform = process.platform) {
   const c = platform === 'win32' ? candidate.toLowerCase() : candidate;
   const b = platform === 'win32' ? base.toLowerCase() : base;
@@ -327,7 +344,7 @@ function assertNotShellInvocation(file, args, rawSpec) {
   throw new Error(`Refusing deeply nested wrapper invocation in configuration ('${rawSpec}'): invoke the target binary directly (INV-04).`);
 }
 
-export function parseCommandArgv(cmdSpec) {
+export function parseCommandArgv(cmdSpec, { platform = process.platform } = {}) {
   if (Array.isArray(cmdSpec)) {
     if (cmdSpec.length === 0 || !cmdSpec.every((item) => typeof item === 'string')) {
       throw new Error('Configured command argv array must contain only strings with at least an executable name.');
@@ -379,7 +396,7 @@ export function parseCommandArgv(cmdSpec) {
       continue;
     }
 
-    if (ch === '\\' && next !== undefined) {
+    if (platform !== 'win32' && ch === '\\' && next !== undefined) {
       current += next;
       hasToken = true;
       i++;

@@ -384,8 +384,21 @@ export function parseCoverageReport(repoRoot = '.', mod = {}, { baseBranch = nul
   } else if (relFound.endsWith('.info') || /^end_of_record$/m.test(raw)) {
     const lcov = parseLcovContent(raw, absRepo, modCwd);
     fileLineHits = lcov.fileLineHits;
-    hasLineFormat = true;
+    hasLineFormat = lcov.fileLineHits.size > 0 || sourceModFiles.length === 0;
     repoLineCoverage = lcov.totalLF > 0 ? Number(((lcov.totalLH / lcov.totalLF) * 100).toFixed(2)) : (sourceModFiles.length === 0 ? 100 : 0);
+    if (sourceModFiles.length > 0 && lcov.fileLineHits.size === 0 && threshold !== null) {
+      return {
+        found: true,
+        passed: false,
+        emptyReport: true,
+        file: relFound,
+        threshold,
+        repoLineCoverage: 0,
+        diffLineCoverage: null,
+        formatted: '0.0% (empty-report)',
+        reason: `EMPTY_REPORT: coverage report '${relFound}' contains no file or line records.`
+      };
+    }
   }
 
   if (sourceModFiles.length > 0 && !hasLineFormat && threshold !== null) {
@@ -636,30 +649,37 @@ function parseCargoMutantsJson(parsed, { absRepo, modCwd, rangeFilter, exemptSet
   return { killed, survived, exempted, ignored };
 }
 
-function parseGoMutestingText(txt, { absRepo, modCwd, rangeFilter }) {
+function parseGoMutestingText(txt, { absRepo, modCwd, rangeFilter, exemptSet = new Set() }) {
   const sourceSet = rangeFilter ? new Set(rangeFilter.keys()) : new Set();
   let killed = 0;
   let survived = 0;
+  let exempted = 0;
   let unmatchedCount = 0;
   for (const line of String(txt || '').replace(/\r\n/g, '\n').split('\n')) {
     const trimmed = line.trim();
     const isPass = /^PASS\b/.test(trimmed);
     const isFail = /^FAIL\b/.test(trimmed);
     if (!isPass && !isFail) continue;
-    const coord = trimmed.match(/["']?((?:[A-Za-z]:)?[^\s"']+\.go)(?::(\d+)(?::\d+)?)?["']?/);
+    const coord = trimmed.match(/["']?((?:[A-Za-z]:)?[^\s"']+\.go)(?::(\d+)(?::(\d+))?)?["']?/);
+    const relFile = coord ? resolvePolyglotReportPath(coord[1], [], absRepo, modCwd, sourceSet) : '';
+    const lineNo = coord?.[2] ? Number(coord[2]) : 0;
+    const colNo = coord?.[3] ? Number(coord[3]) : 0;
     if (rangeFilter) {
       if (!coord) { unmatchedCount++; continue; }
-      const relFile = resolvePolyglotReportPath(coord[1], [], absRepo, modCwd, sourceSet);
-      if (coord[2]) {
-        if (!matchesRangeFilter(rangeFilter, relFile, Number(coord[2]))) continue;
+      if (lineNo > 0) {
+        if (!matchesRangeFilter(rangeFilter, relFile, lineNo)) continue;
       } else if (!relFile || !rangeFilter.has(relFile)) {
         continue;
       }
     }
+    if (relFile && lineNo > 0 && exemptSet.size > 0) {
+      const mutId = formatMutantIdentity({ mutatorName: 'GoMutant', location: { start: { line: lineNo, column: Math.max(0, colNo) } }, replacement: trimmed });
+      if (mutId && exemptSet.has(`${relFile}::${mutId}`)) { exempted++; continue; }
+    }
     if (isPass) killed++;
     else survived++;
   }
-  return { killed, survived, exempted: 0, unmatchedCount };
+  return { killed, survived, exempted, unmatchedCount };
 }
 
 export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, exemptions = null, strykerConfig = null } = {}) {
@@ -687,15 +707,16 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
     } catch { return null; }
   };
 
-  const finalize = ({ relFile, killed, survived, exempted = 0, ignored = 0, unmatchedCount = 0 }) => {
+  const finalize = ({ relFile, killed, survived, exempted = 0, ignored = 0, unmatchedCount = 0, diffScopedUnsupported = false, extraWarnings = [] }) => {
+    const allWarnings = extraWarnings.length > 0 ? [...warnings, ...extraWarnings] : warnings;
     const denom = killed + survived;
     if (denom === 0 && exempted === 0) {
-      return { found: true, passed: false, zeroMutants: true, ignored, unmatchedCount, file: relFile, threshold, warnings, score: 0, formatted: '0.0%', reason: 'EMPTY_REPORT: 0 evaluable mutants found.' };
+      return { found: true, passed: false, zeroMutants: true, ignored, unmatchedCount, ...(diffScopedUnsupported ? { diffScopedUnsupported: true } : {}), file: relFile, threshold, warnings: allWarnings, score: 0, formatted: '0.0%', reason: 'EMPTY_REPORT: 0 evaluable mutants found.' };
     }
     const score = denom === 0 ? 100 : Number(((killed / denom) * 100).toFixed(2));
     const passed = threshold === null ? true : score >= threshold;
     const reason = passed ? null : `Mutation score ${score.toFixed(1)}% is below threshold ${threshold}%.`;
-    return { found: true, passed, zeroMutants: false, ignored, unmatchedCount, file: relFile, threshold, warnings, killed, survived, exempted, total: denom + exempted, score, formatted: `${score.toFixed(1)}%`, reason };
+    return { found: true, passed, zeroMutants: false, ignored, unmatchedCount, ...(diffScopedUnsupported ? { diffScopedUnsupported: true } : {}), file: relFile, threshold, warnings: allWarnings, killed, survived, exempted, total: denom + exempted, score, formatted: `${score.toFixed(1)}%`, reason };
   };
 
   const strykerAbs = safeModReportPath(strykerRel);
@@ -725,7 +746,7 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
           const reason = String(mut.statusReason || '');
           const exclMatch = /^Ignored because of excluded mutation "([^"]+)"$/.exec(reason);
           const isTrustedExcl = Boolean(exclMatch && baseExcludedMutators.has(exclMatch[1]) && mut.mutatorName === exclMatch[1]);
-          const isTrustedStatic = allowStaticIgnored && mut.static !== false && reason === 'Static mutant (and "ignoreStatic" was enabled)';
+          const isTrustedStatic = allowStaticIgnored && reason === 'Static mutant (and "ignoreStatic" was enabled)';
           if (mutIdentity && exemptSet.has(`${relFile}::${mutIdentity}`)) exempted++;
           else if (!isTrustedExcl && !isTrustedStatic) ignored++;
           continue;
@@ -752,10 +773,11 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
     const parsed = JSON.parse(fs.readFileSync(cargoAbs, 'utf8'));
     return finalize({ relFile: cargoRel, ...parseCargoMutantsJson(parsed, { absRepo, modCwd, rangeFilter, exemptSet }) });
   }
+  const mutmutWarn = rangeFilter ? { diffScopedUnsupported: true, extraWarnings: ['mutmut summary reports lack line coordinates; mutation score reflects the whole repository rather than changed hunks.'] } : {};
   const mutmutJsonAbs = safeModReportPath(mutmutJsonRel);
   if (mutmutJsonAbs) {
     const parsed = JSON.parse(fs.readFileSync(mutmutJsonAbs, 'utf8'));
-    return finalize({ relFile: mutmutJsonRel, killed: Number(parsed.killed || 0) + Number(parsed.timeout || 0), survived: Number(parsed.survived || 0) });
+    return finalize({ relFile: mutmutJsonRel, killed: Number(parsed.killed || 0) + Number(parsed.timeout || 0), survived: Number(parsed.survived || 0), ...mutmutWarn });
   }
   const mutmutTxtAbs = safeModReportPath(mutmutTxtRel);
   if (mutmutTxtAbs) {
@@ -766,12 +788,12 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
     };
     const killed = lastMatchNum(/(?:Killed(?:\s*🎉)?|🎉)\s*[:(]?\s*(\d+)/gi) + lastMatchNum(/(?:Timeout(?:\s*⏰)?|⏰)\s*[:(]?\s*(\d+)/gi);
     const survived = lastMatchNum(/(?:Survived(?:\s*🙁)?|🙁)\s*[:(]?\s*(\d+)/gi);
-    return finalize({ relFile: mutmutTxtRel, killed, survived });
+    return finalize({ relFile: mutmutTxtRel, killed, survived, ...mutmutWarn });
   }
   const goMutAbs = safeModReportPath(goMutRel);
   if (goMutAbs) {
     const txt = fs.readFileSync(goMutAbs, 'utf8');
-    return finalize({ relFile: goMutRel, ...parseGoMutestingText(txt, { absRepo, modCwd, rangeFilter }) });
+    return finalize({ relFile: goMutRel, ...parseGoMutestingText(txt, { absRepo, modCwd, rangeFilter, exemptSet }) });
   }
 
   return { found: false, passed: false, threshold, reason: 'No mutation report found on disk.' };

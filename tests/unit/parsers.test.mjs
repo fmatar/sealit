@@ -562,7 +562,7 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
           'src/calc.mjs': {
             mutants: [
               { id: '1', mutatorName: 'ArithmeticOperator', status: 'Ignored', statusReason: 'perf', static: false, location: { start: { line: 2 }, end: { line: 2 } } },
-              { id: '2', mutatorName: 'StringLiteral', status: 'Ignored', statusReason: 'Static mutant (and "ignoreStatic" was enabled)', location: { start: { line: 1 }, end: { line: 1 } } },
+              { id: '2', mutatorName: 'StringLiteral', status: 'Ignored', statusReason: 'Static mutant (and "ignoreStatic" was enabled)', static: false, location: { start: { line: 1 }, end: { line: 1 } } },
               { id: '3', mutatorName: 'StringLiteral', status: 'Ignored', statusReason: 'Ignored because of excluded mutation "StringLiteral"', static: false, location: { start: { line: 2 }, end: { line: 2 } } },
               { id: '4', mutatorName: 'BooleanLiteral', status: 'Ignored', statusReason: 'Ignored because of excluded mutation "StringLiteral"', static: false, location: { start: { line: 3 }, end: { line: 3 } } },
               { id: '5', mutatorName: 'BooleanLiteral', status: 'Ignored', statusReason: 'Static mutant', static: false, location: { start: { line: 3 }, end: { line: 3 } } }
@@ -620,5 +620,47 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
     const unrepCov = parseCoverageReport(unrepDir, { name: 'js', path: '.', commands: { coverageFile: 'coverage/lcov.info' }, thresholds: { diffCoverage: 85 } });
     assert.equal(unrepCov.passed, false);
     assert.equal(unrepCov.diffLineCoverage, 0);
+  });
+
+  it('fails closed on empty lcov.info, honors go-mutesting stable exemptions, and warns on mutmut diff-scope limitation', async () => {
+    const { formatMutantIdentity } = await import('../../.agent/scripts/lib/config.mjs');
+
+    // Empty lcov.info with comment-only source change must fail closed (not 100%)
+    const emptyLcovDir = setupBranchWithFile('src/comment.mjs', '// just a comment\n');
+    fs.mkdirSync(path.join(emptyLcovDir, 'coverage'), { recursive: true });
+    fs.writeFileSync(path.join(emptyLcovDir, 'coverage/lcov.info'), '', 'utf8');
+    const emptyRes = parseCoverageReport(emptyLcovDir, { name: 'js', path: '.', commands: { coverageFile: 'coverage/lcov.info' }, thresholds: { diffCoverage: 85 } });
+    assert.equal(emptyRes.passed, false);
+    assert.equal(emptyRes.emptyReport, true);
+    assert.match(emptyRes.reason, /EMPTY_REPORT/);
+
+    // go-mutesting stable GoMutant exemption skips matching mutant
+    const goDir = setupBranchWithFile('pkg/calc.go', 'package pkg\nfunc Add(a, b int) int { return a + b }\n');
+    const failLine = 'FAIL "pkg/calc.go:2:9" survived';
+    fs.mkdirSync(path.join(goDir, 'reports/mutation'), { recursive: true });
+    fs.writeFileSync(path.join(goDir, 'reports/mutation/go-mutesting.txt'), `${failLine}\nPASS "pkg/calc.go:2:1" killed\n`, 'utf8');
+    const goExId = formatMutantIdentity({ mutatorName: 'GoMutant', location: { start: { line: 2, column: 9 } }, replacement: failLine });
+    const goRes = parseMutationReport(
+      goDir,
+      { path: '.', thresholds: { mutationScore: 80 } },
+      { targets: ['pkg/calc.go:1-2'], exemptions: [{ id: goExId, file: 'pkg/calc.go', reason: 'Equivalent Go mutant' }] }
+    );
+    assert.equal(goRes.exempted, 1);
+    assert.equal(goRes.killed, 1);
+    assert.equal(goRes.survived, 0);
+    assert.equal(goRes.passed, true);
+
+    // mutmut summary warns and sets diffScopedUnsupported when rangeFilter is active
+    const pyDir = setupBranchWithFile('app.py', 'def f():\n    return 1\n');
+    fs.writeFileSync(path.join(pyDir, '.mutmut-results.json'), JSON.stringify({ killed: 4, timeout: 0, survived: 1 }), 'utf8');
+    const pyRes = parseMutationReport(pyDir, { path: '.', thresholds: { mutationScore: 80 } }, { targets: ['app.py:1-2'] });
+    assert.equal(pyRes.diffScopedUnsupported, true);
+    assert.ok(pyRes.warnings.some((w) => /mutmut summary reports lack line coordinates/i.test(w)));
+
+    fs.unlinkSync(path.join(pyDir, '.mutmut-results.json'));
+    fs.writeFileSync(path.join(pyDir, '.mutmut-results.txt'), 'Killed: 4\nSurvived: 1\n', 'utf8');
+    const pyTxtRes = parseMutationReport(pyDir, { path: '.', thresholds: { mutationScore: 80 } }, { targets: ['app.py:1-2'] });
+    assert.equal(pyTxtRes.diffScopedUnsupported, true);
+    assert.ok(pyTxtRes.warnings.some((w) => /mutmut summary reports lack line coordinates/i.test(w)));
   });
 });

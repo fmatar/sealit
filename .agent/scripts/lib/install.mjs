@@ -22,7 +22,6 @@ export const SEALIT_GITIGNORE_ENTRIES = Object.freeze([
   '.agent/.sealit-config.lock', '.agent/.audit-chain.lock', '.agent/.receipt-key',
   '.agent/sealit-config.json.bak', '.stryker-tmp/', '.scratch/', '.worktrees/', 'coverage/', 'reports/'
 ]);
-export const SDLC_GITIGNORE_ENTRIES = SEALIT_GITIGNORE_ENTRIES;
 
 const SEALIT_ENGINE_CMD = 'node .agent/scripts/sealit-engine.mjs';
 const LEGACY_CLAUDE_WILDCARDS = new Set([`Bash(${SEALIT_ENGINE_CMD} *)`, 'Bash(node .agent/scripts/sdlc-engine.mjs *)']);
@@ -42,7 +41,6 @@ export const CLAUDE_SEALIT_DENY_RULES = Object.freeze([
   'Read(.env)', 'Edit(.env)', 'Write(.env)',
   'Edit(.agent/.sealit-session.json)', 'Write(.agent/.sealit-session.json)'
 ]);
-export const CLAUDE_SDLC_ALLOW_RULES = CLAUDE_SEALIT_ALLOW_RULES;
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PACKAGE_ROOT = path.basename(path.resolve(THIS_DIR, '../..')) === '.agent'

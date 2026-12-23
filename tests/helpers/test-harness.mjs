@@ -39,7 +39,8 @@ function getOrBuildTemplateRepo(initialBranch, withDevelop) {
   const key = `${initialBranch || 'main'}::${withDevelop ? 'dev' : 'nodev'}`;
   const cached = templateRepoCache.get(key);
   if (cached && fs.existsSync(path.join(cached, '.git', 'HEAD'))) return cached;
-  const tpl = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-repo-tpl-'));
+  const realpath = fs.realpathSync.native || fs.realpathSync;
+  const tpl = realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-repo-tpl-')));
   git(tpl, 'init', '-q', '-b', initialBranch);
   git(tpl, 'config', 'user.name', 'Test Bot');
   git(tpl, 'config', 'user.email', 'test@example.com');
@@ -60,7 +61,8 @@ function getOrBuildTemplateRepo(initialBranch, withDevelop) {
 
 export function createTempGitRepo({ prefix = 'sealit-v001-', withDevelop = true, initialBranch = 'main' } = {}) {
   const tpl = getOrBuildTemplateRepo(initialBranch, withDevelop);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const realpath = fs.realpathSync.native || fs.realpathSync;
+  const dir = realpath(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   try {
     fs.cpSync(tpl, dir, { recursive: true });
   } catch (err) {
