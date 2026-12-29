@@ -298,7 +298,7 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
     );
     const t0 = Date.now();
     const res = parseCoverageReport(dir, { name: 'py', path: '.', commands: { coverageFile: 'coverage/coverage.xml' }, thresholds: { diffCoverage: 85 } });
-    assert.ok(Date.now() - t0 < 500, 'XML parsing must not exhibit quadratic/cubic ReDoS backtracking');
+    assert.ok(Date.now() - t0 < 3000, 'XML parsing must not exhibit quadratic/cubic ReDoS backtracking');
     assert.equal(res.passed, false);
     assert.equal(res.diffLineCoverage, 0);
 

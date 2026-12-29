@@ -1231,11 +1231,11 @@ describe('Ring 2: lib/install.mjs', () => {
     assert.match(block, /`fork-pr`/);
 
     for (const rel of ['AGENTS.md', 'CLAUDE.md']) {
-      const raw = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      const raw = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
       assert.equal(raw.includes(block), true, `Expected ${rel} to contain exact buildRulesBlock() output`);
     }
 
-    const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+    const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
     const receiptRow = readme.split('\n').find((l) => l.startsWith('| `receipt` |'));
     const verifyRow = readme.split('\n').find((l) => l.startsWith('| `verify` |'));
     assert.ok(receiptRow && receiptRow.includes('docs/audit/records/'), `Expected README receipt row to cite docs/audit/records/: ${receiptRow}`);

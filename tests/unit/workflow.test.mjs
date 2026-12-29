@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   buildGitLabCIWorkflow,
   buildQualityGateWorkflow,
@@ -261,7 +262,7 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
       assert.match(ref, /^[^@]+@[0-9a-f]{40}$/, `Expected 40-hex commit SHA pin on action '${ref}'`);
     }
 
-    const wfDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../.github/workflows');
+    const wfDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.github/workflows');
     for (const name of fs.readdirSync(wfDir).filter((f) => f.endsWith('.yml'))) {
       const raw = fs.readFileSync(path.join(wfDir, name), 'utf8');
       for (const m of raw.matchAll(/^\s*(?:-\s*)?uses:\s*([^\s#]+)/gm)) {

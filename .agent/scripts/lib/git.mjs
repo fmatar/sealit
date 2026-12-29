@@ -403,7 +403,10 @@ function buildChangeSetFromPlumbing(source, baseSha, headSha, rawText, patchText
       try {
         const buf = fs.readFileSync(path.resolve(repoRoot, e.path));
         const alg = e.oldOid.length === 64 ? 'sha256' : 'sha1';
-        return crypto.createHash(alg).update(`blob ${buf.length}\0`).update(buf).digest('hex') !== e.oldOid;
+        const hashBlob = (b) => crypto.createHash(alg).update(`blob ${b.length}\0`).update(b).digest('hex');
+        if (hashBlob(buf) === e.oldOid) return false;
+        const lfBuf = Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
+        return hashBlob(lfBuf) !== e.oldOid;
       } catch {
         return true;
       }
