@@ -1146,6 +1146,36 @@ describe('Ring 2: lib/install.mjs', () => {
         assert.equal(sshSecond.allowedSignersCreated, false);
         assert.equal(sshSecond.receiptKeyCreated, false);
         assert.equal(fs.readFileSync(path.join(sshRepo.dir, '.agent/allowed_signers'), 'utf8'), signersTxt);
+        // Hardware key warning emitted for software ssh-ed25519 key; cleared for sk-ssh-ed25519@openssh.com
+        const softDoc = runDoctor({ repoRoot: sshRepo.dir });
+        assert.equal(softDoc.receiptKey.hardwareKey, false);
+        assert.match(softDoc.receiptKey.hardwareKeyWarning || '', /sk-/);
+        assert.equal(fs.existsSync(path.join(sshRepo.dir, 'docs/audit/records/.gitkeep')), true);
+        assert.ok(sshRes.warnings.some((w) => /Starter ADR-001 was not auto-signed/.test(w)));
+
+        // Explicit --sshsig with empty homeDir emits explicit missing-key warning, while inline key::sk-ssh-ed25519... succeeds with hardwareKey:true
+        const emptySshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-empty-ssh-'));
+        cleanups.push(() => fs.rmSync(emptySshHome, { recursive: true, force: true }));
+        const missRepo = createTempGitRepo();
+        cleanups.push(missRepo.cleanup);
+        const missRes = await installFramework({ targetDir: missRepo.dir, sourceRoot: src.srcDir, agents: ['claude'], homeDir: emptySshHome, sshsig: true, yes: true });
+        assert.equal(missRes.allowedSignersCreated, false);
+        assert.ok(missRes.warnings.some((w) => /--sshsig requested but no valid SSH public key found/.test(w)));
+
+        const skRepo = createTempGitRepo();
+        cleanups.push(skRepo.cleanup);
+        const skRes = await installFramework({
+          targetDir: skRepo.dir,
+          sourceRoot: src.srcDir,
+          agents: ['claude'],
+          homeDir: emptySshHome,
+          sshKey: 'key::sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAITestHardwareKeyMaterialOnly',
+          yes: true
+        });
+        assert.equal(skRes.allowedSignersCreated, true);
+        const skDoc = runDoctor({ repoRoot: skRepo.dir });
+        assert.equal(skDoc.receiptKey.hardwareKey, true);
+        assert.equal(skDoc.receiptKey.hardwareKeyWarning, null);
 
         // Comment-only allowed_signers IS populated when --sshsig is passed
         fs.writeFileSync(path.join(sshRepo.dir, '.agent/allowed_signers'), '# only comment\n', 'utf8');

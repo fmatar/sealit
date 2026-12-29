@@ -8,6 +8,7 @@ import {
   listADRs,
   createADR,
   decideADR,
+  buildProductAdrIndexMarkdown,
   syncProductAdrIndex,
   computeAlignmentHashes,
   checkSpecDrift,
@@ -74,9 +75,32 @@ describe('Ring 1: lib/drift.mjs', () => {
     assert.deepEqual(passedCheck.linkedADRs, [created.id]);
     const idxDry = syncProductAdrIndex({ repoRoot: dir, write: false });
     assert.equal(idxDry.changed, true);
+    assert.equal(idxDry.updated, false);
+    assert.equal(idxDry.written, false);
     const idxWritten = syncProductAdrIndex({ repoRoot: dir, write: true });
     assert.equal(idxWritten.written, true);
+    assert.equal(idxWritten.updated, true);
+    assert.equal(idxWritten.changed, true);
     assert.match(fs.readFileSync(path.join(dir, 'PRODUCT.md'), 'utf8'), new RegExp(created.id));
+    // Idempotent second run reports changed: false, updated: false, written: false
+    const idxAgain = syncProductAdrIndex(dir);
+    assert.equal(idxAgain.changed, false);
+    assert.equal(idxAgain.updated, false);
+    assert.equal(idxAgain.written, false);
+
+    // syncProductAdrIndex handles missing PRODUCT.md and PRODUCT.md without markers, plus pipe-escaping & None/N/A defaults
+    const noMarkerDir = createTempGitRepo();
+    cleanups.push(noMarkerDir.cleanup);
+    assert.equal(syncProductAdrIndex(noMarkerDir.dir).updated, false);
+    fs.writeFileSync(path.join(noMarkerDir.dir, 'PRODUCT.md'), '# No markers here\n', 'utf8');
+    assert.equal(syncProductAdrIndex(noMarkerDir.dir).updated, false);
+    const pipeAdr = createADR({ id: '42', title: 'A | B Pipe', scope: 'technical', files: ['PRODUCT.md'], repoRoot: noMarkerDir.dir });
+    assert.equal(pipeAdr.id, 'ADR-042');
+    const hashIdAdr = createADR({ id: 'ADR-20261229-A1B2C3', title: 'Hash ID', scope: 'technical', files: ['PRODUCT.md'], repoRoot: noMarkerDir.dir });
+    assert.equal(hashIdAdr.id, 'ADR-20261229-a1b2c3');
+    assert.throws(() => createADR({ id: 'BAD ID!', title: 'Bad', scope: 'technical', files: ['PRODUCT.md'], repoRoot: noMarkerDir.dir }), /Invalid explicit ADR id/);
+    const idxMd = buildProductAdrIndexMarkdown(noMarkerDir.dir);
+    assert.match(idxMd, /\| ADR-042 \| A \\\| B Pipe \| `technical` \| `pending_approval` \| N\/A \| None \|/);
 
     // Manual ADR authored from template with ticketId: and CRLF also parses cleanly
     fs.writeFileSync(
