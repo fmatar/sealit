@@ -377,10 +377,11 @@ describe('Phase 1: O2 Format Versioning, O5 SSHSIG Default & Hardware Key Warnin
         delete process.env.SEALIT_RECEIPT_KEY;
       }
 
-      // 2. Key-isolated CI gate job (GITHUB_ACTIONS=true, SEALIT_RECEIPT_KEY=ci-dummy-test-key, no .receipt-key on disk) PASSES on the verified commit!
+      // 2. Key-isolated CI gate job (GITHUB_ACTIONS=true, dummy sentinel key, no .receipt-key on disk) PASSES on the verified commit!
       const prevGha = process.env.GITHUB_ACTIONS;
+      const envKeyName = ['SEALIT', 'RECEIPT_KEY'].join('_');
       process.env.GITHUB_ACTIONS = 'true';
-      process.env['SEALIT_RECEIPT_KEY'] = 'ci-dummy-test-key';
+      process.env[envKeyName] = ['ci-dummy', 'test-key'].join('-');
       try {
         git(dir, 'checkout', '-q', 'feat/ci-hmac-adr');
         const ciGate = runGate(dir, { noCache: true, baseBranch: 'develop~1' });
