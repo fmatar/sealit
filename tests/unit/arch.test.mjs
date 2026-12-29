@@ -196,4 +196,106 @@ describe('Ring 1: lib/arch.mjs — Glob Matching & Concentric Clean Architecture
       assert.ok(r3.violations.some((v) => v.fromFile === fromFile && v.toFile === 'src/adapters/user.service.ts'), `Expected layer violation from ${fromFile}: ${JSON.stringify(r3.violations)}`);
     }
   });
+
+  it('H1: resolves tsconfig.json and jsconfig.json compilerOptions.paths and baseUrl aliases (with JSONC comments, trailing commas, and extends) in disk and sha modes', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    fs.mkdirSync(path.join(dir, '.archlens'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src/core'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src/adapters'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, '.archlens/policy.json'),
+      JSON.stringify({
+        src: 'src',
+        order: ['core', 'adapters'],
+        levels: [['src/core/**'], ['src/adapters/**']]
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'tsconfig.base.json'),
+      [
+        '{',
+        '  // JSONC single-line comment with https://url/inside',
+        '  /* Block comment */',
+        '  "compilerOptions": {',
+        '    "baseUrl": ".",',
+        '    "paths": {',
+        '      "@/*": ["src/*",],',
+        '      "@core/*": ["src/core/*"],',
+        '    },',
+        '  },',
+        '}'
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'tsconfig.json'),
+      '{\n  "extends": "./tsconfig.base.json",\n  "compilerOptions": {\n    "strict": true,\n  },\n}\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(dir, 'src/adapters/http.ts'), 'export const fetchUser = () => ({ id: 1 });\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'src/core/usecase.ts'),
+      "import { fetchUser } from '@/adapters/http';\nexport const run = () => fetchUser();\n",
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src/core/baseurl-bad.ts'),
+      "import { fetchUser } from 'src/adapters/http';\nexport const run2 = () => fetchUser();\n",
+      'utf8'
+    );
+
+    const diskRes = checkArchRings({ repoRoot: dir });
+    assert.equal(diskRes.passed, false, 'Alias import from core -> @/adapters/http must trigger LAYER_VIOLATION');
+    assert.ok(diskRes.violations.some((v) => v.type === 'LAYER_VIOLATION' && v.fromFile === 'src/core/usecase.ts' && v.toFile === 'src/adapters/http.ts'));
+    assert.ok(diskRes.violations.some((v) => v.type === 'LAYER_VIOLATION' && v.fromFile === 'src/core/baseurl-bad.ts' && v.toFile === 'src/adapters/http.ts'));
+
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'test: alias violation');
+    const sha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+    const shaRes = checkArchRings({ repoRoot: dir, sha });
+    assert.equal(shaRes.passed, false);
+    assert.ok(shaRes.violations.some((v) => v.type === 'LAYER_VIOLATION' && v.fromFile === 'src/core/usecase.ts' && v.toFile === 'src/adapters/http.ts'));
+    assert.ok(shaRes.violations.some((v) => v.type === 'LAYER_VIOLATION' && v.fromFile === 'src/core/baseurl-bad.ts' && v.toFile === 'src/adapters/http.ts'));
+
+    // jsconfig.json fallback when tsconfig.json is removed
+    fs.rmSync(path.join(dir, 'tsconfig.json'));
+    fs.rmSync(path.join(dir, 'tsconfig.base.json'));
+    fs.unlinkSync(path.join(dir, 'src/core/baseurl-bad.ts'));
+    fs.writeFileSync(
+      path.join(dir, 'jsconfig.json'),
+      JSON.stringify({ compilerOptions: { baseUrl: 'src', paths: { '@/*': ['./*'] } } }, null, 2),
+      'utf8'
+    );
+    const jsRes = checkArchRings({ repoRoot: dir });
+    assert.equal(jsRes.passed, false);
+    assert.ok(jsRes.violations.some((v) => v.type === 'LAYER_VIOLATION' && v.fromFile === 'src/core/usecase.ts' && v.toFile === 'src/adapters/http.ts'));
+  });
+
+  it('H2: reports skipped (no JS/TS sources) instead of verified (0 modules) on Python/Go repositories', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    fs.mkdirSync(path.join(dir, '.archlens'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'app'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.archlens/policy.json'), JSON.stringify({ src: '.', order: [], levels: [] }), 'utf8');
+    fs.writeFileSync(path.join(dir, 'app/main.py'), 'def main():\n    return 0\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'main.go'), 'package main\nfunc main() {}\n', 'utf8');
+
+    const diskRes = checkArchRings({ repoRoot: dir });
+    assert.equal(diskRes.passed, true);
+    assert.equal(diskRes.skipped, true);
+    assert.equal(diskRes.filesChecked, 0);
+    assert.match(diskRes.message, /skipped \(no JS\/TS sources\)/i);
+
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'chore: python + go sources');
+    const sha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+    const shaRes = checkArchRings({ repoRoot: dir, sha });
+    assert.equal(shaRes.passed, true);
+    assert.equal(shaRes.skipped, true);
+    assert.match(shaRes.message, /skipped \(no JS\/TS sources\)/i);
+  });
 });

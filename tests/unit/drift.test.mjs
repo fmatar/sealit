@@ -899,4 +899,65 @@ describe('Ring 1: lib/drift.mjs', () => {
     assert.equal(oapiDrift.triggers.some((t) => t.type === 'CONTRACT_PARSE_ERROR'), false, JSON.stringify(oapiDrift.triggers));
     assert.equal(oapiDrift.triggers.some((t) => t.type === 'API_CONTRACT_DRIFT'), true);
   });
+
+  it('H3: first adoption with an empty starter .archlens/policy.json requires no architectural ADR, while non-empty or emptied existing policies trigger ARCHITECTURE_POLICY_DRIFT', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    git(dir, 'checkout', '-q', '-b', 'feat/first-adopt', 'develop');
+    fs.mkdirSync(path.join(dir, '.agent'), { recursive: true });
+    fs.mkdirSync(path.join(dir, '.archlens'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, '.agent/sealit-config.json'),
+      JSON.stringify({ version: '0.1.0', archlens: { enabled: true, policyPath: '.archlens/policy.json' }, modules: [{ name: 'root', path: '.', commands: {}, thresholds: {} }] }, null, 2),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, '.archlens/policy.json'),
+      JSON.stringify({ title: 'demo', src: '.', hierarchical: true, order: [], levels: [], omit: ['node_modules', '.git'] }, null, 2),
+      'utf8'
+    );
+    const emptyRes = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
+    assert.equal(emptyRes.passed, true, `Empty starter policy on first adoption should not trigger drift: ${JSON.stringify(emptyRes.triggers)}`);
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'chore: first adopt with empty policy');
+    const commitCs = readChangeSet({ ...resolveRange({ baseBranch: 'develop', repoRoot: dir }), source: 'commit', repoRoot: dir });
+    assert.equal(checkSpecDrift({ baseBranch: 'develop', changeSet: commitCs, repoRoot: dir }).passed, true);
+
+    // Non-empty starter policy still requires an architectural ADR
+    fs.writeFileSync(
+      path.join(dir, '.archlens/policy.json'),
+      JSON.stringify({ title: 'demo', src: 'src', hierarchical: true, order: ['core', 'adapters'], levels: [['src/core/**'], ['src/adapters/**']] }, null, 2),
+      'utf8'
+    );
+    const nonEmptyRes = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
+    assert.equal(nonEmptyRes.passed, false);
+    assert.ok(nonEmptyRes.triggers.some((t) => t.type === 'ARCHITECTURE_POLICY_DRIFT'));
+
+    // Commit non-empty policy onto develop, then try emptying it on a branch -> MUST trigger ARCHITECTURE_POLICY_DRIFT!
+    git(dir, 'checkout', '-f', '-q', 'develop');
+    fs.mkdirSync(path.join(dir, '.agent'), { recursive: true });
+    fs.mkdirSync(path.join(dir, '.archlens'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, '.agent/sealit-config.json'),
+      JSON.stringify({ version: '0.1.0', archlens: { enabled: true, policyPath: '.archlens/policy.json' }, modules: [{ name: 'root', path: '.', commands: {}, thresholds: {} }] }, null, 2),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, '.archlens/policy.json'),
+      JSON.stringify({ title: 'demo', src: 'src', hierarchical: true, order: ['core', 'adapters'], levels: [['src/core/**'], ['src/adapters/**']] }, null, 2),
+      'utf8'
+    );
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'chore: governed base policy');
+    git(dir, 'checkout', '-q', '-b', 'feat/weaken-policy', 'develop');
+    fs.writeFileSync(
+      path.join(dir, '.archlens/policy.json'),
+      JSON.stringify({ title: 'demo', src: '.', hierarchical: true, order: [], levels: [] }, null, 2),
+      'utf8'
+    );
+    const weakened = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
+    assert.equal(weakened.passed, false, 'Weakening an existing non-empty policy to levels:[] must trigger ARCHITECTURE_POLICY_DRIFT');
+    assert.ok(weakened.triggers.some((t) => t.type === 'ARCHITECTURE_POLICY_DRIFT'));
+  });
 });

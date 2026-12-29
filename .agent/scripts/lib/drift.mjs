@@ -432,6 +432,19 @@ function validateOpenApiContract(raw, relFile) {
   return null;
 }
 
+function isEmptyStarterArchPolicy(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.levels)) return false;
+    const levelsEmpty = parsed.levels.every((lvl) => Array.isArray(lvl) && lvl.length === 0);
+    const orderEmpty = parsed.order === undefined || (Array.isArray(parsed.order) && parsed.order.length === 0);
+    return levelsEmpty && orderEmpty;
+  } catch {
+    return false;
+  }
+}
+
 export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet = null, policyTriggers = null, repoRoot = '.' } = {}) {
   const resolvedBase = resolveEffectiveDiffBase(baseBranch, repoRoot);
   const range = changeSet ? null : resolveRange({ baseBranch: resolvedBase, head: 'HEAD', repoRoot });
@@ -447,7 +460,8 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
     /^(?:PRODUCT\.md|docs\/PRD\.md|docs\/SRS\.md|docs\/specs\/.+\.md|docs\/adr\/(?:ADR-(?:\d{8}-[0-9a-f]{4,16}|\d+)[^/]*|\d+-[^/]+)\.md|docs\/AUDIT_CHAIN\.jsonl|docs\/audit\/records\/.+\.json|docs\/audit-archive\/.+\.jsonl|\.archlens\/policy\.json|\.agent\/allowed_signers|\.github\/workflows\/[^/]+\.ya?ml)$|(?:^|\/)(?:package\.json|Cargo\.toml|pyproject\.toml|requirements[^/]*\.txt|go\.mod|pom\.xml|build\.gradle(?:\.kts)?|prisma\/schema\.prisma)$|\.(?:sql|graphql|proto)$|(?:openapi|swagger).*\.(?:json|ya?ml)$/i;
 
   const activeEntries = cs.entries.filter((e) => e.status !== 'D' && e.newMode !== '160000');
-  const needsCurBlob = (p) => p === 'PRODUCT.md' || /(?:^|\/)package\.json$/.test(p) || /(?:openapi|swagger).*\.(?:json|ya?ml)$/i.test(p);
+  const isPolicyRel = (p) => p === '.archlens/policy.json' || p === archPolicyRel;
+  const needsCurBlob = (p) => p === 'PRODUCT.md' || isPolicyRel(p) || /(?:^|\/)package\.json$/.test(p) || /(?:openapi|swagger).*\.(?:json|ya?ml)$/i.test(p);
   const entryByPath = new Map(activeEntries.map((e) => [e.path, e]));
   const headSpecs = fromCommit
     ? activeEntries.filter((e) => needsCurBlob(e.path)).map((e) => (!/^0+$/.test(e.newOid) ? e.newOid : `${cs.headSha}:${e.path}`))
@@ -455,7 +469,7 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
   const baseAdrPaths = mergeBase ? listTree(mergeBase, 'docs/adr', repoRoot).filter((f) => ADR_PATH_RE.test(f)) : [];
   const baseSpecs = mergeBase
     ? [
-        ...activeEntries.filter((e) => e.path === 'PRODUCT.md' || /(?:^|\/)package\.json$/.test(e.path)).map((e) => `${mergeBase}:${e.path}`),
+        ...activeEntries.filter((e) => e.path === 'PRODUCT.md' || isPolicyRel(e.path) || /(?:^|\/)package\.json$/.test(e.path)).map((e) => `${mergeBase}:${e.path}`),
         ...baseAdrPaths.map((f) => `${mergeBase}:${f}`)
       ]
     : [];
@@ -492,6 +506,9 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
     }
 
     if (rel === '.archlens/policy.json' || rel === archPolicyRel) {
+      if (effPolicy.policySource === 'bootstrap' && entry.status === 'A' && readBase(rel) === null && isEmptyStarterArchPolicy(readCur(rel))) {
+        continue;
+      }
       triggers.push({ file: rel, type: 'ARCHITECTURE_POLICY_DRIFT', scope: 'architectural' });
       continue;
     }
