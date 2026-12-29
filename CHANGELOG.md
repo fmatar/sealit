@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
 ### Added
 - **Conflict-Free Per-Record Audit Store & Migration (`ledger.mjs`, `receipt.mjs`, `ADR-037`)**: New repositories store audit events and Stage 7 merge receipts as immutable per-record files under `docs/audit/records/YYYY/MM/<ts>-<id>.json` (`version: "0.2.0"`), eliminating concurrent PR merge conflicts across parallel branches and worktrees; added `sealit audit migrate [--write] [--force]` to archive and freeze legacy `docs/AUDIT_CHAIN.jsonl` ledgers via `EPOCH_CHECKPOINT` (`frozen: true`).
 - **Stale-Branch Squash Verification Without PR Branch Refs (`receipt.mjs`, `git.mjs`)**: `v0.2.0` receipts embed `baseSha` and non-audit `treeDelta` so `verifyGateReceipt` reconstructs and 3-way verifies single-parent squash merges against advanced `develop`/`main` even after the source PR branch is deleted and garbage-collected, while blocking concurrent base-file drop attacks.
