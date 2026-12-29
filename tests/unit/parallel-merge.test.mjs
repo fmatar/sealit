@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTempGitRepo, git, withoutReceiptEnv } from '../helpers/test-harness.mjs';
-import { appendAuditRecord, verifyAuditChain } from '../../.agent/scripts/lib/ledger.mjs';
+import { appendAuditRecord, calculateStandaloneRecordHash, checkpointAuditChain, verifyAuditChain } from '../../.agent/scripts/lib/ledger.mjs';
 import { verifyGateReceipt } from '../../.agent/scripts/lib/receipt.mjs';
 import { applyBranchProtection, verifyPushGuard } from '../../.agent/scripts/lib/guard.mjs';
 import { checkSpecDrift, createADR, decideADR } from '../../.agent/scripts/lib/drift.mjs';
@@ -67,7 +67,7 @@ describe('Parallel Worktree & Server-Merge Scenarios (Legacy AUDIT_CHAIN.jsonl B
     cleanups.push(cleanup);
 
     await withoutReceiptEnv(async () => {
-      process.env.SEALIT_RECEIPT_KEY = 'parallel-legacy-test-key-0123456789abcdef';
+      process.env.SEALIT_RECEIPT_KEY = 'leg-test-key';
       try {
         // Simulate server-side merges (no local hooks, no custom git merge driver)
         fs.mkdirSync(path.join(dir, '.git/nohooks'), { recursive: true });
@@ -287,20 +287,98 @@ describe('Parallel Worktree & Server-Merge Scenarios (Legacy AUDIT_CHAIN.jsonl B
       const mainVer = verifyGateReceipt({ headSha: mainTip, repoRoot: dir });
       assert.equal(mainVer.valid, true, `main release merge failed verification: ${mainVer.reason}`);
 
-      // 6. Tamper test (O1): editing or deleting an existing audit record file fails verification!
-      gitOk(dir, 'checkout', '-q', '-b', 'feat/tamper-record', 'develop');
+      // 6. Tamper tests (O1 / B6 & BLK-2):
+      // (a) BLK-2: Single-parent commit on top of advanced develop reverting concurrent develop files back to an older stale receipt's treeSha MUST fail!
+      const staleBranch = 'feat/stale-revert-attack';
+      gitOk(dir, 'checkout', '-q', initialDevelop);
+      await sealBranch(dir, staleBranch, 'stale-only.mjs', 'export const stale = 1;\n');
+      const staleTip = gitOk(dir, 'rev-parse', staleBranch);
+      // Craft single-parent commit parented on current develop whose tree reverts develop's mod-1..mod-5 back to staleTip's content tree while keeping develop's audit records
+      gitOk(dir, 'checkout', '-q', '-b', 'feat/drop-concurrent', 'develop');
+      for (const f of ['mod-1.mjs', 'mod-2.mjs', 'mod-3.mjs', 'mod-4.mjs', 'mod-5.mjs']) {
+        fs.rmSync(path.join(dir, 'src', f), { force: true });
+      }
+      fs.rmSync(path.join(dir, 'docs/specs/slice-2.md'), { force: true });
+      fs.rmSync(path.join(dir, 'docs/specs/slice-4.md'), { force: true });
+      for (const adrF of fs.readdirSync(path.join(dir, 'docs/adr'))) {
+        if (adrF !== 'ADR-001-adopt-sealit-verification-kernel.md') fs.rmSync(path.join(dir, 'docs/adr', adrF), { force: true });
+      }
+      fs.writeFileSync(path.join(dir, 'src/stale-only.mjs'), 'export const stale = 1;\n', 'utf8');
+      // Copy staleTip's audit record file into working tree so its receipt is present
+      const staleRecRel = gitOk(dir, 'diff-tree', '--no-commit-id', '--name-only', '-r', staleTip).split('\n').find((p) => p.startsWith('docs/audit/records/'));
+      const staleRecContent = gitOk(dir, 'show', `${staleTip}:${staleRecRel}`);
+      fs.mkdirSync(path.dirname(path.join(dir, staleRecRel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, staleRecRel), `${staleRecContent}\n`, 'utf8');
+      gitOk(dir, 'add', '-A');
+      gitOk(dir, 'commit', '-qm', 'evil: revert concurrent develop commits to match stale receipt treeSha');
+      const dropVer = verifyGateReceipt({ headSha: gitOk(dir, 'rev-parse', 'HEAD'), branch: staleBranch, baseBranch: 'develop', repoRoot: dir });
+      assert.equal(dropVer.valid, false, 'Stale receipt treeSha match must not allow dropping concurrent base-branch commits');
+
+      // (b) B6: Deleting OR editing an existing audit record file EVEN WITH a freshly issued receipt for the branch MUST fail ledger continuity!
       const recDir = path.join(dir, 'docs/audit/records');
       const walkJson = (d) =>
         fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walkJson(path.join(d, e.name)) : e.name.endsWith('.json') ? [path.join(d, e.name)] : []));
+      gitOk(dir, 'checkout', '-q', 'develop');
       const recordFiles = walkJson(recDir);
       assert.ok(recordFiles.length >= 5, `Expected >=5 per-file records, found ${recordFiles.length}`);
+
+      // Case 1: Delete historical record file + seal a new receipt -> verifyGateReceipt rejects truncation!
+      const begunDel = await runCLI(['begin', '--branch', 'feat/tamper-delete', '--base', 'develop', '--checkout', '--title', 'tamper del'], null, dir, { isTTY: false });
+      assert.equal(begunDel.success, true);
       fs.unlinkSync(recordFiles[0]);
+      fs.writeFileSync(path.join(dir, 'src/legit.mjs'), 'export const l = 1;\n', 'utf8');
       gitOk(dir, 'add', '-A');
-      gitOk(dir, 'commit', '-qm', 'attack: delete historical record file');
-      const delDrift = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
-      assert.equal(delDrift.passed, false, 'Deleting an audit record file must fail drift');
-      const delVer = verifyGateReceipt({ headSha: gitOk(dir, 'rev-parse', 'HEAD'), branch: 'feat/tamper-record', baseBranch: 'develop', repoRoot: dir });
-      assert.equal(delVer.valid, false, 'Deleting an existing audit record must fail verifyGateReceipt');
+      gitOk(dir, 'commit', '-qm', 'attack: delete historical record');
+      assert.equal(checkSpecDrift({ baseBranch: 'develop', repoRoot: dir }).passed, false, 'Deleting an audit record file must fail drift');
+      // Even if attacker bypasses gate by writing fake passing lastGate + issuing real receipt, verifyGateReceipt catches deleted record!
+      const delHead = gitOk(dir, 'rev-parse', 'HEAD');
+      const sessStorePath = path.join(dir, '.agent/.sealit-session.json');
+      const sessStore = JSON.parse(fs.readFileSync(sessStorePath, 'utf8'));
+      const delSessId = sessStore.activeSessionId;
+      const { computeContentTreeSha } = await import('../../.agent/scripts/lib/git.mjs');
+      const { computeAlignmentHashes } = await import('../../.agent/scripts/lib/drift.mjs');
+      const { issueGateReceipt } = await import('../../.agent/scripts/lib/receipt.mjs');
+      sessStore.sessions[delSessId].peerReview = { verdict: 'approve', reviewer: '@lead', headSha: delHead, recordedAt: new Date().toISOString() };
+      sessStore.sessions[delSessId].lastGate = { passed: true, headSha: delHead, treeSha: computeContentTreeSha(delHead, dir), mode: 'code', ...computeAlignmentHashes({ sha: delHead, repoRoot: dir }), modules: [], measuredAt: new Date().toISOString() };
+      fs.writeFileSync(sessStorePath, JSON.stringify(sessStore, null, 2));
+      assert.equal(issueGateReceipt({ repoRoot: dir }).success, true);
+      gitOk(dir, 'add', 'docs/audit/records');
+      gitOk(dir, 'commit', '-qm', 'attack: seal over deleted historical record');
+      const delVer = verifyGateReceipt({ headSha: gitOk(dir, 'rev-parse', 'HEAD'), branch: 'feat/tamper-delete', baseBranch: 'develop', repoRoot: dir });
+      assert.equal(delVer.valid, false);
+      assert.match(delVer.reason, /historical records from base commit were truncated or rewritten/i);
+
+      // Case 2: Modify historical record file (with recomputed recordHash!) + seal a new receipt -> verifyGateReceipt rejects rewrite!
+      gitOk(dir, 'checkout', '-q', 'develop');
+      const targetRecPath = walkJson(recDir)[0];
+      const begunMod = await runCLI(['begin', '--branch', 'feat/tamper-edit', '--base', 'develop', '--checkout', '--title', 'tamper edit'], null, dir, { isTTY: false });
+      assert.equal(begunMod.success, true);
+      const parsedRec = JSON.parse(fs.readFileSync(targetRecPath, 'utf8'));
+      parsedRec.metadata = { ...parsedRec.metadata, reviewer: '@rewritten' };
+      parsedRec.recordHash = calculateStandaloneRecordHash(parsedRec);
+      fs.writeFileSync(targetRecPath, JSON.stringify(parsedRec, null, 2) + '\n', 'utf8');
+      gitOk(dir, 'add', '-A');
+      gitOk(dir, 'commit', '-qm', 'attack: edit historical record with valid hash');
+      const modHead = gitOk(dir, 'rev-parse', 'HEAD');
+      const modStore = JSON.parse(fs.readFileSync(sessStorePath, 'utf8'));
+      const modSessId = modStore.activeSessionId;
+      modStore.sessions[modSessId].peerReview = { verdict: 'approve', reviewer: '@lead', headSha: modHead, recordedAt: new Date().toISOString() };
+      modStore.sessions[modSessId].lastGate = { passed: true, headSha: modHead, treeSha: computeContentTreeSha(modHead, dir), mode: 'code', ...computeAlignmentHashes({ sha: modHead, repoRoot: dir }), modules: [], measuredAt: new Date().toISOString() };
+      fs.writeFileSync(sessStorePath, JSON.stringify(modStore, null, 2));
+      assert.equal(issueGateReceipt({ repoRoot: dir }).success, true);
+      gitOk(dir, 'add', 'docs/audit/records');
+      gitOk(dir, 'commit', '-qm', 'attack: seal over edited historical record');
+      const modVer = verifyGateReceipt({ headSha: gitOk(dir, 'rev-parse', 'HEAD'), branch: 'feat/tamper-edit', baseBranch: 'develop', repoRoot: dir });
+      assert.equal(modVer.valid, false);
+      assert.match(modVer.reason, /historical records from base commit were truncated or rewritten/i);
+
+      // (c) BLK-4: checkpointAuditChain on a per-record repo is a safe no-op and never corrupts verifyAuditChain
+      gitOk(dir, 'checkout', '-q', 'develop');
+      const cpNoop = checkpointAuditChain({ keep: 1, write: true, repoRoot: dir });
+      assert.equal(cpNoop.success, true);
+      assert.equal(cpNoop.written, false);
+      assert.equal(fs.existsSync(path.join(dir, 'docs/AUDIT_CHAIN.jsonl')), false);
+      assert.equal(verifyAuditChain(dir).valid, true);
     });
   });
 
@@ -309,7 +387,7 @@ describe('Parallel Worktree & Server-Merge Scenarios (Legacy AUDIT_CHAIN.jsonl B
     cleanups.push(cleanup);
 
     await withoutReceiptEnv(async () => {
-      process.env.SEALIT_RECEIPT_KEY = 'migrate-and-collision-secret-0123456789';
+      process.env.SEALIT_RECEIPT_KEY = 'mig-test-key';
       try {
         fs.mkdirSync(path.join(dir, '.git/nohooks'), { recursive: true });
         gitOk(dir, 'config', 'core.hooksPath', '.git/nohooks');
@@ -332,9 +410,25 @@ describe('Parallel Worktree & Server-Merge Scenarios (Legacy AUDIT_CHAIN.jsonl B
         // Migrate legacy AUDIT_CHAIN.jsonl to per-record files
         const mig = await runCLI(['audit', 'migrate', '--write', '--force'], null, dir, { isTTY: false });
         assert.equal(mig.success, true, mig.error);
+        // BLK-4: checkpoint --write on a migrated frozen repo must NOT unfreeze AUDIT_CHAIN.jsonl
+        const cpFrozen = checkpointAuditChain({ keep: 0, write: true, repoRoot: dir });
+        assert.equal(cpFrozen.success, true);
+        assert.equal(cpFrozen.written, false);
         gitOk(dir, 'add', '-A');
         gitOk(dir, 'commit', '-qm', 'chore(audit): freeze legacy chain and migrate to records');
         assert.equal(verifyAuditChain(dir).valid, true);
+
+        // Migrating an empty tracked AUDIT_CHAIN.jsonl must NOT delete the file and trigger SPEC_DELETED
+        const emptyChainRepo = createTempGitRepo();
+        cleanups.push(emptyChainRepo.cleanup);
+        fs.mkdirSync(path.join(emptyChainRepo.dir, 'docs'), { recursive: true });
+        fs.writeFileSync(path.join(emptyChainRepo.dir, 'docs/AUDIT_CHAIN.jsonl'), '', 'utf8');
+        gitOk(emptyChainRepo.dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+        gitOk(emptyChainRepo.dir, 'commit', '-qm', 'chore: empty tracked ledger');
+        gitOk(emptyChainRepo.dir, 'checkout', '-q', '-b', 'chore/mig-empty', 'develop');
+        const migEmpty = await runCLI(['audit', 'migrate', '--write', '--force'], null, emptyChainRepo.dir, { isTTY: false });
+        assert.equal(migEmpty.success, true);
+        assert.equal(checkSpecDrift({ baseBranch: 'develop', repoRoot: emptyChainRepo.dir }).passed, true, 'Migrating empty AUDIT_CHAIN.jsonl must not trigger SPEC_DELETED');
 
         // Two branches force explicit duplicate ADR ID 'ADR-077' from the same merge-base
         const baseBeforeC = gitOk(dir, 'rev-parse', 'develop');
@@ -346,20 +440,25 @@ describe('Parallel Worktree & Server-Merge Scenarios (Legacy AUDIT_CHAIN.jsonl B
         gitOk(dir, 'add', '-A');
         gitOk(dir, 'commit', '-qm', 'docs: C ADR-077');
 
+        // Merge C into develop FIRST, then branch D at baseBeforeC creates ADR-077 in uncommitted working tree (HEAD === mergeBase, B5)!
+        gitOk(dir, 'checkout', '-q', 'develop');
+        gitOk(dir, 'merge', '--no-ff', '-m', 'Merge C', 'feat/adr-c');
+
         gitOk(dir, 'checkout', '-q', '-b', 'feat/adr-d', baseBeforeC);
         fs.mkdirSync(path.join(dir, 'docs/specs'), { recursive: true });
         fs.writeFileSync(path.join(dir, 'docs/specs/d.md'), '# D\n', 'utf8');
         createADR({ id: 'ADR-077', title: 'D explicit', scope: 'product', files: ['docs/specs/d.md'], repoRoot: dir });
         decideADR({ adrId: 'ADR-077', status: 'approve', reviewer: '@lead', repoRoot: dir });
+
+        // B5: Even BEFORE committing on D (when HEAD === baseBeforeC === mergeBase), worktree checkSpecDrift MUST catch ADR_ID_COLLISION against develop tip!
+        const uncommittedDriftD = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
+        assert.equal(uncommittedDriftD.passed, false, 'Uncommitted worktree drift at HEAD === mergeBase must still detect base-tip ADR_ID_COLLISION');
+        assert.ok(uncommittedDriftD.triggers.some((t) => t.type === 'ADR_ID_COLLISION'));
+
         gitOk(dir, 'add', '-A');
         gitOk(dir, 'commit', '-qm', 'docs: D ADR-077');
 
-        // Merge C into develop
-        gitOk(dir, 'checkout', '-q', 'develop');
-        gitOk(dir, 'merge', '--no-ff', '-m', 'Merge C', 'feat/adr-c');
-
-        // Switch to D WITHOUT updating from develop -> checkSpecDrift catches ADR_ID_COLLISION against develop tip!
-        gitOk(dir, 'checkout', '-q', 'feat/adr-d');
+        // Switch to D WITHOUT updating from develop -> committed checkSpecDrift also catches ADR_ID_COLLISION against develop tip!
         const driftD = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
         assert.equal(driftD.passed, false);
         assert.ok(driftD.triggers.some((t) => t.type === 'ADR_ID_COLLISION'), `Expected ADR_ID_COLLISION against base tip, got: ${JSON.stringify(driftD)}`);

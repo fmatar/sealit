@@ -532,15 +532,17 @@ function scaffoldAllowedSigners(absTarget, { homeDir = null, sshKey = null, expl
     }
   }
   let pubLine = null;
+  let signingKeyCandidate = null;
   for (const cand of candidates) {
     if (!cand) continue;
-    const raw = cand.startsWith('key::')
-      ? cand.slice(5).trim()
-      : readFileSafe(cand.endsWith('.pub') ? cand : `${cand}.pub`);
+    const pubPath = cand.startsWith('key::') ? cand : cand.endsWith('.pub') ? cand : `${cand}.pub`;
+    const raw = cand.startsWith('key::') ? cand.slice(5).trim() : readFileSafe(pubPath);
     if (!raw) continue;
     const parts = raw.trim().split(/\s+/);
     if (parts.length >= 2 && STRICT_SSH_KEY_TYPE_RE.test(parts[0]) && /^[A-Za-z0-9+/=]{16,}$/.test(parts[1])) {
       pubLine = `${parts[0]} ${parts[1]}`;
+      const privCand = !pubPath.startsWith('key::') && pubPath.endsWith('.pub') ? pubPath.slice(0, -4) : null;
+      signingKeyCandidate = privCand && fileExists(privCand) ? privCand : pubPath;
       break;
     }
   }
@@ -557,7 +559,7 @@ function scaffoldAllowedSigners(absTarget, { homeDir = null, sshKey = null, expl
   const principal = rawIdentity ? (rawIdentity.includes('@') ? rawIdentity : `@${rawIdentity}`) : '@maintainer';
   assertNoSymlinkAncestors(absTarget, path.dirname(signersPath));
   writeFileAtomic(signersPath, `# Sealit authorized OpenSSH Stage 7 receipt signers (SSHSIG)\n${principal} namespaces="sealit-receipt" ${pubLine}\n`);
-  return { created: true, existed: false, path: signersPath, principal };
+  return { created: true, existed: false, path: signersPath, principal, signingKeyCandidate };
 }
 
 export async function installFramework({
@@ -757,7 +759,8 @@ export async function installFramework({
   let seededAdr = null;
   if (hasGit && !cfgExists && errors.length === 0 && listADRs(absTarget).length === 0) {
     const keyAfter = inspectReceiptKeyStatus(absTarget);
-    const canSignNow = chain.valid && keyAfter.usable && (keyAfter.source !== 'sshsig' || keyAfter.sshKeyConfigured);
+    const effectiveSshKey = keyAfter.source === 'sshsig' ? resolveSshSigningKey(absTarget) || sshsigRes.signingKeyCandidate || null : null;
+    const canSignNow = chain.valid && keyAfter.usable && (keyAfter.source !== 'sshsig' || Boolean(effectiveSshKey));
     if (canSignNow) {
       const adrFiles = [
         '.agent/sealit-config.json',
@@ -790,6 +793,7 @@ export async function installFramework({
           status: 'approve',
           reviewer: sshsigRes.principal || '@maintainer',
           reason: 'Initial Sealit repository onboarding',
+          sshKeyPath: effectiveSshKey,
           repoRoot: absTarget
         });
         if (decided.success) {
@@ -799,6 +803,9 @@ export async function installFramework({
           for (const f of walkRecs(recDir)) {
             if (!beforeRecs.has(f)) fs.rmSync(f, { force: true });
           }
+          if (keyAfter.source === 'sshsig') {
+            warnings.push("Starter ADR-001 was not auto-signed (SSH private key unavailable during init); configure SEALIT_SIGNING_KEY or 'git config gpg.format ssh && git config user.signingkey <path>' if architectural policy drift requires an ADR.");
+          }
         }
       } catch {
         if (createdAdr?.file) fs.rmSync(path.join(absTarget, createdAdr.file), { force: true });
@@ -806,6 +813,8 @@ export async function installFramework({
           if (!beforeRecs.has(f)) fs.rmSync(f, { force: true });
         }
       }
+    } else if (chain.valid && keyAfter.source === 'sshsig' && keyAfter.usable) {
+      warnings.push("Starter ADR-001 was not auto-signed (no SSH signing key configured yet); set SEALIT_SIGNING_KEY or 'git config gpg.format ssh && git config user.signingkey <path>' if architectural policy drift requires an ADR.");
     }
   }
 

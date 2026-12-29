@@ -85,11 +85,41 @@ jobs:
             sealit-stryker-${{ runner.os }}-main-
             sealit-stryker-${{ runner.os }}-develop-
 
+      - name: Verify Develop Push Gate Status
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DEV_SHA="$(git rev-parse -q --verify HEAD^2 2>/dev/null || git rev-parse -q --verify origin/develop 2>/dev/null || true)"
+          if [ -n "$DEV_SHA" ] && [ -n "$GH_TOKEN" ] && [ -n "$GITHUB_REPOSITORY" ]; then
+            node -e "
+              const https = require('node:https');
+              const [owner, repo] = process.env.GITHUB_REPOSITORY.split('/');
+              const sha = process.argv[1];
+              https.get({
+                hostname: 'api.github.com',
+                path: '/repos/' + owner + '/' + repo + '/commits/' + sha + '/check-runs',
+                headers: { 'User-Agent': 'sealit-release', 'Authorization': 'token ' + process.env.GH_TOKEN }
+              }, (res) => {
+                let raw = '';
+                res.on('data', (c) => (raw += c));
+                res.on('end', () => {
+                  if (res.statusCode >= 400) process.exit(0);
+                  const runs = (JSON.parse(raw).check_runs || []).filter((r) => /sealit quality gate/i.test(r.name || ''));
+                  if (runs.some((r) => r.status !== 'completed' || r.conclusion !== 'success')) {
+                    console.error('Develop push gate check run did not pass for ' + sha);
+                    process.exit(1);
+                  }
+                });
+              }).on('error', () => process.exit(0));
+            " "$DEV_SHA"
+          fi
+
       - name: Verify Quality Gate
         env:
           SEALIT_RECEIPT_KEY: ci-dummy-test-key
           SDLC_RECEIPT_KEY: ci-dummy-test-key
         run: |
+          node .agent/scripts/sealit-engine.mjs test
           node .agent/scripts/sealit-engine.mjs gate --no-cache
 
       - name: Inspect Package Version & Release Tag

@@ -23,7 +23,7 @@ import {
   SUPPORTED_RECEIPT_VERSIONS, findPrincipalForPubKey, hasAllowedSignersContent,
   inspectReceiptKeyStatus, isSupportedReceiptVersion, keyFileCommitState, loadReceiptKey,
   makeUnusableKeyError, resolveSshSigningKey, signReceiptPayload, signReceiptSsh,
-  verifyReceiptSignature, verifyReceiptSsh
+  verifyCommittedAdrDecisions, verifyReceiptSignature, verifyReceiptSsh
 } from './signing.mjs';
 
 export {
@@ -611,7 +611,18 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
         if (isReplayedReceipt(m.signature?.value)) return false;
         if (sameShaPrefix(m.headSha, targetSha) && m.headSha.length === targetSha.length) return true;
         if (isAuditOnlyCommitRange(m.headSha, targetSha, absRoot)) return true;
-        if (!isMultiParent && m.treeSha && targetTreeSha && m.treeSha === targetTreeSha) return true;
+        if (!isMultiParent && m.treeSha && targetTreeSha && m.treeSha === targetTreeSha) {
+          if (!baseCommit) return true;
+          const recBase =
+            m.baseSha && m.baseSha !== EMPTY_TREE_SHA
+              ? m.baseSha
+              : m.headSha
+                ? (gitOutput(['merge-base', '--end-of-options', baseCommit, m.headSha], absRoot) || '').trim()
+                : '';
+          if (recBase && (recBase === baseCommit || computeContentTreeSha(recBase, absRoot) === computeContentTreeSha(baseCommit, absRoot))) {
+            return true;
+          }
+        }
         if (!isMultiParent && !effectiveBranch && verifySingleParentCleanSquash(m, targetSha, absRoot)) return true;
         if (!effectiveBranch && verifyTwoParentCleanMerge(m, targetSha, absRoot)) return true;
         return false;
@@ -647,6 +658,18 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
     if (p2Commit && (!preservesLedgerRecords(activeChain, readCommitChain(p2Commit, absRoot)) || !verifyAuditRecordsImmutability(p2Commit, targetSha, absRoot))) {
       return { valid: false, targetSha, branch, reason: 'Audit ledger continuity broken: records from merged branch were truncated or omitted.' };
     }
+  }
+  if (matched.metadata?.version && matched.metadata.version !== '0.1.0') {
+    const adrVer = verifyCommittedAdrDecisions({
+      baseCommit,
+      targetSha,
+      repoRoot: absRoot,
+      activeAllowedSigners,
+      hmacKey: key,
+      isHistorical: trust.isHistorical,
+      commitDateMs
+    });
+    if (!adrVer.valid) return { valid: false, targetSha, branch, reason: adrVer.reason };
   }
   return { valid: true, targetSha, receipt: matched.metadata, chainHash: matched.currentHash, chainHead: activeChain.chainHead };
 }

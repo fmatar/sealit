@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createTempGitRepo, git, withoutReceiptEnv } from '../helpers/test-harness.mjs';
-import { appendAuditRecord, verifyAuditChainContent } from '../../.agent/scripts/lib/ledger.mjs';
+import { appendAuditRecord, verifyAuditChainContent, verifyStandaloneRecordContent } from '../../.agent/scripts/lib/ledger.mjs';
 import { checkSpecDrift, createADR, decideADR } from '../../.agent/scripts/lib/drift.mjs';
 import { installFramework, runDoctor } from '../../.agent/scripts/lib/install.mjs';
 import { issueGateReceipt, verifyGateReceipt, writeActiveSession } from '../../.agent/scripts/lib/receipt.mjs';
@@ -70,7 +70,7 @@ describe('Phase 1: O2 Format Versioning, O5 SSHSIG Default & Hardware Key Warnin
     cleanups.push(cleanup);
 
     withoutReceiptEnv(() => {
-      process.env.SEALIT_RECEIPT_KEY = 'o2-version-test-secret-0123456789abcdef';
+      process.env.SEALIT_RECEIPT_KEY = 'o2-test-key';
       try {
         git(dir, 'checkout', '-q', '-b', 'feat/o2-ver', 'develop');
         fs.writeFileSync(path.join(dir, 'src.mjs'), 'export const x = 1;\n', 'utf8');
@@ -82,7 +82,22 @@ describe('Phase 1: O2 Format Versioning, O5 SSHSIG Default & Hardware Key Warnin
         const issued = issueGateReceipt({ repoRoot: dir });
         assert.equal(issued.success, true, issued.reason);
         assert.equal(issued.receipt.version, '0.2.0');
+        assert.equal(issued.auditRecord.version, '0.2.0');
         assert.equal(verifyGateReceipt({ headSha, branch: 'feat/o2-ver', repoRoot: dir }).valid, true);
+
+        // Known 0.1.0 receipt & record version continues to verify
+        const { dir: d010, cleanup: c010 } = createTempGitRepo();
+        cleanups.push(c010);
+        const { signature: _s0, chainHash: _c0, ...p0 } = issued.receipt;
+        const v010Payload = { ...p0, headSha: git(d010, 'rev-parse', 'HEAD').stdout.trim(), treeSha: computeContentTreeSha('HEAD', d010), branch: 'feat/o2-010', version: '0.1.0' };
+        appendAuditRecord({
+          event: 'STAGE_7_GATE_RECEIPT_SIGNED',
+          metadata: { ...v010Payload, signature: { alg: 'HMAC-SHA256', keyId: 'test', value: awaitImportCryptoHmac(v010Payload, process.env.SEALIT_RECEIPT_KEY) } },
+          repoRoot: d010
+        });
+        assert.equal(verifyGateReceipt({ headSha: v010Payload.headSha, branch: 'feat/o2-010', repoRoot: d010 }).valid, true);
+        assert.equal(verifyStandaloneRecordContent(JSON.stringify({ version: '9.9.9', id: 'x', timestamp: '2026-01-01T00:00:00Z', event: 'E', metadata: {}, recordHash: '0'.repeat(64) }), 'docs/audit/records/2026/01/x.json').valid, false);
+        assert.equal(verifyStandaloneRecordContent(JSON.stringify({ id: 'x', timestamp: '2026-01-01T00:00:00Z', event: 'E', metadata: {}, recordHash: '0'.repeat(64) }), 'docs/audit/records/2026/01/x.json').valid, false);
 
         // Forge a properly signed receipt with an unknown future version '9.9.9'
         const { dir: d2, cleanup: c2 } = createTempGitRepo();
@@ -259,7 +274,7 @@ describe('Phase 1: O2 Format Versioning, O5 SSHSIG Default & Hardware Key Warnin
 
         // Attack 2: Agent tries to sign with HMAC key when base branch enforces SSHSIG -> downgrade rejected!
         delete process.env.SEALIT_SIGNING_KEY;
-        process.env.SEALIT_RECEIPT_KEY = 'attacker-hmac-downgrade-key';
+        process.env.SEALIT_RECEIPT_KEY = 'hmac-down';
         fs.writeFileSync(adrPath, fs.readFileSync(adrPath, 'utf8').replace(/status:\s*accepted/g, 'status: pending_approval'), 'utf8');
         const downgradeAttempt = decideADR({
           adrId: created.id,
@@ -294,9 +309,139 @@ describe('Phase 1: O2 Format Versioning, O5 SSHSIG Default & Hardware Key Warnin
         fs.writeFileSync(adrPath, `${signedRaw}\nSneaky extra clause added by agent.\n`, 'utf8');
         const tamperedBodyDrift = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
         assert.equal(tamperedBodyDrift.passed, false, 'Modifying ADR body after approval must invalidate signature');
+
+        // Attack 4 (BLK-3): Revoking an SSH key on origin/develop immediately invalidates ADRs signed by that key even before branch rebase
+        const ssh2 = generateTempSshKeypair('sealit-ssh-rot-');
+        const branchTip = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+        git(dir, 'checkout', '-f', '-q', 'develop');
+        fs.writeFileSync(path.join(dir, '.agent/allowed_signers'), `@human2 namespaces="sealit-receipt" ${ssh2.pubKey}\n`, 'utf8');
+        git(dir, 'add', '.agent/allowed_signers');
+        git(dir, 'commit', '-qm', 'sec: rotate and revoke old key on develop');
+        git(dir, 'checkout', '-f', '-q', 'feat/o6-adr');
+        assert.equal(git(dir, 'rev-parse', 'HEAD').stdout.trim(), branchTip);
+        const afterRevoke = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
+        assert.equal(afterRevoke.passed, false, 'ADR signed by key revoked on develop tip must fail drift before rebase');
       } finally {
         if (prevSignKey === undefined) delete process.env.SEALIT_SIGNING_KEY;
         else process.env.SEALIT_SIGNING_KEY = prevSignKey;
+      }
+    });
+  });
+
+  it('BLK-1 & BLK-3: pre-install verifyGateReceipt validates committed HMAC ADRs, CI dummy-key gate honors verified keyId without local bypass, and per-record HMAC repos reject injected allowed_signers', async () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    await withoutReceiptEnv(async () => {
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'ci-hmac-adr', version: '1.0.0', type: 'module' }, null, 2) + '\n', 'utf8');
+      fs.writeFileSync(path.join(dir, 'PRODUCT.md'), '# v1\n', 'utf8');
+      await installFramework({ targetDir: dir, sourceRoot: REPO_ROOT, agents: ['claude'], hmac: true, yes: true });
+      const cfgPath = path.join(dir, '.agent/sealit-config.json');
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      cfg.archlens.enabled = false;
+      cfg.modules[0].commands = { lint: null, build: null, test: null, coverage: null, coverageFile: null, mutation: null };
+      cfg.modules[0].thresholds = { diffCoverage: null, mutationScore: null };
+      fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+      const realKey = fs.readFileSync(path.join(dir, '.agent/.receipt-key'), 'utf8').trim();
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-qm', 'chore: onboard hmac repo', '--no-verify');
+
+      // Author & HMAC-sign a new ADR on a feature branch, run gate, and commit Stage 7 receipt
+      git(dir, 'checkout', '-q', '-b', 'feat/ci-hmac-adr', 'develop');
+      fs.writeFileSync(path.join(dir, 'PRODUCT.md'), '# v2\n', 'utf8');
+      const adr = createADR({ title: 'Update product in HMAC repo', scope: 'product', files: ['PRODUCT.md'], repoRoot: dir });
+      assert.equal(decideADR({ adrId: adr.id, status: 'approve', reviewer: '@maint', reason: 'ok', repoRoot: dir }).success, true);
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-qm', 'docs: update product with HMAC-signed ADR', '--no-verify');
+      const codeHead = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      seedPassingSession(dir, 'feat/ci-hmac-adr', codeHead);
+      const issued = issueGateReceipt({ repoRoot: dir });
+      assert.equal(issued.success, true, issued.reason);
+      git(dir, 'add', 'docs/audit/records');
+      git(dir, 'commit', '-qm', 'chore(audit): seal receipt', '--no-verify');
+      const sealedHead = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+
+      // Merge into develop so develop has per-record Stage 7 receipt history
+      git(dir, 'checkout', '-q', 'develop');
+      git(dir, 'merge', '--no-ff', '-qm', 'Merge feat/ci-hmac-adr', 'feat/ci-hmac-adr');
+
+      // Simulate CI runner (no local .agent/.receipt-key file on disk!)
+      fs.rmSync(path.join(dir, '.agent/.receipt-key'), { force: true });
+
+      // 1. Pre-install CI verifier (holds real SEALIT_RECEIPT_KEY) validates both receipt AND committed ADR decision signature
+      process.env.SEALIT_RECEIPT_KEY = realKey;
+      try {
+        const preInstallVer = verifyGateReceipt({ headSha: sealedHead, branch: 'feat/ci-hmac-adr', baseBranch: 'develop~1', repoRoot: dir });
+        assert.equal(preInstallVer.valid, true, preInstallVer.reason);
+      } finally {
+        delete process.env.SEALIT_RECEIPT_KEY;
+      }
+
+      // 2. Key-isolated CI gate job (GITHUB_ACTIONS=true, SEALIT_RECEIPT_KEY=ci-dummy-test-key, no .receipt-key on disk) PASSES on the verified commit!
+      const prevGha = process.env.GITHUB_ACTIONS;
+      process.env.GITHUB_ACTIONS = 'true';
+      process.env['SEALIT_RECEIPT_KEY'] = 'ci-dummy-test-key';
+      try {
+        git(dir, 'checkout', '-q', 'feat/ci-hmac-adr');
+        const ciGate = runGate(dir, { noCache: true, baseBranch: 'develop~1' });
+        assert.equal(ciGate.passed, true, `CI key-isolated gate must pass for verified HMAC ADR: ${JSON.stringify(ciGate.drift)}`);
+
+        // Local workstation with .agent/.receipt-key on disk CANNOT bypass HMAC verification even if agent sets GITHUB_ACTIONS=true!
+        fs.writeFileSync(path.join(dir, '.agent/.receipt-key'), `${realKey}\n`, { mode: 0o600 });
+        const forgedAdrPath = path.join(dir, adr.file);
+        const origAdrRaw = fs.readFileSync(forgedAdrPath, 'utf8');
+        fs.writeFileSync(forgedAdrPath, origAdrRaw.replace(/decisionSig:\s*"[0-9a-f]{64}"/i, `decisionSig: "${'a'.repeat(64)}"`), 'utf8');
+        delete process.env.SEALIT_RECEIPT_KEY;
+        assert.equal(checkSpecDrift({ baseBranch: 'develop~1', repoRoot: dir }).passed, false, 'Forged HMAC sig must fail when local key exists');
+        fs.writeFileSync(forgedAdrPath, origAdrRaw, 'utf8');
+        fs.rmSync(path.join(dir, '.agent/.receipt-key'), { force: true });
+      } finally {
+        delete process.env.SEALIT_RECEIPT_KEY;
+        if (prevGha === undefined) delete process.env.GITHUB_ACTIONS;
+        else process.env.GITHUB_ACTIONS = prevGha;
+      }
+
+      // 3. Pre-install verifyGateReceipt FAILS CLOSED if a v0.2.0 branch forged an unsigned accepted ADR and manually signed a receipt!
+      git(dir, 'checkout', '-q', '-b', 'feat/forged-adr-receipt', 'develop');
+      fs.writeFileSync(path.join(dir, 'PRODUCT.md'), '# v3 forged\n', 'utf8');
+      const forged = createADR({ title: 'Forged ADR', scope: 'product', files: ['PRODUCT.md'], repoRoot: dir });
+      const fp = path.join(dir, forged.file);
+      fs.writeFileSync(fp, fs.readFileSync(fp, 'utf8').replace('status: pending_approval', 'status: accepted'), 'utf8');
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-qm', 'evil: unsigned accepted ADR', '--no-verify');
+      const evilHead = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      process.env.SEALIT_RECEIPT_KEY = realKey;
+      try {
+        seedPassingSession(dir, 'feat/forged-adr-receipt', evilHead);
+        assert.equal(issueGateReceipt({ repoRoot: dir }).success, true);
+        git(dir, 'add', 'docs/audit/records');
+        git(dir, 'commit', '-qm', 'evil: receipt over unsigned ADR', '--no-verify');
+        const evilSealed = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+        const evilVer = verifyGateReceipt({ headSha: evilSealed, branch: 'feat/forged-adr-receipt', baseBranch: 'develop', repoRoot: dir });
+        assert.equal(evilVer.valid, false, 'verifyGateReceipt must reject v0.2.0 commits containing unsigned accepted ADRs');
+      } finally {
+        delete process.env.SEALIT_RECEIPT_KEY;
+      }
+
+      // 4. BLK-3: On develop (which has per-record receipts in docs/audit/records/ and NO .receipt-key in env/disk),
+      // an attacker branch injecting .agent/allowed_signers + throwaway SSH key CANNOT self-approve an ADR!
+      const rogueSsh = generateTempSshKeypair('sealit-rogue-');
+      git(dir, 'checkout', '-q', '-b', 'feat/inject-signers', 'develop');
+      fs.writeFileSync(path.join(dir, '.agent/allowed_signers'), `@rogue namespaces="sealit-receipt" ${rogueSsh.pubKey}\n`, 'utf8');
+      const prevSign = process.env.SEALIT_SIGNING_KEY;
+      process.env.SEALIT_SIGNING_KEY = rogueSsh.keyPath;
+      try {
+        const rogueAdr = createADR({ title: 'Inject rogue signers', scope: 'architectural', files: ['.agent/allowed_signers'], repoRoot: dir });
+        const rogueDec = decideADR({ adrId: rogueAdr.id, status: 'approve', reviewer: '@rogue', reason: 'takeover', repoRoot: dir });
+        if (rogueDec.success) {
+          const rogueDrift = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
+          assert.equal(rogueDrift.passed, false, 'Injected allowed_signers must not be trusted when base has per-record receipts');
+        } else {
+          assert.equal(rogueDec.success, false);
+        }
+      } finally {
+        if (prevSign === undefined) delete process.env.SEALIT_SIGNING_KEY;
+        else process.env.SEALIT_SIGNING_KEY = prevSign;
       }
     });
   });

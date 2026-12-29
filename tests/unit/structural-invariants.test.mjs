@@ -200,6 +200,8 @@ describe('sealit v0.1.0 Structural & Governance Invariants', () => {
     assert.ok(beforePublish.indexOf('Pre-Install Receipt & Ledger Verification') > -1 && beforePublish.indexOf('Pre-Install Receipt & Ledger Verification') < beforePublish.indexOf('Install Dependencies'));
     assert.ok(beforePublish.indexOf('Restore Stryker Incremental Cache') > beforePublish.indexOf('Install Dependencies'));
     assert.ok(beforePublish.indexOf('Restore Stryker Incremental Cache') < beforePublish.indexOf('Verify Quality Gate'));
+    assert.match(beforePublish, /Verify Develop Push Gate Status/);
+    assert.match(beforePublish, /sealit-engine\.mjs test/);
 
     assert.match(publishJob, /needs: release/);
     assert.match(publishJob, /if:\s*needs\.release\.outputs\.npm_published == 'false' && needs\.release\.outputs\.is_private == 'false'/);

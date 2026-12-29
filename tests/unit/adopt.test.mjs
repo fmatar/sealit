@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createTempGitRepo, git, withoutReceiptEnv } from '../helpers/test-harness.mjs';
 import { importForkPullRequest, upgradeFramework } from '../../.agent/scripts/lib/adopt.mjs';
@@ -178,6 +179,46 @@ describe('Ring 2: lib/adopt.mjs — Fork PR Import (O7), Upgrade (U1), and Start
       assert.equal(begun.success, true);
       const drift = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
       assert.equal(drift.passed, true, `Seeded ADR-001 must govern 4-ring policy on first adoption: ${JSON.stringify(drift)}`);
+
+      // B3: Default SSHSIG mode (homeDir has .ssh/id_ed25519 + .pub, NO --hmac, NO pre-set user.signingkey or SEALIT_SIGNING_KEY) ALSO seeds & SSHSIG-signs ADR-001!
+      const sshRepo = createTempGitRepo();
+      const sshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-u2-ssh-'));
+      cleanups.push(sshRepo.cleanup, () => fs.rmSync(sshHome, { recursive: true, force: true }));
+      fs.mkdirSync(path.join(sshHome, '.ssh'), { recursive: true });
+      execFileSync('ssh-keygen', ['-t', 'ed25519', '-N', '', '-f', path.join(sshHome, '.ssh/id_ed25519'), '-q']);
+      const emptyGitCfg = path.join(sshHome, 'empty-gitconfig');
+      fs.writeFileSync(emptyGitCfg, '[user]\n\tname = Dev\n\temail = dev@example.com\n', 'utf8');
+      fs.mkdirSync(path.join(sshRepo.dir, 'src/domain'), { recursive: true });
+      fs.writeFileSync(path.join(sshRepo.dir, 'src/domain/order.mjs'), 'export const order = 1;\n', 'utf8');
+      fs.writeFileSync(path.join(sshRepo.dir, 'package.json'), JSON.stringify({ name: 'ssh-4ring', version: '1.0.0', type: 'module' }, null, 2) + '\n', 'utf8');
+      gitOk(sshRepo.dir, 'add', '-A');
+      gitOk(sshRepo.dir, 'commit', '-qm', 'chore: initial ssh 4-ring app');
+
+      const prevSign = process.env.SEALIT_SIGNING_KEY;
+      const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+      const prevNoSys = process.env.GIT_CONFIG_NOSYSTEM;
+      delete process.env.SEALIT_SIGNING_KEY;
+      process.env.GIT_CONFIG_GLOBAL = emptyGitCfg;
+      process.env.GIT_CONFIG_NOSYSTEM = '1';
+      try {
+        const sshInit = await installFramework({ targetDir: sshRepo.dir, sourceRoot: REPO_ROOT, agents: ['claude'], homeDir: sshHome, yes: true });
+        assert.equal(sshInit.success, true);
+        assert.equal(sshInit.allowedSignersCreated, true);
+        assert.equal(sshInit.seededAdr, 'ADR-001', 'Default SSHSIG init must seed & sign ADR-001 using discovered SSH key');
+        const sshAdr1 = listADRs(sshRepo.dir).find((a) => a.id === 'ADR-001');
+        assert.equal(sshAdr1?.status, 'accepted');
+        assert.equal(sshAdr1?.decisionAlg, 'SSHSIG');
+        const sshBegun = await runCLI(['begin', '--title', 'adopt ssh', '--type', 'chore', '--checkout'], null, sshRepo.dir, { isTTY: false });
+        assert.equal(sshBegun.success, true);
+        assert.equal(checkSpecDrift({ baseBranch: 'develop', repoRoot: sshRepo.dir }).passed, true);
+      } finally {
+        if (prevSign === undefined) delete process.env.SEALIT_SIGNING_KEY;
+        else process.env.SEALIT_SIGNING_KEY = prevSign;
+        if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+        else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+        if (prevNoSys === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+        else process.env.GIT_CONFIG_NOSYSTEM = prevNoSys;
+      }
     });
   });
 });

@@ -311,7 +311,7 @@ export function appendAuditRecord({ event, metadata = {}, repoRoot = '.' } = {})
 
     const timestamp = new Date().toISOString();
     const currentHash = calculateRecordHash({ index, timestamp, event, metadata, previousHash });
-    const record = { index, timestamp, event, metadata, previousHash, currentHash };
+    const record = { version: CURRENT_RECORD_VERSION, index, timestamp, event, metadata, previousHash, currentHash };
     fs.appendFileSync(auditPath, `${separator}${JSON.stringify(record)}\n`, 'utf8');
     return { success: true, record, auditPath };
   });
@@ -614,6 +614,15 @@ export function checkpointAuditChain({ keep = 50, write = false, repoRoot = '.' 
   const execute = () => {
     const current = verifyAuditChain(absRoot);
     if (!current.valid) return { success: false, error: `Audit ledger corrupted: ${current.error}` };
+    if (usesPerRecordAuditStore(absRoot)) {
+      return {
+        success: true,
+        needed: false,
+        written: false,
+        recordsCount: current.recordsCount,
+        message: `Repository uses per-record audit storage ('${AUDIT_RECORDS_DIR}/'); JSONL epoch checkpointing is not needed.`
+      };
+    }
     if (current.recordsCount <= keepCount || current.recordsCount === 0) {
       return {
         success: true,
@@ -726,8 +735,6 @@ export function migrateAuditChainToRecords({ write = false, force = false, baseB
         writeFileAtomic(absArchive, archivedContent);
         writeFileAtomic(auditPath, frozenContent);
       }
-    } else if (hasLedgerFile && jsonlChain.recordsCount === 0 && write) {
-      fs.rmSync(auditPath, { force: true });
     }
 
     if (write) {

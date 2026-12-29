@@ -196,7 +196,7 @@ export function createADR({
   return { success: true, id: resolvedId, title: cleanTitle, scope: normScope, status: 'pending_approval', ticket: normTicket, files: fileList, file: relFile };
 }
 
-export function decideADR({ adrId, status, action, reviewer = '@reviewer', reason = '', files = null, repoRoot = '.' } = {}) {
+export function decideADR({ adrId, status, action, reviewer = '@reviewer', reason = '', files = null, sshKeyPath = null, repoRoot = '.' } = {}) {
   const targetId = normalizeCanonicalAdrId(adrId);
   if (!targetId) return { success: false, error: 'Missing --id for ADR decision.' };
 
@@ -294,7 +294,7 @@ export function decideADR({ adrId, status, action, reviewer = '@reviewer', reaso
       decidedAt: now,
       bodySha256
     },
-    { repoRoot }
+    { repoRoot, sshKeyPathOverride: sshKeyPath }
   );
   if (!sigRes.success) return { success: false, error: sigRes.error };
 
@@ -574,7 +574,13 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
     if (sha) { tipCommit = sha; break; }
   }
   const headForTipCheck = cs.headSha || (gitOutput(['rev-parse', '--verify', '-q', 'HEAD^{commit}'], repoRoot) || '').trim();
-  const isHistoricalHead = Boolean(tipCommit && headForTipCheck && gitExec(['merge-base', '--is-ancestor', '--end-of-options', headForTipCheck, tipCommit], repoRoot).status === 0);
+  const isHistoricalHead = Boolean(
+    fromCommit &&
+      tipCommit &&
+      headForTipCheck &&
+      headForTipCheck !== mergeBase &&
+      gitExec(['merge-base', '--is-ancestor', '--end-of-options', headForTipCheck, tipCommit], repoRoot).status === 0
+  );
   if (tipCommit && tipCommit !== mergeBase && !isHistoricalHead) {
     const tipAdrPaths = listTree(tipCommit, 'docs/adr', repoRoot).filter((f) => ADR_PATH_RE.test(f));
     const tipBlobs = tipAdrPaths.length > 0 ? readBlobs(tipAdrPaths.map((f) => `${tipCommit}:${f}`), repoRoot) : new Map();
@@ -613,9 +619,10 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
     return false;
   });
 
+  const adrVerifyBase = !isHistoricalHead && tipCommit ? tipCommit : mergeBase;
   const unsignedAdrs = relevantAdrs.filter((a) => {
     if (a.status !== 'accepted' || !diffAdrFiles.has(a.file)) return false;
-    return !verifyAdrDecisionSignature(a, { repoRoot, baseSha: mergeBase, headSha: fromCommit ? cs.headSha : null }).valid;
+    return !verifyAdrDecisionSignature(a, { repoRoot, baseSha: adrVerifyBase, headSha: fromCommit ? cs.headSha : null }).valid;
   });
   const unsignedSet = new Set(unsignedAdrs.map((a) => a.file));
   const blockingAdrs = [
