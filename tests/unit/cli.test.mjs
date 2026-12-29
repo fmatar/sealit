@@ -177,7 +177,7 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       assert.match(docFmt, /Sealit Doctor:/);
       assert.match(docFmt, /Gitignore\s*:\s*Missing \d+:/);
       assert.match(formatCLIResult('status', await runCLI(['status'], null, dir)), /Branch:.*\(advisory: includes uncommitted changes\)/);
-      assert.match(formatCLIResult('drift', driftPass), /Spec drift verified.*ADR-001.*\(advisory: includes uncommitted changes\)/i);
+      assert.match(formatCLIResult('drift', driftPass), new RegExp(`Spec drift verified.*${adrCreated.adr.id}.*\\(advisory: includes uncommitted changes\\)`, 'i'));
       assert.match(formatCLIResult('adr', await runCLI(['adr', 'list'], null, dir)), /ADRs/);
       assert.match(formatCLIResult('coverage', covRes), /root:.*\(advisory: includes uncommitted changes\)/);
       assert.equal((await runCLI(['guard', 'pre-push'], null, dir, { isTTY: false, readStdinFn: () => { throw new Error('EIO'); } })).success, false);

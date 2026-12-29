@@ -4,8 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileExists, resolveGitToplevel, resolveInsideRepo, runConfiguredCommand } from './lib/git.mjs';
 import { ENGINE_OWNER_NAMES, addExemption, listExemptions, loadConfig, validateConfigFile } from './lib/config.mjs';
-import { checkpointAuditChain, issueGateReceipt, mergeAuditChainFiles, readActiveSession, reindexAuditChain, verifyAuditChain, verifyGateReceipt } from './lib/receipt.mjs';
-import { checkArchRings, checkSpecDrift, createADR, decideADR, listADRs } from './lib/drift.mjs';
+import { checkpointAuditChain, issueGateReceipt, mergeAuditChainFiles, migrateAuditChainToRecords, readActiveSession, reindexAuditChain, verifyAuditChain, verifyGateReceipt } from './lib/receipt.mjs';
+import { buildProductAdrIndexMarkdown, checkArchRings, checkSpecDrift, createADR, decideADR, listADRs, syncProductAdrIndex } from './lib/drift.mjs';
 import { measureModuleCoverage, measureModuleMutation, resolveAffectedTests, runGate } from './lib/measure.mjs';
 import {
   applyBranchProtection, beginSession, buildPrSummary, buildReviewPlan, commitAndVerifyAuditReceipt,
@@ -228,13 +228,22 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
         result.adrs = listADRs(repoRoot);
         return result;
       }
+      if (sub === 'index') {
+        const p = parseFlags(subArgs, { bools: ['--write'] });
+        if (p.error) return failInvalid(result, p.error, p.exitCode);
+        const idxRes = p.flags['--write'] ? syncProductAdrIndex(repoRoot) : { updated: false, markdown: buildProductAdrIndexMarkdown(repoRoot) };
+        result.adrIndex = idxRes.markdown;
+        result.updated = idxRes.updated;
+        return result;
+      }
       if (sub === 'create') {
         const p = parseFlags(subArgs, {
-          values: ['--title', '--scope', '--ticket', '--supersedes', '--files', '--context', '--decision', '--consequences']
+          values: ['--id', '--title', '--scope', '--ticket', '--supersedes', '--files', '--context', '--decision', '--consequences']
         });
         if (p.error) return failInvalid(result, p.error, p.exitCode);
         try {
           result.adr = createADR({
+            id: p.flags['--id'] || null,
             title: p.flags['--title'],
             scope: p.flags['--scope'] || 'technical',
             ticket: p.flags['--ticket'] || null,
@@ -266,7 +275,7 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
         if (!decided.success) result.error = decided.error;
         return result;
       }
-      return failInvalid(result, `Unknown adr subcommand '${sub}'. Expected 'create', 'list', or 'decide'.`);
+      return failInvalid(result, `Unknown adr subcommand '${sub}'. Expected 'create', 'list', 'decide', or 'index'.`);
     }
 
     case 'test': {
@@ -464,6 +473,19 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
           if (!cp.success) result.error = cp.error;
           return result;
         }
+        if (sub === 'migrate') {
+          const p = parseFlags(subArgs, { bools: ['--write', '--force'], values: ['--base'] });
+          if (p.error) return failInvalid(result, p.error, p.exitCode);
+          const mig = migrateAuditChainToRecords({
+            write: Boolean(p.flags['--write']),
+            force: Boolean(p.flags['--force']),
+            baseBranch: p.flags['--base'] || null,
+            repoRoot
+          });
+          result.command = 'audit'; result.audit = mig; result.success = mig.success;
+          if (!mig.success) result.error = mig.error;
+          return result;
+        }
         if (sub === 'merge-driver') {
           const p = parseFlags(subArgs, {});
           if (p.error) return failInvalid(result, p.error, p.exitCode);
@@ -474,7 +496,7 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
           return result;
         }
         if (sub !== 'verify') {
-          return failInvalid(result, `Unknown audit subcommand '${cmdArgs[0]}'. Expected 'verify', 'reindex', 'checkpoint', or 'merge-driver'.`);
+          return failInvalid(result, `Unknown audit subcommand '${cmdArgs[0]}'. Expected 'verify', 'reindex', 'checkpoint', 'migrate', or 'merge-driver'.`);
         }
       }
       const subArgs = rawCmd === 'audit' && cmdArgs[0]?.toLowerCase() === 'verify' ? cmdArgs.slice(1) : cmdArgs;
@@ -565,7 +587,7 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
     }
 
     case 'protect': {
-      const p = parseFlags(cmdArgs, { bools: ['--no-admins'], values: ['--approvals'] });
+      const p = parseFlags(cmdArgs, { bools: ['--no-admins', '--strict'], values: ['--approvals'] });
       if (p.error) return failInvalid(result, p.error, p.exitCode);
       if (p.flags['--approvals'] !== undefined && !/^\d+$/.test(String(p.flags['--approvals']).trim())) {
         return failInvalid(result, `Invalid --approvals '${p.flags['--approvals']}': expected non-negative integer.`, 2);
@@ -575,6 +597,7 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
         branches,
         enforceAdmins: !p.flags['--no-admins'],
         requiredApprovals: Number(p.flags['--approvals'] || 0),
+        strict: Boolean(p.flags['--strict']),
         repoRoot
       });
       result.protect = prot;

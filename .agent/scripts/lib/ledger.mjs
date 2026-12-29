@@ -2,10 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  AUDIT_RECORD_FILE_RE,
   assertNoSymlinkAncestors,
   fileExists,
   gitOutput,
+  listTree,
   readBlobs,
+  readFileSafe,
   resolveEffectiveDiffBase,
   resolveGitCommonRepoRoot,
   resolveInsideRepo,
@@ -15,6 +18,7 @@ import {
 
 export const AUDIT_LEDGER_FILE = 'docs/AUDIT_CHAIN.jsonl';
 export const AUDIT_ARCHIVE_DIR = 'docs/audit-archive';
+export const AUDIT_RECORDS_DIR = 'docs/audit/records';
 export const GENESIS_HASH = '0000000000000000000000000000000000000000000000000000000000000000';
 export const CURRENT_RECORD_VERSION = '0.2.0';
 export const SUPPORTED_RECORD_VERSIONS = Object.freeze(new Set(['0.1.0', '0.2.0']));
@@ -22,6 +26,36 @@ export const SUPPORTED_RECORD_VERSIONS = Object.freeze(new Set(['0.1.0', '0.2.0'
 export function isSupportedRecordVersion(ver, { allowLegacyUnversioned = false } = {}) {
   if (ver === undefined && allowLegacyUnversioned) return true;
   return typeof ver === 'string' && SUPPORTED_RECORD_VERSIONS.has(ver);
+}
+
+export function calculateStandaloneRecordHash({ version, id, timestamp, event, metadata }) {
+  return crypto.createHash('sha256').update(canonicalJSON({ version, id, timestamp, event, metadata }), 'utf8').digest('hex');
+}
+
+export function verifyStandaloneRecordContent(rawContent = '', relFile = '') {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(rawContent || ''));
+  } catch (err) {
+    return { valid: false, error: `Malformed JSON in audit record '${relFile}': ${err.message}` };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { valid: false, error: `Malformed audit record '${relFile}': expected JSON object.` };
+  }
+  if (!isSupportedRecordVersion(parsed.version, { allowLegacyUnversioned: false })) {
+    return { valid: false, error: `Unsupported audit record format version '${parsed.version}' in '${relFile}'.` };
+  }
+  if (typeof parsed.id !== 'string' || !parsed.id.trim() || typeof parsed.timestamp !== 'string' || !parsed.timestamp.trim() || typeof parsed.event !== 'string' || !parsed.event.trim()) {
+    return { valid: false, error: `Audit record '${relFile}' is missing required id, timestamp, or event.` };
+  }
+  if (!parsed.metadata || typeof parsed.metadata !== 'object' || Array.isArray(parsed.metadata)) {
+    return { valid: false, error: `Audit record '${relFile}' has invalid metadata object.` };
+  }
+  const expectedHash = calculateStandaloneRecordHash(parsed);
+  if (parsed.recordHash !== expectedHash) {
+    return { valid: false, error: `SHA-256 tampering detected in audit record '${relFile}'.` };
+  }
+  return { valid: true, record: { ...parsed, currentHash: parsed.recordHash, _fromRecordsDir: true, _relFile: relFile } };
 }
 
 export function canonicalJSON(value) {
@@ -94,7 +128,110 @@ export function verifyAuditChainContent(rawContent = '') {
     records.push(parsed);
   }
 
+  if (records[0]?.event === 'EPOCH_CHECKPOINT' && records[0]?.metadata?.frozen === true && records.length > 1) {
+    return {
+      valid: false,
+      errorIndex: 1,
+      error: `Frozen audit ledger '${AUDIT_LEDGER_FILE}' cannot accept new JSONL records; write to '${AUDIT_RECORDS_DIR}/' instead.`,
+      recordsCount: lines.length,
+      gateReceiptsCount
+    };
+  }
+
   return { valid: true, recordsCount: records.length, gateReceiptsCount, chainHead: expectedPrevHash, merkleRoot: expectedPrevHash, records, message: `Audit chain verified (${records.length} records, ${gateReceiptsCount} signed gate receipts).` };
+}
+
+function readDiskAuditRecords(absRoot) {
+  const dirAbs = path.join(absRoot, AUDIT_RECORDS_DIR);
+  if (!fileExists(dirAbs)) return { present: false, valid: true, records: [], gateReceiptsCount: 0 };
+  assertNoSymlinkAncestors(absRoot, dirAbs);
+  if (fs.lstatSync(dirAbs).isSymbolicLink()) {
+    return { present: true, valid: false, error: `Refusing symlink at '${AUDIT_RECORDS_DIR}'.`, records: [], gateReceiptsCount: 0 };
+  }
+  const relFiles = [];
+  const walk = (cur) => {
+    for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
+      const full = path.join(cur, ent.name);
+      const rel = path.relative(absRoot, full).replace(/\\/g, '/');
+      if (ent.isSymbolicLink()) throw new Error(`Refusing symlinked audit record '${rel}'.`);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.name !== '.gitkeep') relFiles.push(rel);
+    }
+  };
+  try { walk(dirAbs); } catch (err) { return { present: true, valid: false, error: err.message, records: [], gateReceiptsCount: 0 }; }
+  relFiles.sort();
+  const records = [];
+  let gateReceiptsCount = 0;
+  for (const rel of relFiles) {
+    if (!AUDIT_RECORD_FILE_RE.test(rel)) {
+      return { present: true, valid: false, error: `Invalid file path '${rel}' inside '${AUDIT_RECORDS_DIR}'.`, records: [], gateReceiptsCount: 0 };
+    }
+    const ver = verifyStandaloneRecordContent(fs.readFileSync(path.join(absRoot, rel), 'utf8'), rel);
+    if (!ver.valid) return { present: true, valid: false, error: ver.error, records: [], gateReceiptsCount: 0 };
+    if (ver.record.event === 'STAGE_7_GATE_RECEIPT_SIGNED' || ver.record.event === 'GATE_RECEIPT_ISSUED') gateReceiptsCount++;
+    records.push(ver.record);
+  }
+  records.sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)) || String(a.id).localeCompare(String(b.id)));
+  return { present: relFiles.length > 0 || fileExists(path.join(dirAbs, '.gitkeep')), valid: true, records, gateReceiptsCount };
+}
+
+export function readCommitAuditState(commitSha, repoRoot = '.') {
+  if (!commitSha) return { present: false, valid: true, records: [], recordsCount: 0, gateReceiptsCount: 0, chainHead: GENESIS_HASH, jsonlChain: { present: false, valid: true, records: [], recordsCount: 0, gateReceiptsCount: 0, chainHead: GENESIS_HASH } };
+  const absRoot = path.resolve(repoRoot);
+  const treeRecFiles = listTree(commitSha, AUDIT_RECORDS_DIR, absRoot).filter((f) => f !== `${AUDIT_RECORDS_DIR}/.gitkeep`);
+  for (const rel of treeRecFiles) {
+    if (!AUDIT_RECORD_FILE_RE.test(rel)) {
+      return { present: true, valid: false, error: `Invalid file path '${rel}' inside '${AUDIT_RECORDS_DIR}'.`, records: [], recordsCount: 0, gateReceiptsCount: 0, chainHead: GENESIS_HASH };
+    }
+  }
+  const specs = [`${commitSha}:${AUDIT_LEDGER_FILE}`, ...treeRecFiles.map((f) => `${commitSha}:${f}`)];
+  const blobs = readBlobs(specs, absRoot);
+  const rawJsonl = blobs.get(`${commitSha}:${AUDIT_LEDGER_FILE}`);
+  const jsonlChain = rawJsonl === null || rawJsonl === undefined
+    ? { present: false, valid: true, records: [], recordsCount: 0, gateReceiptsCount: 0, chainHead: GENESIS_HASH }
+    : { present: true, ...verifyAuditChainContent(rawJsonl) };
+  if (!jsonlChain.valid) return { ...jsonlChain, jsonlChain };
+
+  const dirRecords = [];
+  let dirReceipts = 0;
+  for (const rel of treeRecFiles) {
+    const rawRec = blobs.get(`${commitSha}:${rel}`);
+    if (rawRec === null || rawRec === undefined) {
+      return { present: true, valid: false, error: `Unreadable audit record blob '${rel}' at ${commitSha}.`, records: [], recordsCount: 0, gateReceiptsCount: 0, chainHead: GENESIS_HASH };
+    }
+    const ver = verifyStandaloneRecordContent(rawRec, rel);
+    if (!ver.valid) return { present: true, valid: false, error: ver.error, records: [], recordsCount: 0, gateReceiptsCount: 0, chainHead: GENESIS_HASH };
+    if (ver.record.event === 'STAGE_7_GATE_RECEIPT_SIGNED' || ver.record.event === 'GATE_RECEIPT_ISSUED') dirReceipts++;
+    dirRecords.push(ver.record);
+  }
+  dirRecords.sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)) || String(a.id).localeCompare(String(b.id)));
+  const combined = [...(jsonlChain.records || []), ...dirRecords];
+  return {
+    present: jsonlChain.present || treeRecFiles.length > 0,
+    valid: true,
+    records: combined,
+    recordsCount: combined.length,
+    gateReceiptsCount: (jsonlChain.gateReceiptsCount || 0) + dirReceipts,
+    chainHead: jsonlChain.chainHead || GENESIS_HASH,
+    jsonlChain,
+    recordFilesSet: new Set(treeRecFiles)
+  };
+}
+
+export function usesPerRecordAuditStore(repoRoot = '.') {
+  const absRoot = path.resolve(repoRoot);
+  const ledgerPath = path.join(absRoot, AUDIT_LEDGER_FILE);
+  if (fileExists(ledgerPath)) {
+    const firstLine = (readFileSafe(ledgerPath) || '').trim().split(/\r?\n/)[0] || '';
+    if (!firstLine) return fileExists(path.join(absRoot, AUDIT_RECORDS_DIR));
+    try {
+      const parsed = JSON.parse(firstLine);
+      return Boolean(parsed?.event === 'EPOCH_CHECKPOINT' && parsed?.metadata?.frozen === true);
+    } catch {
+      return false;
+    }
+  }
+  return fileExists(path.join(absRoot, AUDIT_RECORDS_DIR));
 }
 
 export function verifyAuditChain(repoRoot = '.') {
@@ -105,16 +242,49 @@ export function verifyAuditChain(repoRoot = '.') {
   } catch (err) {
     return { valid: false, errorIndex: 0, error: err.message, recordsCount: 0, gateReceiptsCount: 0 };
   }
-  if (!fileExists(auditPath)) {
-    return verifyAuditChainContent('');
+  const jsonlRes = fileExists(auditPath) ? verifyAuditChainContent(fs.readFileSync(auditPath, 'utf8')) : verifyAuditChainContent('');
+  if (!jsonlRes.valid) return jsonlRes;
+  const dirRes = readDiskAuditRecords(absRoot);
+  if (!dirRes.valid) {
+    return { valid: false, errorIndex: 0, error: dirRes.error, recordsCount: jsonlRes.recordsCount, gateReceiptsCount: jsonlRes.gateReceiptsCount };
   }
-  return verifyAuditChainContent(fs.readFileSync(auditPath, 'utf8'));
+  if (!dirRes.present || dirRes.records.length === 0) return jsonlRes;
+  const records = [...jsonlRes.records, ...dirRes.records];
+  const gateReceiptsCount = jsonlRes.gateReceiptsCount + dirRes.gateReceiptsCount;
+  return {
+    valid: true,
+    recordsCount: records.length,
+    gateReceiptsCount,
+    chainHead: jsonlRes.chainHead,
+    merkleRoot: jsonlRes.merkleRoot,
+    records,
+    message: `Audit store verified (${records.length} records, ${gateReceiptsCount} signed gate receipts).`
+  };
 }
 
 export function appendAuditRecord({ event, metadata = {}, repoRoot = '.' } = {}) {
   const absRoot = path.resolve(repoRoot);
   const lockPath = path.join(resolveGitCommonRepoRoot(absRoot), '.agent', '.audit-chain.lock');
   return withFileLock(lockPath, () => {
+    if (usesPerRecordAuditStore(absRoot)) {
+      const timestamp = new Date().toISOString();
+      const yyyy = timestamp.slice(0, 4);
+      const mm = timestamp.slice(5, 7);
+      const compactTs = timestamp.replace(/[-:.]/g, '');
+      const slug = String(event || 'event').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'event';
+      const nonce = crypto.randomBytes(4).toString('hex');
+      const shortDigest = crypto.createHash('sha256').update(`${timestamp}\0${event}\0${nonce}\0${canonicalJSON(metadata)}`, 'utf8').digest('hex').slice(0, 8);
+      const id = `${compactTs}-${slug}-${shortDigest}`;
+      const version = CURRENT_RECORD_VERSION;
+      const recordHash = calculateStandaloneRecordHash({ version, id, timestamp, event, metadata });
+      const relPath = `${AUDIT_RECORDS_DIR}/${yyyy}/${mm}/${id}.json`;
+      const absPath = resolveInsideRepo(absRoot, relPath);
+      assertNoSymlinkAncestors(absRoot, path.dirname(absPath));
+      const fileRecord = { version, id, timestamp, event, metadata, recordHash };
+      writeFileAtomic(absPath, `${JSON.stringify(fileRecord, null, 2)}\n`);
+      return { success: true, storage: 'records', record: { ...fileRecord, currentHash: recordHash }, auditPath: absPath, relAuditPath: relPath };
+    }
+
     const auditPath = assertSafeAuditPath(absRoot);
     fs.mkdirSync(path.dirname(auditPath), { recursive: true });
 
@@ -499,6 +669,83 @@ export function checkpointAuditChain({ keep = 50, write = false, repoRoot = '.' 
       message: write
         ? `Checkpointed ${archived.length} record(s) to '${archivedFile}' (${verified.recordsCount} active record(s) remaining).`
         : `Dry-run: would archive ${archived.length} record(s) to '${archivedFile}' and keep ${retained.length} record(s) (pass --write to apply).`
+    };
+  };
+
+  if (write) {
+    const lockPath = path.join(resolveGitCommonRepoRoot(absRoot), '.agent', '.audit-chain.lock');
+    return withFileLock(lockPath, execute);
+  }
+  return execute();
+}
+
+export function migrateAuditChainToRecords({ write = false, force = false, baseBranch = null, repoRoot = '.' } = {}) {
+  const absRoot = path.resolve(repoRoot);
+  if (!force) {
+    const effBase = resolveEffectiveDiffBase(baseBranch, absRoot);
+    for (const cand of [`origin/${effBase}`, effBase]) {
+      const sha = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${cand}^{commit}`], absRoot) || '').trim();
+      if (!sha) continue;
+      const baseLedgerLib = readBlobs([`${sha}:.agent/scripts/lib/ledger.mjs`], absRoot).get(`${sha}:.agent/scripts/lib/ledger.mjs`);
+      if (typeof baseLedgerLib === 'string' && !baseLedgerLib.includes('docs/audit/records')) {
+        return {
+          success: false,
+          error: `Refusing audit migrate: base branch '${effBase}' still runs a pre-v0.2.0 verifier without '${AUDIT_RECORDS_DIR}' support. Merge the upgraded engine first (or pass --force).`
+        };
+      }
+      break;
+    }
+  }
+
+  const execute = () => {
+    const current = verifyAuditChain(absRoot);
+    if (!current.valid) return { success: false, error: `Audit ledger corrupted: ${current.error}` };
+    const auditPath = assertSafeAuditPath(absRoot);
+    const hasLedgerFile = fileExists(auditPath);
+    const jsonlChain = hasLedgerFile ? verifyAuditChainContent(fs.readFileSync(auditPath, 'utf8')) : verifyAuditChainContent('');
+    const alreadyFrozen = Boolean(jsonlChain.records?.[0]?.event === 'EPOCH_CHECKPOINT' && jsonlChain.records[0].metadata?.frozen === true && jsonlChain.recordsCount === 1);
+
+    let archivedFile = null;
+    let archivedRecordsCount = 0;
+    if (hasLedgerFile && jsonlChain.recordsCount > 0 && !alreadyFrozen) {
+      const archived = jsonlChain.records;
+      archivedRecordsCount = archived.length;
+      const archivedContent = serializeAuditRecords(archived);
+      const archivedRootHash = archived[archived.length - 1].currentHash;
+      const archivedChainSha256 = crypto.createHash('sha256').update(archivedContent, 'utf8').digest('hex');
+      const archivedGateReceiptsCount = archived.filter((r) => r.event === 'STAGE_7_GATE_RECEIPT_SIGNED' || r.event === 'GATE_RECEIPT_ISSUED').length;
+      const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15).replace('T', '-');
+      archivedFile = `${AUDIT_ARCHIVE_DIR}/AUDIT_CHAIN-${stamp}-${archivedRootHash.slice(0, 8)}.jsonl`;
+      const cpMeta = { archivedFile, archivedRecordsCount, archivedGateReceiptsCount, archivedRootHash, archivedChainSha256, frozen: true };
+      const cpTs = new Date().toISOString();
+      const cpHash = calculateRecordHash({ index: 0, timestamp: cpTs, event: 'EPOCH_CHECKPOINT', metadata: cpMeta, previousHash: GENESIS_HASH });
+      const frozenContent = serializeAuditRecords([{ index: 0, timestamp: cpTs, event: 'EPOCH_CHECKPOINT', metadata: cpMeta, previousHash: GENESIS_HASH, currentHash: cpHash }]);
+      if (write) {
+        const absArchive = resolveInsideRepo(absRoot, archivedFile);
+        assertNoSymlinkAncestors(absRoot, path.dirname(absArchive));
+        writeFileAtomic(absArchive, archivedContent);
+        writeFileAtomic(auditPath, frozenContent);
+      }
+    } else if (hasLedgerFile && jsonlChain.recordsCount === 0 && write) {
+      fs.rmSync(auditPath, { force: true });
+    }
+
+    if (write) {
+      const keepFile = resolveInsideRepo(absRoot, `${AUDIT_RECORDS_DIR}/.gitkeep`);
+      assertNoSymlinkAncestors(absRoot, path.dirname(keepFile));
+      if (!fileExists(keepFile)) writeFileAtomic(keepFile, '');
+    }
+
+    return {
+      success: true,
+      written: Boolean(write),
+      alreadyFrozen,
+      archivedFile,
+      archivedRecordsCount,
+      recordsDir: AUDIT_RECORDS_DIR,
+      message: write
+        ? `Migrated audit storage to '${AUDIT_RECORDS_DIR}/'${archivedFile ? ` (froze ${archivedRecordsCount} legacy record(s) into '${archivedFile}')` : ''}.`
+        : `Dry-run: would migrate audit storage to '${AUDIT_RECORDS_DIR}/'${archivedRecordsCount ? ` and freeze ${archivedRecordsCount} legacy record(s)` : ''} (pass --write to apply).`
     };
   };
 

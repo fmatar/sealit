@@ -8,6 +8,7 @@ import {
   listADRs,
   createADR,
   decideADR,
+  syncProductAdrIndex,
   computeAlignmentHashes,
   checkSpecDrift,
   checkArchRings
@@ -51,15 +52,15 @@ describe('Ring 1: lib/drift.mjs', () => {
       repoRoot: dir
     });
     assert.equal(created.success, true);
-    assert.equal(created.id, 'ADR-001');
+    assert.match(created.id, /^ADR-\d{8}-[0-9a-f]{6}$/);
 
     const pendingCheck = checkSpecDrift({ ticketId: '77', repoRoot: dir });
     assert.equal(pendingCheck.passed, false);
-    assert.deepEqual(pendingCheck.blockingADRs, ['ADR-001']);
+    assert.deepEqual(pendingCheck.blockingADRs, [created.id]);
 
-    // Approve ADR -> drift check passes
+    // Approve ADR -> drift check passes (PRODUCT.md index is synced on demand via syncProductAdrIndex)
     const approved = decideADR({
-      adrId: 'ADR-001',
+      adrId: created.id,
       status: 'approve',
       reviewer: '@architect',
       reason: 'Aligned with product scope',
@@ -70,7 +71,12 @@ describe('Ring 1: lib/drift.mjs', () => {
 
     const passedCheck = checkSpecDrift({ ticketId: '77', repoRoot: dir });
     assert.equal(passedCheck.passed, true);
-    assert.deepEqual(passedCheck.linkedADRs, ['ADR-001']);
+    assert.deepEqual(passedCheck.linkedADRs, [created.id]);
+    const idxDry = syncProductAdrIndex({ repoRoot: dir, write: false });
+    assert.equal(idxDry.changed, true);
+    const idxWritten = syncProductAdrIndex({ repoRoot: dir, write: true });
+    assert.equal(idxWritten.written, true);
+    assert.match(fs.readFileSync(path.join(dir, 'PRODUCT.md'), 'utf8'), new RegExp(created.id));
 
     // Manual ADR authored from template with ticketId: and CRLF also parses cleanly
     fs.writeFileSync(
@@ -567,7 +573,8 @@ describe('Ring 1: lib/drift.mjs', () => {
     git(dir, 'branch', '-f', 'develop', baseSha);
     git(dir, 'checkout', '-f', '-q', '-b', 'feat/behind-origin', baseSha);
     const nextAdr = createADR({ title: 'After Remote ADR', scope: 'technical', ticket: '10', repoRoot: dir });
-    assert.equal(nextAdr.id, 'ADR-026');
+    assert.match(nextAdr.id, /^ADR-\d{8}-[0-9a-f]{6}$/);
+    assert.notEqual(nextAdr.id, 'ADR-025');
 
     // 5. 160000 gitlink typechanges (status 'T') on AUDIT_CHAIN.jsonl, base ADRs, package.json, and .archlens/policy.json fail closed
     const tcRepo = createTempGitRepo();
@@ -677,10 +684,10 @@ describe('Ring 1: lib/drift.mjs', () => {
     assert.equal(stamped.adr.status, 'accepted');
     assert.equal(checkSpecDrift({ ticketId: '88', repoRoot: dir }).passed, true);
 
-    // 4. createADR skips 0001..0004 and allocates ADR-005 cleanly
+    // 4. createADR allocates a collision-free ADR-YYYYMMDD-<hex6> ID alongside MADR 0003/0004
     const nextAdr = createADR({ title: 'Next Decision', scope: 'technical', ticket: '88', repoRoot: dir });
-    assert.equal(nextAdr.id, 'ADR-005');
-    decideADR({ adrId: 'ADR-005', status: 'approve', reviewer: '@architect', reason: 'ok', repoRoot: dir });
+    assert.match(nextAdr.id, /^ADR-\d{8}-[0-9a-f]{6}$/);
+    decideADR({ adrId: nextAdr.id, status: 'approve', reviewer: '@architect', reason: 'ok', repoRoot: dir });
 
     // 5. computeAlignmentHashes binds accepted 0004-choose-postgres.md into adrHashes
     const hashBefore = computeAlignmentHashes(dir);

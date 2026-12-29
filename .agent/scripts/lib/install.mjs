@@ -683,6 +683,11 @@ export async function installFramework({
   scaffoldArchlensPolicy(absTarget, { force: false });
   const hasGit = fileExists(path.join(absTarget, '.git'));
   if (hasGit) installHooks({ repoRoot: absTarget, fsImpl });
+  if (hasGit && !fileExists(path.join(absTarget, 'docs/AUDIT_CHAIN.jsonl'))) {
+    const keepRec = resolveInsideRepo(absTarget, 'docs/audit/records/.gitkeep');
+    assertNoSymlinkAncestors(absTarget, path.dirname(keepRec));
+    if (!fileExists(keepRec)) writeFileAtomic(keepRec, '');
+  }
   const chain = verifyAuditChain(absTarget);
   const keyStatusBefore = inspectReceiptKeyStatus(absTarget);
   const explicitSsh = Boolean(sshsig || sshKey);

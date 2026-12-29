@@ -9,6 +9,7 @@ import {
   hasBranch,
   hasDevelopBranch,
   hasDirtyNonGovernanceFiles,
+  isAuditArtifactPath,
   isDocsOnlyDiff,
   normalizeTicketId,
   readChangeSet,
@@ -246,9 +247,14 @@ export function getSessionStatus(repoRoot = '.') {
 }
 
 export function commitAndVerifyAuditReceipt({ receiptId = 'Stage 7', branch = null, repoRoot = '.' } = {}) {
-  const addRes = gitExec(['add', '--', 'docs/AUDIT_CHAIN.jsonl'], repoRoot);
+  const stageTargets = [
+    ...(fileExists(path.resolve(repoRoot, 'docs/AUDIT_CHAIN.jsonl')) ? ['docs/AUDIT_CHAIN.jsonl'] : []),
+    ...(fileExists(path.resolve(repoRoot, 'docs/audit/records')) ? ['docs/audit/records'] : [])
+  ];
+  if (stageTargets.length === 0) stageTargets.push('docs/AUDIT_CHAIN.jsonl');
+  const addRes = gitExec(['add', '--', ...stageTargets], repoRoot);
   if (addRes.error || addRes.status !== 0) {
-    return { success: false, reason: `Failed to stage docs/AUDIT_CHAIN.jsonl: ${addRes.stderr || addRes.error?.message}` };
+    return { success: false, reason: `Failed to stage audit receipt (${stageTargets.join(', ')}): ${addRes.stderr || addRes.error?.message}` };
   }
   const commitRes = gitExec(['commit', '-m', `chore(audit): seal Stage 7 receipt (${receiptId})`], repoRoot);
   if (commitRes.error || commitRes.status !== 0) {
@@ -768,7 +774,7 @@ export function buildReviewPlan(repoRoot = '.', { baseBranch = null } = {}) {
 
 export function buildPrSummary(repoRoot = '.', { baseBranch = null } = {}) {
   const { branch, session, range, cs } = resolveSessionDiffContext(repoRoot, baseBranch);
-  const nonLedgerEntries = cs.entries.filter((e) => e.path !== 'docs/AUDIT_CHAIN.jsonl');
+  const nonLedgerEntries = cs.entries.filter((e) => !isAuditArtifactPath(e.path));
   const modifiedFiles = nonLedgerEntries.map((e) => e.path);
   const ver = range.headSha ? verifyGateReceipt({ headSha: range.headSha, branch, repoRoot }) : { valid: false };
   const rec = ver?.valid ? ver.receipt : null;

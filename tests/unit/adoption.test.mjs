@@ -62,7 +62,7 @@ describe('End-to-End First Adoption Flow', () => {
       );
       assert.equal(adrCreated.success, true);
       const adrDecided = await runCLI(
-        ['adr', 'decide', '--id', 'ADR-001', '--status', 'approve', '--by', '@lead', '--reason', 'Approved initial adoption'],
+        ['adr', 'decide', '--id', adrCreated.adr.id, '--status', 'approve', '--by', '@lead', '--reason', 'Approved initial adoption'],
         null,
         dir
       );
@@ -77,7 +77,7 @@ describe('End-to-End First Adoption Flow', () => {
       const rev = await runCLI(['review', 'record', '--verdict', 'approve', '--reviewer', '@lead', '--notes', 'Verified onboarding'], null, dir);
       assert.equal(rev.success, true, rev.error || '');
 
-      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
+      git(dir, 'add', 'docs/audit/records');
       assert.equal(git(dir, 'commit', '-qm', 'chore(audit): record Stage 7 receipt').status, 0);
 
       const ver = await runCLI(['verify'], null, dir);

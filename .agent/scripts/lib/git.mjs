@@ -451,27 +451,25 @@ function buildChangeSetFromPlumbing(source, baseSha, headSha, rawText, patchText
   return { source, baseSha, headSha, paths, entries, patches, renames };
 }
 
+export const AUDIT_RECORD_FILE_RE = /^docs\/audit\/records\/\d{4}\/\d{2}\/[A-Za-z0-9._-]+\.json$/;
+
+export function isAuditArtifactPath(relPath = '') {
+  const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  return norm === 'docs/AUDIT_CHAIN.jsonl' || norm === 'docs/audit/records/.gitkeep' || AUDIT_RECORD_FILE_RE.test(norm);
+}
+
+export function hashTreeBlobMap(blobMap) {
+  if (!blobMap) return null;
+  const lines = [...blobMap.entries()].map(([rel, meta]) => `${meta}\t${rel}`).sort();
+  return crypto.createHash('sha256').update(lines.join('\n')).digest('hex');
+}
+
 export function computeContentTreeSha(commitRef = 'HEAD', repoRoot = '.') {
-  const ref = String(commitRef || 'HEAD').trim();
-  if (!ref) return null;
-  const lsOut = gitOutput(['ls-tree', '-r', '--full-tree', '--end-of-options', ref], repoRoot);
-  if (lsOut === null) return null;
-  const filtered = lsOut
-    .replace(/\r\n/g, '\n')
-    .split('\n')
-    .filter((line) => {
-      if (!line.trim()) return false;
-      const tabIdx = line.indexOf('\t');
-      if (tabIdx === -1) return true;
-      const rel = unquoteGitPath(line.slice(tabIdx + 1)).replace(/\\/g, '/');
-      return rel !== 'docs/AUDIT_CHAIN.jsonl';
-    })
-    .sort();
-  return crypto.createHash('sha256').update(filtered.join('\n')).digest('hex');
+  return hashTreeBlobMap(readTreeBlobMap(commitRef, repoRoot));
 }
 
 const EXCLUDED_FROM_DOCS_ONLY_RE =
-  /^(?:PRODUCT\.md|docs\/PRD\.md|docs\/SRS\.md|docs\/specs\/|docs\/adr\/|docs\/AUDIT_CHAIN\.jsonl)|(?:^|\/)(?:AGENTS\.md|CLAUDE\.md|llms\.txt|\.)/i;
+  /^(?:PRODUCT\.md|docs\/PRD\.md|docs\/SRS\.md|docs\/specs\/|docs\/adr\/|docs\/AUDIT_CHAIN\.jsonl|docs\/audit\/|docs\/audit-archive\/)|(?:^|\/)(?:AGENTS\.md|CLAUDE\.md|llms\.txt|\.)/i;
 
 const CONTRACT_OR_MANIFEST_RE =
   /(?:^|\/)(?:requirements[^/]*\.txt|constraints[^/]*\.txt|CMakeLists\.txt|package(?:-lock)?\.json|Cargo\.(?:toml|lock)|pyproject\.toml|go\.(?:mod|sum)|pom\.xml|build\.gradle(?:\.kts)?|[^/]*(?:openapi|swagger)[^/]*\.(?:ya?ml|json))$/i;
@@ -514,20 +512,14 @@ export function readTreeBlobMap(treeOrCommitRef, repoRoot = '.') {
     if (tabIdx === -1) continue;
     const meta = line.slice(0, tabIdx).trim();
     const rel = unquoteGitPath(line.slice(tabIdx + 1)).replace(/\\/g, '/');
-    if (rel === 'docs/AUDIT_CHAIN.jsonl') continue;
+    if (isAuditArtifactPath(rel)) continue;
     map.set(rel, meta);
   }
   return map;
 }
 
-export function verifyCleanThreeWayMergeTrees({ mbSha, p1Ref, p2Ref, targetRef, repoRoot = '.' } = {}) {
-  if (!mbSha || !p1Ref || !p2Ref || !targetRef) return false;
-  const mapMb = readTreeBlobMap(mbSha, repoRoot);
-  const mapP1 = readTreeBlobMap(p1Ref, repoRoot);
-  const mapP2 = readTreeBlobMap(p2Ref, repoRoot);
-  const mapTarget = readTreeBlobMap(targetRef, repoRoot);
+export function verifyCleanThreeWayBlobMaps(mapMb, mapP1, mapP2, mapTarget) {
   if (!mapMb || !mapP1 || !mapP2 || !mapTarget) return false;
-
   const allFiles = new Set([...mapMb.keys(), ...mapP1.keys(), ...mapP2.keys(), ...mapTarget.keys()]);
   for (const f of allFiles) {
     const eMb = mapMb.get(f);
@@ -547,6 +539,16 @@ export function verifyCleanThreeWayMergeTrees({ mbSha, p1Ref, p2Ref, targetRef, 
   return true;
 }
 
+export function verifyCleanThreeWayMergeTrees({ mbSha, p1Ref, p2Ref, targetRef, repoRoot = '.' } = {}) {
+  if (!mbSha || !p1Ref || !p2Ref || !targetRef) return false;
+  return verifyCleanThreeWayBlobMaps(
+    readTreeBlobMap(mbSha, repoRoot),
+    readTreeBlobMap(p1Ref, repoRoot),
+    readTreeBlobMap(p2Ref, repoRoot),
+    readTreeBlobMap(targetRef, repoRoot)
+  );
+}
+
 export function hasDirtyNonGovernanceFiles(repoRoot = '.', { allowAuditChain = false } = {}) {
   const out = gitOutput(['status', '--porcelain', '--untracked-files=all'], repoRoot);
   if (out === null) return true;
@@ -555,7 +557,7 @@ export function hasDirtyNonGovernanceFiles(repoRoot = '.', { allowAuditChain = f
     const rawRel = line.slice(3);
     const arrowIdx = rawRel.indexOf(' -> ');
     const targetRel = unquoteGitPath(arrowIdx !== -1 ? rawRel.slice(arrowIdx + 4) : rawRel).replace(/\\/g, '/');
-    if (allowAuditChain && arrowIdx === -1 && targetRel === 'docs/AUDIT_CHAIN.jsonl') continue;
+    if (allowAuditChain && arrowIdx === -1 && isAuditArtifactPath(targetRel)) continue;
     return true;
   }
   return false;
@@ -602,10 +604,12 @@ export function parseFrontmatter(markdown = '') {
   return { frontmatter, body };
 }
 
-export const ADR_PATH_RE = /^docs\/adr\/(?:ADR-\d+[^/]*|\d+-[^/]+)\.md$/i;
+export const ADR_PATH_RE = /^docs\/adr\/(?:ADR-(?:\d{8}-[0-9a-f]{4,16}|\d+)[^/]*|\d+-[^/]+)\.md$/i;
 
 export function normalizeCanonicalAdrId(raw, fallback = '') {
   const s = String(raw || '').trim();
+  const hashMatch = s.match(/^ADR-(\d{8})-([0-9a-f]{4,16})$/i);
+  if (hashMatch) return `ADR-${hashMatch[1]}-${hashMatch[2].toLowerCase()}`;
   const m = s.match(/^(?:ADR-)?(\d+)$/i);
   if (m) return `ADR-${String(Number(m[1])).padStart(3, '0')}`;
   return (s || fallback).toUpperCase();
@@ -613,6 +617,8 @@ export function normalizeCanonicalAdrId(raw, fallback = '') {
 
 export function parseAdrFilenameId(relOrBase = '') {
   const baseName = path.posix.basename(String(relOrBase || '').replace(/\\/g, '/'));
+  const hashPrefix = baseName.match(/^ADR-(\d{8}-[0-9a-f]{4,16})(?=-|\.md$)/i);
+  if (hashPrefix) return { id: normalizeCanonicalAdrId(`ADR-${hashPrefix[1]}`), num: null, isMadr: false };
   const adrPrefixMatch = baseName.match(/^ADR-(\d+)/i);
   if (adrPrefixMatch) return { id: normalizeCanonicalAdrId(adrPrefixMatch[1]), num: Number(adrPrefixMatch[1]), isMadr: false };
   const madrMatch = baseName.match(/^(\d+)-[^/]+\.md$/i);
