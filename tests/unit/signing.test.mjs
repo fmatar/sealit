@@ -13,6 +13,22 @@ import { issueGateReceipt, verifyGateReceipt, writeActiveSession } from '../../.
 import { computeContentTreeSha } from '../../.agent/scripts/lib/git.mjs';
 import { computeAlignmentHashes } from '../../.agent/scripts/lib/drift.mjs';
 import { runGate } from '../../.agent/scripts/lib/measure.mjs';
+import {
+  buildAdrDecisionPayload,
+  computeAdrBodyHash,
+  findPrincipalForPubKey,
+  hasAllowedSignersContent,
+  isSupportedReceiptVersion,
+  resolveSshSigningKey,
+  signReceiptPayload,
+  signReceiptSsh,
+  toSshVerifyTimeUtc,
+  verifyAdrDecisionSignature,
+  verifyCommittedAdrDecisions,
+  verifyReceiptSignature,
+  verifyReceiptSsh,
+  verifySshPayloadSignature
+} from '../../.agent/scripts/lib/signing.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -444,6 +460,155 @@ describe('Phase 1: O2 Format Versioning, O5 SSHSIG Default & Hardware Key Warnin
         if (prevSign === undefined) delete process.env.SEALIT_SIGNING_KEY;
         else process.env.SEALIT_SIGNING_KEY = prevSign;
       }
+    });
+  });
+
+  it('exercises signing.mjs public verification & key-resolution helpers directly across edge and error paths', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    withoutReceiptEnv(() => {
+      // 1. Receipt version & verify-time helpers
+      assert.equal(isSupportedReceiptVersion('0.1.0'), true);
+      assert.equal(isSupportedReceiptVersion('0.2.0'), true);
+      assert.equal(isSupportedReceiptVersion('9.9.9'), false);
+      assert.equal(isSupportedReceiptVersion(null), false);
+      assert.equal(isSupportedReceiptVersion(undefined, { allowLegacyUnversioned: true }), true);
+      assert.equal(isSupportedReceiptVersion(undefined, { allowLegacyUnversioned: false }), false);
+
+      assert.equal(toSshVerifyTimeUtc('20261229010203Z'), '20261229010203Z');
+      assert.equal(toSshVerifyTimeUtc('2026-12-29T01:02:03.999Z'), '20261229010203Z');
+      assert.equal(toSshVerifyTimeUtc('not-a-timestamp'), null);
+      assert.equal(toSshVerifyTimeUtc(''), null);
+
+      // 2. allowed_signers content & principal matching
+      assert.equal(hasAllowedSignersContent(null), false);
+      assert.equal(hasAllowedSignersContent('# only comments\n   \n'), false);
+      const ssh = generateTempSshKeypair('sealit-unit-sig-');
+      assert.equal(hasAllowedSignersContent(`@alice namespaces="sealit-receipt" ${ssh.pubKey}\n`), true);
+
+      assert.equal(findPrincipalForPubKey('/nonexistent/key.pub', `@alice ${ssh.pubKey}`), null);
+      assert.equal(findPrincipalForPubKey('key::short', `@alice ${ssh.pubKey}`), null);
+      assert.equal(findPrincipalForPubKey(ssh.pubPath, `@alice namespaces="git" ${ssh.pubKey}\n`), null);
+      const starMatch = findPrincipalForPubKey(`key::${ssh.pubKey}`, `alice@dev,bob@dev namespaces="*" ${ssh.pubKey}\n`);
+      assert.equal(starMatch?.principal, 'alice@dev');
+      assert.match(starMatch?.keyId || '', /^[0-9a-f]{16}$/);
+
+      // 3. resolveSshSigningKey across env, ~/ expansion, key::, and git config gpg.format
+      const prevSign = process.env.SEALIT_SIGNING_KEY;
+      try {
+        process.env.SEALIT_SIGNING_KEY = '~/my-ssh-key';
+        assert.ok(resolveSshSigningKey(dir).endsWith('my-ssh-key') && !resolveSshSigningKey(dir).startsWith('~'));
+        process.env.SEALIT_SIGNING_KEY = `key::${ssh.pubKey}`;
+        assert.equal(resolveSshSigningKey(dir), `key::${ssh.pubKey}`);
+        delete process.env.SEALIT_SIGNING_KEY;
+        git(dir, 'config', 'gpg.format', 'openpgp');
+        git(dir, 'config', 'user.signingkey', 'GPGKEY12345');
+        assert.equal(resolveSshSigningKey(dir), null, 'Non-SSH GPG key without gpg.format=ssh must return null');
+        git(dir, 'config', 'gpg.format', 'ssh');
+        git(dir, 'config', 'user.signingkey', '~/git-ssh-key');
+        assert.ok(resolveSshSigningKey(dir).endsWith('git-ssh-key'));
+      } finally {
+        if (prevSign === undefined) delete process.env.SEALIT_SIGNING_KEY;
+        else process.env.SEALIT_SIGNING_KEY = prevSign;
+      }
+
+      // 4. SSH & HMAC low-level signature verifiers
+      const signersRaw = `@alice namespaces="sealit-receipt" ${ssh.pubKey}\n`;
+      const samplePayload = { hello: 'world', n: 1, reviewer: '@alice' };
+      const sshSig = signReceiptSsh(samplePayload, ssh.keyPath, signersRaw);
+      assert.equal(sshSig.alg, 'SSHSIG');
+      assert.equal(sshSig.principal, '@alice');
+      assert.equal(verifySshPayloadSignature(samplePayload, sshSig.value, '@alice', signersRaw), true);
+      assert.equal(verifySshPayloadSignature({ hello: 'tampered' }, sshSig.value, '@alice', signersRaw), false);
+      assert.equal(verifySshPayloadSignature(null, sshSig.value, '@alice', signersRaw), false);
+      assert.equal(verifySshPayloadSignature(samplePayload, 'not-a-pem', '@alice', signersRaw), false);
+      assert.equal(verifySshPayloadSignature(samplePayload, sshSig.value, '', signersRaw), false);
+      assert.equal(verifySshPayloadSignature(samplePayload, sshSig.value, '@alice', '# empty'), false);
+
+      assert.equal(verifyReceiptSsh({ ...samplePayload, reviewer: '@alice', signature: sshSig }, signersRaw), true);
+      assert.equal(verifyReceiptSsh({ ...samplePayload, reviewer: '@mallory', signature: sshSig }, signersRaw), false);
+      assert.equal(verifyReceiptSsh({ ...samplePayload, reviewer: '@alice', signature: { ...sshSig, alg: 'HMAC-SHA256' } }, signersRaw), false);
+      assert.equal(verifyReceiptSsh(null, signersRaw), false);
+
+      const hmacKey = Buffer.from('unit-hmac-key', 'utf8');
+      const hmacVal = signReceiptPayload(samplePayload, hmacKey);
+      assert.equal(verifyReceiptSignature({ ...samplePayload, signature: { alg: 'HMAC-SHA256', value: hmacVal } }, hmacKey), true);
+      assert.equal(verifyReceiptSignature({ ...samplePayload, signature: { alg: 'HMAC-SHA256', value: '0'.repeat(64) } }, hmacKey), false);
+      assert.equal(verifyReceiptSignature({ ...samplePayload, signature: { alg: 'HMAC-SHA256', value: 'short' } }, hmacKey), false);
+      assert.equal(verifyReceiptSignature({ ...samplePayload, signature: { alg: 'SSHSIG', value: hmacVal } }, hmacKey), false);
+      assert.equal(verifyReceiptSignature(null, hmacKey), false);
+      assert.equal(verifyReceiptSignature({ signature: { alg: 'HMAC-SHA256', value: hmacVal } }, null), false);
+
+      // 5. verifyAdrDecisionSignature & verifyCommittedAdrDecisions failure branches
+      assert.equal(verifyAdrDecisionSignature(null, { repoRoot: dir }).valid, false);
+      assert.equal(
+        verifyAdrDecisionSignature({ id: 'ADR-1', decisionAlg: 'BOGUS', decisionSig: 'abc', decidedBy: '@a', decidedAt: '2026-01-01T00:00:00Z' }, { repoRoot: dir }).valid,
+        false
+      );
+      assert.equal(
+        verifyAdrDecisionSignature({ id: 'ADR-1', decisionAlg: 'HMAC-SHA256', decisionSig: '0'.repeat(64), decidedBy: '@a', decidedAt: '2026-01-01T00:00:00Z' }, { repoRoot: dir }).valid,
+        false
+      );
+      assert.equal(verifyCommittedAdrDecisions({ targetSha: '' }).valid, true);
+
+      const baseSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      fs.mkdirSync(path.join(dir, 'docs/adr'), { recursive: true });
+      const bodyTxt = '# ADR-099\n\nBody text.';
+      const bodyHash = computeAdrBodyHash(bodyTxt);
+      const adrPayload = buildAdrDecisionPayload({
+        id: 'ADR-099',
+        scope: 'architectural',
+        status: 'accepted',
+        files: ['PRODUCT.md'],
+        supersedes: [],
+        decidedBy: '@alice',
+        decidedAt: '2026-12-29T00:00:00.000Z',
+        bodySha256: bodyHash
+      });
+      const adrSshSig = signReceiptSsh(adrPayload, ssh.keyPath, signersRaw);
+      fs.writeFileSync(
+        path.join(dir, 'docs/adr/ADR-099-ssh.md'),
+        [
+          '---',
+          'id: ADR-099',
+          'scope: architectural',
+          'status: accepted',
+          'files: [PRODUCT.md]',
+          'decidedBy: "@alice"',
+          'decidedAt: 2026-12-29T00:00:00.000Z',
+          'decisionAlg: SSHSIG',
+          'decisionPrincipal: "@alice"',
+          `decisionKeyId: "${adrSshSig.keyId}"`,
+          `decisionSig: "${Buffer.from(adrSshSig.value, 'utf8').toString('base64')}"`,
+          '---',
+          '',
+          bodyTxt,
+          ''
+        ].join('\n'),
+        'utf8'
+      );
+      git(dir, 'add', 'docs/adr/ADR-099-ssh.md');
+      git(dir, 'commit', '-qm', 'docs: signed ssh adr');
+      const goodSshCommit = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+      assert.equal(
+        verifyCommittedAdrDecisions({ baseCommit: baseSha, targetSha: goodSshCommit, repoRoot: dir, activeAllowedSigners: signersRaw }).valid,
+        true
+      );
+      const otherSsh = generateTempSshKeypair('sealit-other-');
+      assert.equal(
+        verifyCommittedAdrDecisions({
+          baseCommit: baseSha,
+          targetSha: goodSshCommit,
+          repoRoot: dir,
+          activeAllowedSigners: `@other namespaces="sealit-receipt" ${otherSsh.pubKey}\n`
+        }).valid,
+        false
+      );
+      assert.equal(
+        verifyCommittedAdrDecisions({ baseCommit: baseSha, targetSha: goodSshCommit, repoRoot: dir, activeAllowedSigners: null, hmacKey }).valid,
+        false
+      );
     });
   });
 });

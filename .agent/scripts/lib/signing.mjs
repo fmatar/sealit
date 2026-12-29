@@ -263,8 +263,10 @@ export function signReceiptSsh(payload, keyPath, allowedSignersContent) {
       fs.writeFileSync(keyArg, `${keyPath.slice(5).trim()}\n`, { encoding: 'utf8', mode: 0o600 });
     }
     const sig = execFileSync('ssh-keygen', ['-Y', 'sign', '-f', keyArg, '-n', SSHSIG_NAMESPACE], {
+      cwd: tmpDir,
       input: canonical,
       encoding: 'utf8',
+      timeout: 3000,
       stdio: ['pipe', 'pipe', 'pipe']
     }).trim();
     const signersFile = path.join(tmpDir, 'allowed_signers');

@@ -85,11 +85,20 @@ describe('Ring 2: lib/adopt.mjs — Fork PR Import (O7), Upgrade (U1), and Start
       const verified = await runCLI(['verify'], null, dir, { isTTY: false });
       assert.equal(verified.success, true, verified.error);
 
-      // GitLab MR !7 import without checkout also creates local branch + session cleanly
+      // GitLab MR !7 import without checkout (--no-checkout) keeps HEAD on develop while creating local branch + session
       gitOk(dir, 'checkout', '-q', 'develop');
-      const glImport = await runCLI(['fork-pr', '7', '--provider', 'gitlab', '--branch', 'fork/mr-7'], null, dir, { isTTY: false });
+      const glImport = await runCLI(['fork-pr', '!7', '--provider', 'gitlab', '--branch', 'fork/mr-7', '--no-checkout'], null, dir, { isTTY: false });
       assert.equal(glImport.success, true, glImport.error);
       assert.equal(glImport.forkPr.branch, 'fork/mr-7');
+      assert.equal(glImport.forkPr.provider, 'gitlab');
+      assert.equal(glImport.forkPr.remoteRef, 'refs/merge-requests/7/head');
+      assert.equal(gitOk(dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'develop');
+
+      // Additional fail-closed validation paths on importForkPullRequest
+      assert.equal(importForkPullRequest({ prNumber: '9999', repoRoot: dir }).success, false, 'Missing remote PR ref must fail closed');
+      assert.equal(importForkPullRequest({ prNumber: '7', branch: 'HEAD', repoRoot: dir }).success, false);
+      assert.equal(importForkPullRequest({ prNumber: '7', branch: '-bad', repoRoot: dir }).success, false);
+      assert.equal(importForkPullRequest({ prNumber: '7', branch: 'bad..branch', repoRoot: dir }).success, false);
     });
   });
 
@@ -145,12 +154,28 @@ describe('Ring 2: lib/adopt.mjs — Fork PR Import (O7), Upgrade (U1), and Start
       assert.doesNotMatch(fs.readFileSync(vendoredIo, 'utf8'), /outdated consumer copy/);
       assert.match(fs.readFileSync(wfPath, 'utf8'), /uses: actions\/checkout@[0-9a-f]{40} # v7/);
 
+      // Re-running upgrade while pending upgrade ADR already exists reuses existing pending ADR (no duplicate ADR)
+      const upAgain = await runCLI(['upgrade'], null, dir, { isTTY: false });
+      assert.equal(upAgain.success, true);
+      assert.equal(upAgain.upgrade.adr?.id, upRes.upgrade.adr.id);
+
       // Approving the pre-filled ADR clears all spec/policy drift!
       assert.equal(checkSpecDrift({ baseBranch: 'develop', repoRoot: dir }).passed, false, 'Pending ADR must await human approval');
       const approved = decideADR({ adrId: upRes.upgrade.adr.id, status: 'approve', reviewer: '@lead', reason: 'Reviewed engine upgrade', repoRoot: dir });
       assert.equal(approved.success, true, approved.error);
       const driftAfter = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
       assert.equal(driftAfter.passed, true, JSON.stringify(driftAfter));
+
+      // Detecting codex, copilot, and --force gitlab upgrade with --no-adr
+      fs.mkdirSync(path.join(dir, '.codex/skills/sealit'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.codex/skills/sealit/SKILL.md'), '# stub\n', 'utf8');
+      fs.writeFileSync(path.join(dir, '.github/copilot-instructions.md'), '# stub\n', 'utf8');
+      fs.writeFileSync(path.join(dir, '.gitlab-ci.yml'), '# old gitlab\n', 'utf8');
+      const upForce = await runCLI(['upgrade', '--force', '--no-adr'], null, dir, { isTTY: false });
+      assert.equal(upForce.success, true);
+      assert.ok(upForce.upgrade.agents.includes('codex') && upForce.upgrade.agents.includes('copilot'));
+      assert.equal(upForce.upgrade.adr, null);
+      assert.match(fs.readFileSync(path.join(dir, '.gitlab-ci.yml'), 'utf8'), /sealit-verify:/);
     });
   });
 

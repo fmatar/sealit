@@ -6,14 +6,21 @@ import path from 'node:path';
 import { createTempGitRepo, git, withoutReceiptEnv } from '../helpers/test-harness.mjs';
 import {
   AUDIT_LEDGER_FILE,
+  AUDIT_RECORDS_DIR,
   appendAuditRecord,
+  calculateStandaloneRecordHash,
   checkpointAuditChain,
   hasArchivedReceiptSig,
+  isSupportedRecordVersion,
   mergeAuditChainFiles,
+  migrateAuditChainToRecords,
+  readCommitAuditState,
   reindexAuditChain,
+  usesPerRecordAuditStore,
   verifyAuditChain,
   verifyAuditChainContent,
-  verifyCheckpointContinuity
+  verifyCheckpointContinuity,
+  verifyStandaloneRecordContent
 } from '../../.agent/scripts/lib/ledger.mjs';
 import { signReceiptPayload, verifyReceiptSignature } from '../../.agent/scripts/lib/receipt.mjs';
 import { runCLI } from '../../.agent/scripts/sealit-engine.mjs';
@@ -366,5 +373,150 @@ describe('Ring 1: lib/ledger.mjs — Concurrent-PR Audit Reindex & 3-Way Git Mer
     } finally {
       fs.unlinkSync(lockPath);
     }
+  });
+
+  it('O1 & O2: validates standalone record versions/hashes, frozen JSONL guards, disk & commit audit state errors, usesPerRecordAuditStore, and migrateAuditChainToRecords', () => {
+    // 1. Version checks
+    assert.equal(isSupportedRecordVersion('0.1.0'), true);
+    assert.equal(isSupportedRecordVersion('0.2.0'), true);
+    assert.equal(isSupportedRecordVersion('9.9.9'), false);
+    assert.equal(isSupportedRecordVersion(123), false);
+    assert.equal(isSupportedRecordVersion(undefined, { allowLegacyUnversioned: false }), false);
+    assert.equal(isSupportedRecordVersion(undefined, { allowLegacyUnversioned: true }), true);
+
+    // 2. Standalone record verification edge cases
+    assert.match(verifyStandaloneRecordContent('{bad', 'r.json').error, /Malformed JSON/);
+    for (const nonObj of ['null', '[]', '"str"', '42']) {
+      assert.match(verifyStandaloneRecordContent(nonObj, 'r.json').error, /expected JSON object/);
+    }
+    assert.match(
+      verifyStandaloneRecordContent(JSON.stringify({ version: '9.9.9', id: 'a', timestamp: '2026-01-01T00:00:00Z', event: 'E', metadata: {} }), 'r.json').error,
+      /Unsupported audit record format version/
+    );
+    for (const missingField of [
+      { version: '0.2.0', id: '  ', timestamp: '2026-01-01T00:00:00Z', event: 'E', metadata: {} },
+      { version: '0.2.0', id: 'id1', timestamp: '', event: 'E', metadata: {} },
+      { version: '0.2.0', id: 'id1', timestamp: '2026-01-01T00:00:00Z', event: ' ', metadata: {} }
+    ]) {
+      assert.match(verifyStandaloneRecordContent(JSON.stringify(missingField), 'r.json').error, /missing required id, timestamp, or event/);
+    }
+    for (const badMeta of [null, [], 'str']) {
+      assert.match(
+        verifyStandaloneRecordContent(JSON.stringify({ version: '0.2.0', id: 'id1', timestamp: '2026-01-01T00:00:00Z', event: 'E', metadata: badMeta }), 'r.json').error,
+        /invalid metadata object/
+      );
+    }
+    const baseRec = { version: '0.2.0', id: '20261229-evt-abcd1234', timestamp: '2026-12-29T00:00:00.000Z', event: 'STAGE_7_GATE_RECEIPT_SIGNED', metadata: { ok: true } };
+    const goodHash = calculateStandaloneRecordHash(baseRec);
+    assert.match(
+      verifyStandaloneRecordContent(JSON.stringify({ ...baseRec, recordHash: '0'.repeat(64) }), 'docs/audit/records/2026/12/a.json').error,
+      /SHA-256 tampering detected/
+    );
+    const okRec = verifyStandaloneRecordContent(JSON.stringify({ ...baseRec, recordHash: goodHash }), 'docs/audit/records/2026/12/a.json');
+    assert.equal(okRec.valid, true);
+    assert.equal(okRec.record._fromRecordsDir, true);
+    assert.equal(okRec.record._relFile, 'docs/audit/records/2026/12/a.json');
+    assert.equal(okRec.record.currentHash, goodHash);
+
+    // 3. usesPerRecordAuditStore, frozen JSONL guard, disk/commit errors, and migrateAuditChainToRecords
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+    assert.equal(usesPerRecordAuditStore(dir), false);
+    assert.deepEqual(readCommitAuditState('', dir).records, []);
+    assert.equal(readCommitAuditState('', dir).present, false);
+
+    // Seed pre-v0.2.0 ledger.mjs on develop so non-forced migrate refuses cleanly
+    fs.mkdirSync(path.join(dir, '.agent/scripts/lib'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.agent/scripts/lib/ledger.mjs'), 'export const LEGACY = true;\n', 'utf8');
+    appendAuditRecord({ event: 'STAGE_7_GATE_RECEIPT_SIGNED', metadata: { r: 1 }, repoRoot: dir });
+    assert.equal(usesPerRecordAuditStore(dir), false);
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'chore: pre-v0.2.0 base');
+    git(dir, 'checkout', '-q', '-b', 'feat/mig-test', 'develop');
+
+    const refused = migrateAuditChainToRecords({ write: false, force: false, repoRoot: dir });
+    assert.equal(refused.success, false);
+    assert.match(refused.error, /pre-v0\.2\.0 verifier/);
+
+    // Dry-run with force succeeds without modifying disk
+    const dryMig = migrateAuditChainToRecords({ write: false, force: true, repoRoot: dir });
+    assert.equal(dryMig.success, true);
+    assert.equal(dryMig.written, false);
+    assert.equal(dryMig.archivedRecordsCount, 1);
+    assert.match(dryMig.message, /Dry-run/);
+    assert.equal(usesPerRecordAuditStore(dir), false);
+
+    // Write migration freezes AUDIT_CHAIN.jsonl and enables per-record storage
+    const appliedMig = migrateAuditChainToRecords({ write: true, force: true, repoRoot: dir });
+    assert.equal(appliedMig.success, true);
+    assert.equal(appliedMig.written, true);
+    assert.equal(appliedMig.alreadyFrozen, false);
+    assert.ok(appliedMig.archivedFile);
+    assert.equal(usesPerRecordAuditStore(dir), true);
+
+    // Idempotent second migration sees alreadyFrozen: true
+    const secondMig = migrateAuditChainToRecords({ write: true, force: true, repoRoot: dir });
+    assert.equal(secondMig.success, true);
+    assert.equal(secondMig.alreadyFrozen, true);
+
+    // Appending onto a frozen JSONL chain directly fails verifyAuditChainContent!
+    const frozenRaw = fs.readFileSync(path.join(dir, AUDIT_LEDGER_FILE), 'utf8').trim();
+    const frozenRec0 = JSON.parse(frozenRaw);
+    const extraHash = JSON.parse(fs.readFileSync(path.join(dir, appliedMig.archivedFile), 'utf8').trim());
+    // Construct valid hash link at index 1 after frozen EPOCH_CHECKPOINT -> must be rejected as frozen!
+    const { createHash } = process.getBuiltinModule('node:crypto');
+    const idx1Ts = '2026-12-29T01:00:00.000Z';
+    const idx1Hash = createHash('sha256').update(JSON.stringify({ index: 1, timestamp: idx1Ts, event: 'SNEAK', metadata: {}, previousHash: frozenRec0.currentHash })).digest('hex');
+    const sneakyFrozen = `${frozenRaw}\n${JSON.stringify({ index: 1, timestamp: idx1Ts, event: 'SNEAK', metadata: {}, previousHash: frozenRec0.currentHash, currentHash: idx1Hash })}\n`;
+    const frozenCheck = verifyAuditChainContent(sneakyFrozen);
+    assert.equal(frozenCheck.valid, false);
+    assert.match(frozenCheck.error, /Frozen audit ledger/);
+    assert.ok(extraHash);
+
+    // appendAuditRecord now writes per-file records into docs/audit/records/YYYY/MM/
+    const r1 = appendAuditRecord({ event: 'STAGE_7_GATE_RECEIPT_SIGNED', metadata: { seq: 1 }, repoRoot: dir });
+    const r2 = appendAuditRecord({ event: 'ADR_APPROVED', metadata: { seq: 2 }, repoRoot: dir });
+    assert.equal(r1.storage, 'records');
+    assert.match(r1.relAuditPath, /^docs\/audit\/records\/\d{4}\/\d{2}\/.+\.json$/);
+    assert.ok(r2.relAuditPath);
+
+    const diskVerified = verifyAuditChain(dir);
+    assert.equal(diskVerified.valid, true);
+    assert.equal(diskVerified.recordsCount, 3); // 1 frozen checkpoint + 2 per-file records
+    assert.equal(diskVerified.gateReceiptsCount, 1);
+
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'chore: migrated records');
+    const migratedSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+    const commitState = readCommitAuditState(migratedSha, dir);
+    assert.equal(commitState.present, true);
+    assert.equal(commitState.valid, true);
+    assert.equal(commitState.recordsCount, 3);
+    assert.equal(commitState.gateReceiptsCount, 1);
+    assert.equal(commitState.recordFilesSet.has(r1.relAuditPath), true);
+
+    // Invalid filename inside docs/audit/records fails both disk verifyAuditChain and commit readCommitAuditState
+    const strayPath = path.join(dir, AUDIT_RECORDS_DIR, 'bad-file.txt');
+    fs.writeFileSync(strayPath, 'oops\n', 'utf8');
+    const badDisk = verifyAuditChain(dir);
+    assert.equal(badDisk.valid, false);
+    assert.match(badDisk.error, /Invalid file path/);
+    git(dir, 'add', strayPath);
+    git(dir, 'commit', '-qm', 'bad: stray file in records dir');
+    const badSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+    const badCommitState = readCommitAuditState(badSha, dir);
+    assert.equal(badCommitState.valid, false);
+    assert.match(badCommitState.error, /Invalid file path/);
+    fs.unlinkSync(strayPath);
+
+    // Symlink inside docs/audit/records fails disk verifyAuditChain
+    const extTmp = path.join(os.tmpdir(), `sealit-rec-sym-${Date.now()}.json`);
+    cleanups.push(() => fs.rmSync(extTmp, { force: true }));
+    fs.writeFileSync(extTmp, '{}', 'utf8');
+    const symInside = path.join(dir, AUDIT_RECORDS_DIR, '2026', '12', 'sym.json');
+    fs.mkdirSync(path.dirname(symInside), { recursive: true });
+    fs.symlinkSync(extTmp, symInside);
+    assert.equal(verifyAuditChain(dir).valid, false);
+    fs.unlinkSync(symInside);
   });
 });

@@ -215,6 +215,8 @@ describe('Parallel Worktree & Server-Merge Scenarios (Legacy AUDIT_CHAIN.jsonl B
       fs.mkdirSync(path.join(dir, '.git/nohooks'), { recursive: true });
       gitOk(dir, 'config', 'core.hooksPath', '.git/nohooks');
       gitOk(dir, 'config', 'commit.gpgsign', 'false');
+      // Seed a removable non-governance file on develop so one parallel branch exercises treeDelta file deletion (meta === null)
+      fs.writeFileSync(path.join(dir, 'OBSOLETE.txt'), 'remove me\n', 'utf8');
       gitOk(dir, 'add', '-A');
       gitOk(dir, 'commit', '-qm', 'chore: adopt sealit v0.2.0');
       gitOk(dir, 'branch', '-f', 'main', 'develop');
@@ -231,6 +233,7 @@ describe('Parallel Worktree & Server-Merge Scenarios (Legacy AUDIT_CHAIN.jsonl B
         assert.equal(begun.success, true, begun.error);
         fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
         fs.writeFileSync(path.join(dir, 'src', `mod-${i + 1}.mjs`), `export const v${i + 1} = ${i + 1};\n`, 'utf8');
+        if (i === 4) fs.unlinkSync(path.join(dir, 'OBSOLETE.txt'));
 
         if (i === 1 || i === 3) {
           // Author a spec file + ADR on two parallel branches; verify collision-free IDs and untouched PRODUCT.md
@@ -271,8 +274,11 @@ describe('Parallel Worktree & Server-Merge Scenarios (Legacy AUDIT_CHAIN.jsonl B
           assert.equal(sq.status, 0, `Server squash of ${step.branch} conflicted: ${sq.stdout}\n${sq.stderr}`);
           gitOk(dir, 'commit', '-qm', `Squash ${step.branch}`);
           if (step.deleteBranchAfterSquash) {
+            const branchHeadBeforeDelete = gitOk(dir, 'rev-parse', `${step.branch}~1`);
             gitOk(dir, 'branch', '-D', step.branch);
+            gitOk(dir, 'reflog', 'expire', '--expire=now', '--expire-unreachable=now', '--all');
             gitOk(dir, 'gc', '--prune=now', '-q');
+            assert.notEqual(git(dir, 'cat-file', '-e', branchHeadBeforeDelete).status, 0, 'Expected squashed PR commit to be unreachable after reflog expire + gc');
           }
         }
         const devTip = gitOk(dir, 'rev-parse', 'develop');
