@@ -24,8 +24,11 @@
       "tests/unit/session.test.mjs",
       "tests/unit/parsers.test.mjs",
       "tests/unit/ledger.test.mjs",
+      "tests/unit/signing.test.mjs",
       "tests/unit/receipt.test.mjs",
+      "tests/unit/cli-format.test.mjs",
       "tests/unit/cli.test.mjs",
+      "tests/unit/parallel-merge.test.mjs",
       "tests/unit/measure.test.mjs",
       "tests/unit/bypass-corpus.test.mjs"
     ],
@@ -40,6 +43,7 @@
     ".agent/scripts/lib/session.mjs",
     ".agent/scripts/lib/parsers.mjs",
     ".agent/scripts/lib/ledger.mjs",
+    ".agent/scripts/lib/signing.mjs",
     ".agent/scripts/lib/receipt.mjs",
     ".agent/scripts/lib/arch.mjs",
     ".agent/scripts/lib/drift.mjs",
@@ -48,6 +52,7 @@
     ".agent/scripts/lib/guard.mjs",
     ".agent/scripts/lib/workflow.mjs",
     ".agent/scripts/lib/install.mjs",
+    ".agent/scripts/lib/cli-format.mjs",
     ".agent/scripts/sealit-engine.mjs"
   ],
   "thresholds": {

@@ -525,7 +525,7 @@ describe('Ring 1: lib/drift.mjs', () => {
     assert.equal(colDrift.triggers.some((t) => t.type === 'ADR_MUTATION'), false);
     assert.match(colDrift.message, /ADR_ID_COLLISION: ADR-020 already exists on develop as docs\/adr\/ADR-020-base-accepted\.md; renumber this ADR/);
 
-    // 2. Commit-sourced drift reads ADR status from commit, NOT uncommitted disk edit
+    // 2. Commit-sourced drift reads ADR status from commit, NOT uncommitted disk decision; hand-edited status: accepted fails O6 even on disk
     git(dir, 'checkout', '-q', '-b', 'feat/uncommitted-adr', 'develop');
     fs.writeFileSync(path.join(dir, 'PRODUCT.md'), '# Spec change\n', 'utf8');
     const pendingAdr = createADR({ title: 'Pending Spec Change', scope: 'product', ticket: '3', repoRoot: dir });
@@ -533,10 +533,12 @@ describe('Ring 1: lib/drift.mjs', () => {
     git(dir, 'commit', '-q', '-m', 'feat: commit pending ADR');
     const adrAbs = path.join(dir, pendingAdr.file);
     fs.writeFileSync(adrAbs, fs.readFileSync(adrAbs, 'utf8').replace('status: pending_approval', 'status: accepted'), 'utf8');
+    assert.equal(checkSpecDrift({ baseBranch: 'develop', repoRoot: dir }).passed, false, 'hand-edited unsigned status: accepted must fail O6');
+    assert.equal(decideADR({ adrId: pendingAdr.id, status: 'approve', reviewer: '@human', reason: 'signed on disk', repoRoot: dir }).success, true);
     const cRange = resolveRange({ baseBranch: 'develop', repoRoot: dir });
     const cSet = readChangeSet({ ...cRange, source: 'commit', repoRoot: dir });
-    assert.equal(checkSpecDrift({ baseBranch: 'develop', changeSet: cSet, repoRoot: dir }).passed, false, 'commit-sourced drift must ignore uncommitted status: accepted');
-    assert.equal(checkSpecDrift({ baseBranch: 'develop', repoRoot: dir }).passed, true, 'worktree advisory drift sees uncommitted status: accepted');
+    assert.equal(checkSpecDrift({ baseBranch: 'develop', changeSet: cSet, repoRoot: dir }).passed, false, 'commit-sourced drift must ignore uncommitted decideADR');
+    assert.equal(checkSpecDrift({ baseBranch: 'develop', repoRoot: dir }).passed, true, 'worktree advisory drift sees uncommitted signed decideADR');
 
     // 3. checkArchRings({ sha }) reads committed ring inversion even if reverted on disk
     fs.mkdirSync(path.join(dir, 'src/domain'), { recursive: true });

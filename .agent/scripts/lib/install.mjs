@@ -404,6 +404,10 @@ export function runDoctor({ repoRoot = '.', fix = false, gitVersionRaw = null } 
   }
   const keyInfo = inspectReceiptKeyStatus(absRoot);
   const keyPermUnsafe = process.platform !== 'win32' && keyInfo.source === 'file' && keyInfo.mode !== null && (keyInfo.mode & 0o077) !== 0;
+  const hardwareKeyWarning =
+    keyInfo.source === 'sshsig' && keyInfo.usable && keyInfo.hardwareKey === false
+      ? 'No hardware-backed SSH key (sk-*) found in .agent/allowed_signers; software SSH keys without agent confirmation can be invoked non-interactively.'
+      : null;
   const ciSecretHint = wfExists && keyInfo.source === 'file' && keyInfo.usable
     ? "Provision CI secret with: tr -d '\\r\\n' < .agent/.receipt-key | gh secret set SEALIT_RECEIPT_KEY"
     : null;
@@ -418,7 +422,7 @@ export function runDoctor({ repoRoot = '.', fix = false, gitVersionRaw = null } 
   return {
     passed, nodeVersion: process.version, nodeOk, gitVersion, gitOk, config: cfgCheck, policyOk, gitignore, hooks,
     workflow: { exists: wfExists, legacyNeedsUpgrade: wfLegacy, path: '.github/workflows/sealit-quality-gate.yml' },
-    receiptKey: { ...keyInfo, permUnsafe: keyPermUnsafe, ciSecretHint }, skills,
+    receiptKey: { ...keyInfo, permUnsafe: keyPermUnsafe, hardwareKeyWarning, ciSecretHint }, skills,
     auditChain: { valid: auditChain.valid, recordsCount: auditChain.recordsCount, gateReceiptsCount: auditChain.gateReceiptsCount, error: auditChain.error || null }
   };
 }
@@ -502,7 +506,7 @@ function resolveSourceSubdir(absSource, primaryRel, globalRel) {
 
 const STRICT_SSH_KEY_TYPE_RE = /^(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)$/;
 
-function scaffoldAllowedSigners(absTarget, { homeDir = null, sshKey = null, warnings = [] } = {}) {
+function scaffoldAllowedSigners(absTarget, { homeDir = null, sshKey = null, explicit = false, warnings = [] } = {}) {
   const signersPath = resolveInsideRepo(absTarget, '.agent/allowed_signers');
   const st = fs.lstatSync(signersPath, { throwIfNoEntry: false });
   if (st?.isSymbolicLink()) {
@@ -518,9 +522,11 @@ function scaffoldAllowedSigners(absTarget, { homeDir = null, sshKey = null, warn
   if (sshKey) {
     candidates.push(expandTilde(String(sshKey).trim()));
   } else {
-    const configured = resolveSshSigningKey(absTarget);
-    if (configured) candidates.push(configured);
-    for (const k of ['id_ed25519.pub', 'id_ecdsa.pub', 'id_rsa.pub']) {
+    if (!homeDir || String(process.env.SEALIT_SIGNING_KEY || '').trim()) {
+      const configured = resolveSshSigningKey(absTarget);
+      if (configured) candidates.push(configured);
+    }
+    for (const k of ['id_ed25519_sk.pub', 'id_ecdsa_sk.pub', 'id_ed25519.pub', 'id_ecdsa.pub', 'id_rsa.pub']) {
       candidates.push(path.join(resolvedHome, '.ssh', k));
     }
   }
@@ -538,7 +544,9 @@ function scaffoldAllowedSigners(absTarget, { homeDir = null, sshKey = null, warn
     }
   }
   if (!pubLine) {
-    warnings.push('--sshsig requested but no valid SSH public key found; pass --ssh-key <path>.pub or create .agent/allowed_signers manually.');
+    if (explicit) {
+      warnings.push('--sshsig requested but no valid SSH public key found; pass --ssh-key <path>.pub or create .agent/allowed_signers manually.');
+    }
     return { created: false, existed: false, path: signersPath };
   }
   const rawIdentity = (gitOutput(['config', '--get', 'user.email'], absTarget) || gitOutput(['config', '--get', 'user.name'], absTarget) || 'maintainer')
@@ -553,7 +561,7 @@ function scaffoldAllowedSigners(absTarget, { homeDir = null, sshKey = null, warn
 
 export async function installFramework({
   targetDir = '.', sourceRoot = PACKAGE_ROOT, agents = null, globalMode = false,
-  homeDir = null, force = false, yes = false, sshsig = false, sshKey = null, input = null, output = null, fsImpl = fs
+  homeDir = null, force = false, yes = false, sshsig = false, sshKey = null, hmac = false, input = null, output = null, fsImpl = fs
 } = {}) {
   const absTarget = path.resolve(targetDir);
   const absSource = path.resolve(sourceRoot);
@@ -675,10 +683,22 @@ export async function installFramework({
   scaffoldArchlensPolicy(absTarget, { force: false });
   const hasGit = fileExists(path.join(absTarget, '.git'));
   if (hasGit) installHooks({ repoRoot: absTarget, fsImpl });
-  const sshsigRes = sshsig ? scaffoldAllowedSigners(absTarget, { homeDir, sshKey, warnings }) : { created: false, existed: false };
   const chain = verifyAuditChain(absTarget);
+  const keyStatusBefore = inspectReceiptKeyStatus(absTarget);
+  const explicitSsh = Boolean(sshsig || sshKey);
+  const trySsh = !hmac && (explicitSsh || (hasGit && !cfgExists && chain.valid && chain.gateReceiptsCount === 0 && keyStatusBefore.source === 'none'));
+  const sshsigRes = trySsh ? scaffoldAllowedSigners(absTarget, { homeDir, sshKey, explicit: explicitSsh, warnings }) : { created: false, existed: false };
   const receiptKeyCreated = hasGit && !cfgExists && !sshsigRes.created && !sshsigRes.existed && chain.valid && chain.gateReceiptsCount === 0 && inspectReceiptKeyStatus(absTarget).source === 'none';
-  if (receiptKeyCreated) loadReceiptKey(absTarget, { create: true });
+  if (receiptKeyCreated) {
+    loadReceiptKey(absTarget, { create: true });
+    warnings.push(
+      'Using symmetric HMAC-SHA256 fallback (.agent/.receipt-key): an AI agent in the same shell can sign local approvals. Configure an SSH key (preferably a hardware sk-* key) for human-bound SSHSIG approvals.'
+    );
+  } else if (hmac && !sshsigRes.created && !sshsigRes.existed) {
+    warnings.push(
+      'HMAC-SHA256 mode selected (--hmac): an AI agent in the same shell can sign local approvals. Prefer OpenSSH SSHSIG (.agent/allowed_signers) with a hardware sk-* key.'
+    );
+  }
   assertNoSymlinkAncestors(absTarget, path.join(absTarget, '.github/workflows'));
   installCIWorkflow({ repoRoot: absTarget, force, upgradeLegacy: true });
 

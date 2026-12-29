@@ -11,6 +11,7 @@ import { loadEffectivePolicy, stableJson } from './config.mjs';
 import { appendAuditRecord } from './ledger.mjs';
 import { checkArchRings, patternMatchesPath } from './arch.mjs';
 import { isTestFilePath } from './parsers.mjs';
+import { computeAdrBodyHash, signAdrDecision, verifyAdrDecisionSignature } from './signing.mjs';
 
 export { checkArchRings, computeAlignmentHashes };
 
@@ -75,6 +76,11 @@ function parseAdrRecord(relFile, raw) {
     files: parseListField(frontmatter.files),
     decidedBy: frontmatter.decidedBy || null,
     decidedAt: frontmatter.decidedAt || null,
+    decisionAlg: frontmatter.decisionAlg || null,
+    decisionPrincipal: frontmatter.decisionPrincipal || null,
+    decisionKeyId: frontmatter.decisionKeyId || null,
+    decisionSig: frontmatter.decisionSig || null,
+    bodySha256: computeAdrBodyHash(body),
     file: relFile,
     sha256: crypto.createHash('sha256').update(raw.replace(/\r\n/g, '\n')).digest('hex')
   };
@@ -206,12 +212,17 @@ export function decideADR({ adrId, status, action, reviewer = '@reviewer', reaso
   const now = new Date().toISOString();
   const cleanReviewer = String(reviewer || '@reviewer').trim();
   const cleanReason = String(reason || 'Reviewed and decided').trim();
-  const decisionLines = [`decidedBy: ${JSON.stringify(cleanReviewer)}`, `decidedAt: ${now}`, `decisionReason: ${JSON.stringify(cleanReason)}`];
 
-  let updated;
+  let nextFmLines;
+  let restBody;
+  let effectiveId = found.id;
+  let effectiveScope = VALID_ADR_SCOPES.has(found.scope) ? found.scope : 'architectural';
+  let effectiveFiles = found.files || [];
+  let effectiveSupersedes = found.supersedes || [];
+
   const fmEndIdx = raw.startsWith('---\n') ? raw.indexOf('\n---', 3) : -1;
   if (fmEndIdx !== -1) {
-    let rawFmLines = raw.slice(4, fmEndIdx).split('\n').filter((l) => !/^(?:decidedBy|decidedAt|decisionReason):\s*/.test(l));
+    let rawFmLines = raw.slice(4, fmEndIdx).split('\n').filter((l) => !/^(?:decidedBy|decidedAt|decisionReason|decisionAlg|decisionPrincipal|decisionKeyId|decisionSig):\s*/.test(l));
     const filesStartIdx = rawFmLines.findIndex((l) => /^files:\s*/.test(l));
     let filesEndIdx = filesStartIdx;
     let hasBlockItems = false;
@@ -226,14 +237,16 @@ export function decideADR({ adrId, status, action, reviewer = '@reviewer', reaso
     const stripExistingFiles = (lines) => (filesStartIdx === -1 ? lines : [...lines.slice(0, filesStartIdx), ...lines.slice(filesEndIdx + 1)]);
     if (explicitFiles !== null) {
       rawFmLines = [...stripExistingFiles(rawFmLines), `files: [${explicitFiles.join(', ')}]`];
+      effectiveFiles = explicitFiles;
     } else if (nextStatus === 'accepted' && !hasNonEmptyFiles) {
       const autoFiles = collectActiveTriggerFiles(repoRoot);
       if (autoFiles.length > 0) {
         rawFmLines = [...stripExistingFiles(rawFmLines), `files: [${autoFiles.join(', ')}]`];
+        effectiveFiles = autoFiles;
       }
     }
     let replacedStatus = false;
-    const nextFmLines = rawFmLines.map((l) => {
+    nextFmLines = rawFmLines.map((l) => {
       if (!replacedStatus && /^status:\s*/.test(l)) {
         replacedStatus = true;
         return `status: ${nextStatus}`;
@@ -241,23 +254,54 @@ export function decideADR({ adrId, status, action, reviewer = '@reviewer', reaso
       return l;
     });
     if (!replacedStatus) nextFmLines.push(`status: ${nextStatus}`);
-    const restBody = raw.slice(fmEndIdx + 4).replace(/^- \*\*Status\*\*:\s*`[^`]+`/m, () => `- **Status**: \`${nextStatus}\``);
-    updated = `---\n${[...nextFmLines, ...decisionLines].join('\n')}\n---${restBody}`;
+    restBody = raw.slice(fmEndIdx + 4).replace(/^- \*\*Status\*\*:\s*`[^`]+`/m, () => `- **Status**: \`${nextStatus}\``);
+    effectiveScope = found.scope;
   } else {
-    const safeId = /^ADR-\d+$/.test(found.id) ? found.id : targetId;
-    const safeScope = VALID_ADR_SCOPES.has(found.scope) ? found.scope : 'architectural';
+    effectiveId = /^ADR-\d+$/.test(found.id) ? found.id : targetId;
     const stampFiles = explicitFiles !== null ? explicitFiles : (nextStatus === 'accepted' ? collectActiveTriggerFiles(repoRoot) : []);
-    const fm = [
-      '---', `id: ${safeId}`, `title: ${JSON.stringify(found.title)}`, `scope: ${safeScope}`, `status: ${nextStatus}`,
-      ...(stampFiles.length > 0 ? [`files: [${stampFiles.join(', ')}]`] : []),
-      ...decisionLines, '---', ''
-    ].join('\n');
-    updated = `${fm}${raw}`;
+    effectiveFiles = stampFiles;
+    effectiveSupersedes = [];
+    nextFmLines = [
+      `id: ${effectiveId}`,
+      `title: ${JSON.stringify(found.title)}`,
+      `scope: ${effectiveScope}`,
+      `status: ${nextStatus}`,
+      ...(stampFiles.length > 0 ? [`files: [${stampFiles.join(', ')}]`] : [])
+    ];
+    restBody = `\n${raw}`;
   }
+
+  const bodySha256 = computeAdrBodyHash(restBody);
+  const sigRes = signAdrDecision(
+    {
+      id: effectiveId,
+      scope: effectiveScope,
+      status: nextStatus,
+      files: effectiveFiles,
+      supersedes: effectiveSupersedes,
+      decidedBy: cleanReviewer,
+      decidedAt: now,
+      bodySha256
+    },
+    { repoRoot }
+  );
+  if (!sigRes.success) return { success: false, error: sigRes.error };
+
+  const finalReviewer = sigRes.decidedBy || cleanReviewer;
+  const decisionLines = [
+    `decidedBy: ${JSON.stringify(finalReviewer)}`,
+    `decidedAt: ${now}`,
+    `decisionReason: ${JSON.stringify(cleanReason)}`,
+    `decisionAlg: ${sigRes.decisionAlg}`,
+    ...(sigRes.decisionPrincipal ? [`decisionPrincipal: ${JSON.stringify(sigRes.decisionPrincipal)}`] : []),
+    `decisionKeyId: ${JSON.stringify(sigRes.decisionKeyId)}`,
+    `decisionSig: ${JSON.stringify(sigRes.decisionSig)}`
+  ];
+  const updated = `---\n${[...nextFmLines, ...decisionLines].join('\n')}\n---${restBody}`;
 
   writeFileAtomic(absFile, updated);
   syncProductAdrIndex(repoRoot);
-  appendAuditRecord({ event: nextStatus === 'accepted' ? 'ADR_APPROVED' : 'ADR_DECIDED', metadata: { id: targetId, status: nextStatus, reviewer: cleanReviewer, reason: cleanReason, file: found.file }, repoRoot });
+  appendAuditRecord({ event: nextStatus === 'accepted' ? 'ADR_APPROVED' : 'ADR_DECIDED', metadata: { id: targetId, status: nextStatus, reviewer: finalReviewer, decisionAlg: sigRes.decisionAlg, reason: cleanReason, file: found.file }, repoRoot });
   return { success: true, adr: listADRs(repoRoot).find((a) => a.id === targetId) };
 }
 
@@ -521,8 +565,16 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
     return false;
   });
 
-  const blockingAdrs = relevantAdrs.filter((a) => a.status === 'pending_approval' || a.status === 'rejected');
-  const acceptedAdrs = relevantAdrs.filter((a) => a.status === 'accepted');
+  const unsignedAdrs = relevantAdrs.filter((a) => {
+    if (a.status !== 'accepted' || !diffAdrFiles.has(a.file)) return false;
+    return !verifyAdrDecisionSignature(a, { repoRoot, baseSha: mergeBase, headSha: fromCommit ? cs.headSha : null }).valid;
+  });
+  const unsignedSet = new Set(unsignedAdrs.map((a) => a.file));
+  const blockingAdrs = [
+    ...relevantAdrs.filter((a) => a.status === 'pending_approval' || a.status === 'rejected'),
+    ...unsignedAdrs
+  ];
+  const acceptedAdrs = relevantAdrs.filter((a) => a.status === 'accepted' && !unsignedSet.has(a.file));
 
   if (contractErrors.length > 0) {
     return {
@@ -554,7 +606,10 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
         linkedADRs: [],
         blockingADRs: blockingAdrs.map((a) => a.id),
         remediationCommand: `node .agent/scripts/sealit-engine.mjs adr decide --id ${blockingAdrs[0].id} --status approve --reviewer "@reviewer" --reason "<rationale>"`,
-        message: `UNAPPROVED_ADR_DRIFT: ADR(s) ${blockingAdrs.map((a) => `${a.id} (${a.status})`).join(', ')} require approval.`
+        message:
+        unsignedAdrs.length > 0
+          ? `UNSIGNED_ADR_DECISION: ADR(s) ${unsignedAdrs.map((a) => a.id).join(', ')} lack a valid cryptographic decision signature; run 'sealit adr decide --status approve'.`
+          : `UNAPPROVED_ADR_DRIFT: ADR(s) ${blockingAdrs.map((a) => `${a.id} (${a.status})`).join(', ')} require approval.`
       };
     }
     return {
@@ -600,8 +655,10 @@ export function checkSpecDrift({ ticketId = null, baseBranch = null, changeSet =
         : `node .agent/scripts/sealit-engine.mjs adr create --title "<decision>" --scope ${reqScope} --ticket ${normTicket || '<id>'} --files "${uncoveredFiles.join(',')}"`,
     message: passed
       ? `Spec drift verified and governed by ${acceptedAdrs.map((a) => a.id).join(', ')}.`
-      : blockingAdrs.length > 0
-        ? `UNAPPROVED_ADR_DRIFT: ADR(s) ${blockingAdrs.map((a) => `${a.id} (${a.status})`).join(', ')} require explicit approval.`
+      : unsignedAdrs.length > 0
+        ? `UNSIGNED_ADR_DECISION: ADR(s) ${unsignedAdrs.map((a) => a.id).join(', ')} lack a valid cryptographic decision signature; run 'sealit adr decide --status approve'.`
+        : blockingAdrs.length > 0
+          ? `UNAPPROVED_ADR_DRIFT: ADR(s) ${blockingAdrs.map((a) => `${a.id} (${a.status})`).join(', ')} require explicit approval.`
         : `UNDECLARED_SPEC_DRIFT: ${uncoveredTriggers.length} structural change(s) (${uncoveredFiles.join(', ')}) require an accepted ADR covering them in docs/adr/.`
   };
 }

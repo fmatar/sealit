@@ -915,7 +915,7 @@ describe('Ring 2: lib/install.mjs', () => {
     await withoutReceiptEnv(async () => {
       const fresh = createTempGitRepo();
       cleanups.push(fresh.cleanup);
-      const r1 = await installFramework({ targetDir: fresh.dir, sourceRoot: src.srcDir, agents: ['claude'], yes: true });
+      const r1 = await installFramework({ targetDir: fresh.dir, sourceRoot: src.srcDir, agents: ['claude'], hmac: true, yes: true });
       assert.equal(r1.receiptKeyCreated, true);
       const key = path.join(fresh.dir, '.agent/.receipt-key');
       if (process.platform !== 'win32') assert.equal(fs.statSync(key).mode & 0o777, 0o600);
@@ -923,7 +923,7 @@ describe('Ring 2: lib/install.mjs', () => {
       const before = fs.readFileSync(key, 'utf8');
       assert.ok(before.trim().length >= 32);
 
-      const r2 = await installFramework({ targetDir: fresh.dir, sourceRoot: src.srcDir, agents: ['claude'], yes: true });
+      const r2 = await installFramework({ targetDir: fresh.dir, sourceRoot: src.srcDir, agents: ['claude'], hmac: true, yes: true });
       assert.equal(r2.receiptKeyCreated, false);
       assert.equal(fs.readFileSync(key, 'utf8'), before);
 
@@ -1077,8 +1077,8 @@ describe('Ring 2: lib/install.mjs', () => {
       assert.ok(globalClaudeMd.includes(path.join(fakeHome, '.sealit', 'scripts', 'sealit-engine.mjs')));
       assert.equal(globalClaudeMd.includes('.agent/scripts/sealit-engine.mjs'), false);
 
-      // Local install includes .worktrees/ in .gitignore and .env in Claude deny rules
-      const locRes = await installFramework({ targetDir: dir, sourceRoot: src.srcDir, agents: ['claude'], yes: true });
+      // Local install (--hmac mode) includes .worktrees/ in .gitignore and .env in Claude deny rules
+      const locRes = await installFramework({ targetDir: dir, sourceRoot: src.srcDir, agents: ['claude'], hmac: true, yes: true });
       assert.equal(locRes.success, true);
       assert.match(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), /\.worktrees\//);
       const settings = JSON.parse(fs.readFileSync(path.join(dir, '.claude/settings.json'), 'utf8'));

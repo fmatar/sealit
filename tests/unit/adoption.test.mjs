@@ -34,7 +34,7 @@ describe('End-to-End First Adoption Flow', () => {
       git(dir, 'add', '-A');
       git(dir, 'commit', '-qm', 'chore: initial app');
 
-      const init = await installFramework({ targetDir: dir, sourceRoot: REPO_ROOT, agents: ['claude'], yes: true });
+      const init = await installFramework({ targetDir: dir, sourceRoot: REPO_ROOT, agents: ['claude'], hmac: true, yes: true });
       assert.equal(init.success, true);
       assert.equal(init.receiptKeyCreated, true);
       assert.equal(fs.existsSync(path.join(dir, '.agent/.receipt-key')), true);

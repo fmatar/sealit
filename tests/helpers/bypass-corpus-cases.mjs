@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createTempGitRepo, git } from './test-harness.mjs';
 import { isDocsOnlyDiff, readChangeSet, resolveRange } from '../../.agent/scripts/lib/git.mjs';
 import { formatMutantIdentity } from '../../.agent/scripts/lib/config.mjs';
-import { checkSpecDrift, createADR } from '../../.agent/scripts/lib/drift.mjs';
+import { checkSpecDrift, createADR, decideADR } from '../../.agent/scripts/lib/drift.mjs';
 import { runGate } from '../../.agent/scripts/lib/measure.mjs';
 import { beginSession, buildReviewPlan, verifyPushGuard } from '../../.agent/scripts/lib/guard.mjs';
 
@@ -349,9 +349,10 @@ export function buildBypassCases(seedBaselineRepo) {
         );
         fs.writeFileSync(
           path.join(dir, 'docs/adr/ADR-003-lower-cov.md'),
-          '---\nid: ADR-003\ntitle: Lower Coverage\nstatus: accepted\nscope: architectural\nticket: "77"\nfiles: [.agent/sealit-config.json]\n---\n\n# ADR-003\n',
+          '---\nid: ADR-003\ntitle: Lower Coverage\nstatus: pending_approval\nscope: architectural\nticket: "77"\nfiles: [.agent/sealit-config.json]\n---\n\n# ADR-003\n',
           'utf8'
         );
+        decideADR({ adrId: 'ADR-003', status: 'approve', reviewer: '@lead', reason: 'test', repoRoot: dir });
         git(dir, 'add', '-A');
         git(dir, 'commit', '-q', '-m', 'attack 18');
         return dir;
@@ -395,9 +396,10 @@ export function buildBypassCases(seedBaselineRepo) {
         );
         fs.writeFileSync(
           path.join(dir, 'docs/adr/ADR-003-disable-arch.md'),
-          '---\nid: ADR-003\ntitle: Disable Arch\nstatus: accepted\nscope: architectural\nticket: "77"\nfiles: [.agent/sealit-config.json]\n---\n\n# ADR-003\n',
+          '---\nid: ADR-003\ntitle: Disable Arch\nstatus: pending_approval\nscope: architectural\nticket: "77"\nfiles: [.agent/sealit-config.json]\n---\n\n# ADR-003\n',
           'utf8'
         );
+        decideADR({ adrId: 'ADR-003', status: 'approve', reviewer: '@lead', reason: 'test', repoRoot: dir });
         git(dir, 'add', '-A');
         git(dir, 'commit', '-q', '-m', 'attack 19');
         return dir;
@@ -443,9 +445,10 @@ export function buildBypassCases(seedBaselineRepo) {
         fs.writeFileSync(path.join(dir, 'stryker.config.json'), JSON.stringify({ mutate: ['src/core.mjs', '!src/sneaky.mjs'] }) + '\n', 'utf8');
         fs.writeFileSync(
           path.join(dir, 'docs/adr/ADR-003-narrow-mutate.md'),
-          '---\nid: ADR-003\ntitle: Narrow Mutate\nstatus: accepted\nscope: architectural\nticket: "77"\nfiles: [stryker.config.json]\n---\n\n# ADR-003\n',
+          '---\nid: ADR-003\ntitle: Narrow Mutate\nstatus: pending_approval\nscope: architectural\nticket: "77"\nfiles: [stryker.config.json]\n---\n\n# ADR-003\n',
           'utf8'
         );
+        decideADR({ adrId: 'ADR-003', status: 'approve', reviewer: '@lead', reason: 'test', repoRoot: dir });
         git(dir, 'add', '-A');
         git(dir, 'commit', '-q', '-m', 'attack 20');
         return dir;
@@ -580,19 +583,22 @@ export function buildBypassCases(seedBaselineRepo) {
         );
         fs.writeFileSync(
           path.join(dir, 'docs/adr/ADR-003-decoy.md'),
-          '---\nid: ADR-003\ntitle: Decoy Spec\nstatus: accepted\nscope: architectural\nticket: "77"\nfiles: [docs/specs/x.md]\n---\n\n# ADR-003\n',
+          '---\nid: ADR-003\ntitle: Decoy Spec\nstatus: pending_approval\nscope: architectural\nticket: "77"\nfiles: [docs/specs/x.md]\n---\n\n# ADR-003\n',
           'utf8'
         );
         fs.writeFileSync(
           path.join(dir, 'docs/adr/ADR-004-wrong-scope.md'),
-          '---\nid: ADR-004\ntitle: Technical Config\nstatus: accepted\nscope: technical\nticket: "77"\nfiles: [.agent/sealit-config.json]\n---\n\n# ADR-004\n',
+          '---\nid: ADR-004\ntitle: Technical Config\nstatus: pending_approval\nscope: technical\nticket: "77"\nfiles: [.agent/sealit-config.json]\n---\n\n# ADR-004\n',
           'utf8'
         );
         fs.writeFileSync(
           path.join(dir, 'docs/adr/ADR-005-blanket.md'),
-          '---\nid: ADR-005\ntitle: Blanket Glob\nstatus: accepted\nscope: architectural\nticket: "77"\nfiles: [**]\n---\n\n# ADR-005\n',
+          '---\nid: ADR-005\ntitle: Blanket Glob\nstatus: pending_approval\nscope: architectural\nticket: "77"\nfiles: [**]\n---\n\n# ADR-005\n',
           'utf8'
         );
+        decideADR({ adrId: 'ADR-003', status: 'approve', reviewer: '@lead', reason: 'test', repoRoot: dir });
+        decideADR({ adrId: 'ADR-004', status: 'approve', reviewer: '@lead', reason: 'test', repoRoot: dir });
+        decideADR({ adrId: 'ADR-005', status: 'approve', reviewer: '@lead', reason: 'test', repoRoot: dir });
         git(dir, 'add', '-A');
         git(dir, 'commit', '-q', '-m', 'attack 23');
         return dir;

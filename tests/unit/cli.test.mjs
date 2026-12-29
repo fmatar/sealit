@@ -231,8 +231,9 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       assert.equal(cliExitCode(await runCLI(['guard', 'banana'], null, dir)), 2);
       assert.equal(cliExitCode(await runCLI(['hooks', 'banana'], null, dir)), 2);
 
-      // Local init provisions config, policy, hooks, and skills; commit baseline on develop so feature branch is pure docs-only
-      const initRes = await runCLI(['init', '--yes', '--agents=claude,cursor', '--with-hooks'], null, dir);
+      // Local init (--hmac explicit fallback) provisions config, policy, hooks, and skills; commit baseline on develop so feature branch is pure docs-only
+      assert.equal(cliExitCode(await runCLI(['init', '--hmac', '--sshsig'], null, dir)), 2);
+      const initRes = await runCLI(['init', '--yes', '--hmac', '--agents=claude,cursor', '--with-hooks'], null, dir);
       assert.equal(initRes.success, true);
       assert.match(formatCLIResult('init', initRes), /Initialized.*\.agent\/\.receipt-key/);
       assert.equal((await runCLI(['config', 'check'], null, dir)).success, true);

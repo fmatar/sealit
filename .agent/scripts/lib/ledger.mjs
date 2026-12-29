@@ -16,6 +16,13 @@ import {
 export const AUDIT_LEDGER_FILE = 'docs/AUDIT_CHAIN.jsonl';
 export const AUDIT_ARCHIVE_DIR = 'docs/audit-archive';
 export const GENESIS_HASH = '0000000000000000000000000000000000000000000000000000000000000000';
+export const CURRENT_RECORD_VERSION = '0.2.0';
+export const SUPPORTED_RECORD_VERSIONS = Object.freeze(new Set(['0.1.0', '0.2.0']));
+
+export function isSupportedRecordVersion(ver, { allowLegacyUnversioned = false } = {}) {
+  if (ver === undefined && allowLegacyUnversioned) return true;
+  return typeof ver === 'string' && SUPPORTED_RECORD_VERSIONS.has(ver);
+}
 
 export function canonicalJSON(value) {
   if (Array.isArray(value)) {
@@ -68,6 +75,9 @@ export function verifyAuditChainContent(rawContent = '') {
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { valid: false, errorIndex: i, error: `Malformed record at line ${i + 1}: expected JSON object.`, recordsCount: lines.length, gateReceiptsCount };
+    }
+    if (!isSupportedRecordVersion(parsed.version, { allowLegacyUnversioned: true })) {
+      return { valid: false, errorIndex: i, error: `Unsupported audit record format version '${parsed.version}' at line ${i + 1}.`, recordsCount: lines.length, gateReceiptsCount };
     }
     if (parsed.index !== i) {
       return { valid: false, errorIndex: i, error: `Index mismatch at record ${i}: expected ${i}, found ${parsed.index}`, recordsCount: lines.length, gateReceiptsCount };
