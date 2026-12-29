@@ -2,7 +2,7 @@
 
 ## 1. Meta & Traceability
 - **Product Title**: Sealit Alignment + Proof Kernel (`sealit` · [sealit.dev](https://sealit.dev))
-- **Version**: `0.0.5`
+- **Version**: `0.1.1`
 - **Constitutional Source of Truth**: [`PRODUCT.md`](../PRODUCT.md)
 - **Companion System Specification**: [`docs/SRS.md`](./SRS.md)
 - **Status**: `ACTIVE`
@@ -16,10 +16,10 @@
 ### In Scope
 - **CAP-01**: Git Flow branch protection, linked `git worktree` support, and 4-Layer Git hooks ([`docs/specs/cap-01-git-and-worktree-guard.md`](./specs/cap-01-git-and-worktree-guard.md)).
 - **CAP-02**: Schema-validated `.agent/sealit-config.json` and shell-free `execFileSync` command execution ([`docs/specs/cap-02-config-and-shell-free-execution.md`](./specs/cap-02-config-and-shell-free-execution.md)).
-- **CAP-03**: Spec/manifest/contract drift detection, human-approved ADRs, and [Archlens](https://github.com/fmatar/archlens) concentric ring & cycle governance ([`docs/specs/cap-03-spec-adr-and-ring-alignment.md`](./specs/cap-03-spec-adr-and-ring-alignment.md)).
+- **CAP-03**: Spec/manifest/contract drift detection, cryptographically signed ADRs, and [Archlens](https://github.com/fmatar/archlens) concentric ring & cycle governance with `tsconfig`/`jsconfig` alias resolution ([`docs/specs/cap-03-spec-adr-and-ring-alignment.md`](./specs/cap-03-spec-adr-and-ring-alignment.md)).
 - **CAP-04**: Single-path (`docs-only` vs `code`) quality gate measuring real coverage/mutation reports and scanning diffs for leaked secrets ([`docs/specs/cap-04-single-path-measured-gate.md`](./specs/cap-04-single-path-measured-gate.md)).
-- **CAP-05**: Append-only SHA-256 hash chain (`docs/AUDIT_CHAIN.jsonl`) and multi-topology dual-mode `SSHSIG` / `HMAC-SHA256` Stage 7 merge receipts ([`docs/specs/cap-05-cryptographic-merge-receipts.md`](./specs/cap-05-cryptographic-merge-receipts.md)).
-- **CAP-06**: 6 canonical `sealit*` skills (`sealit`, `sealit-spec`, `sealit-adr`, `sealit-tdd`, `sealit-gate`, `sealit-flow`), symlink-safe local/global installer, and read-only `doctor` ([`docs/specs/cap-06-canonical-skills-and-installer.md`](./specs/cap-06-canonical-skills-and-installer.md)).
+- **CAP-05**: Conflict-free per-record audit store (`docs/audit/records/YYYY/MM/`) with frozen/legacy hash-chain continuity (`docs/AUDIT_CHAIN.jsonl`) and multi-topology dual-mode `SSHSIG` / `HMAC-SHA256` Stage 7 merge receipts ([`docs/specs/cap-05-cryptographic-merge-receipts.md`](./specs/cap-05-cryptographic-merge-receipts.md)).
+- **CAP-06**: 6 canonical `sealit*` skills (`sealit`, `sealit-spec`, `sealit-adr`, `sealit-tdd`, `sealit-gate`, `sealit-flow`), SSHSIG-by-default multi-agent installer with starter ADR seeding, `sealit upgrade`, `sealit fork-pr`, SHA-pinned polyglot CI generators, and read-only `doctor` ([`docs/specs/cap-06-canonical-skills-and-installer.md`](./specs/cap-06-canonical-skills-and-installer.md)).
 
 ### Out of Scope (Non-Goals in OSS Kernel)
 - Embedded HTTP UI servers or visual dashboards (delegated to [Archlens](https://github.com/fmatar/archlens) or commercial cloud telemetry).

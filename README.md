@@ -26,7 +26,7 @@
 - **Protected branches stay clean** — Git hooks block direct commits or pushes to `main` and `develop` and isolate concurrent agent sessions across branches and git worktrees.
 - **Specs, dependencies, and contracts don't drift silently** — Edits to `PRODUCT.md`, `docs/specs/*`, dependency manifests, schemas, OpenAPI specs, or optional layer boundary rules require a human-approved ADR before the gate passes.
 - **Diffs are actually tested, not rubber-stamped** — Parses fresh coverage and diff-scoped mutation reports directly on changed hunks, failing closed on stale reports, unimported `0%` files, shell metacharacters, or leaked secrets.
-- **Every PR carries a cryptographic merge receipt** — Signs `HEAD`, the content tree hash, spec/ADR hashes, measured diff coverage & mutation scores, and reviewer sign-off into an append-only hash chain (`docs/AUDIT_CHAIN.jsonl`) that survives Squash, `--no-ff`, and fast-forward merges.
+- **Every PR carries a cryptographic merge receipt** — Signs `HEAD`, the content tree hash, spec/ADR hashes, measured diff coverage & mutation scores, and reviewer sign-off into conflict-free per-record audit files (`docs/audit/records/YYYY/MM/`, with legacy `docs/AUDIT_CHAIN.jsonl` support) that survive stale-branch Squash, `--no-ff`, and fast-forward merges with zero merge conflicts.
 
 ---
 
@@ -64,31 +64,29 @@ Requires **Node.js `>= 22`** and **Git `>= 2.38`**.
 ### 1. Initialize your repository (one-time)
 
 ```bash
-# Recommended: OpenSSH SSHSIG (zero shared CI secret — scaffolds .agent/allowed_signers from your SSH key)
-npx --yes @sealit/cli init --sshsig
-
-# Or standard HMAC-SHA256 mode (generates gitignored .agent/.receipt-key)
+# Default when an SSH key exists: OpenSSH SSHSIG (zero shared CI secret — scaffolds .agent/allowed_signers)
 npx --yes @sealit/cli init
+
+# Or explicit HMAC-SHA256 fallback (generates gitignored .agent/.receipt-key)
+npx --yes @sealit/cli init --hmac
 ```
 
-The interactive setup detects your language stack (including npm/pnpm/Cargo/Go workspace monorepos), scaffolds `.agent/sealit-config.json`, installs Git hooks and `.github/workflows/sealit-quality-gate.yml` (or `.gitlab-ci.yml` via `ci-workflow --provider gitlab`), configures skills for your selected coding agents, and sets up receipt signing.
+The interactive setup detects your language stack (including npm/pnpm/Cargo/Go workspace monorepos), scaffolds `.agent/sealit-config.json`, installs Git hooks and SHA-pinned `.github/workflows/sealit-quality-gate.yml` (or `.gitlab-ci.yml` via `ci-workflow --provider gitlab`), configures skills for your selected coding agents, sets up receipt signing, and seeds + signs `ADR-001` when your signing key is ready.
 
-Upload the signing key to your CI secret store (`SEALIT_RECEIPT_KEY`) once so pipelines can verify receipts:
+If you chose `--hmac` mode, upload `.agent/.receipt-key` to your CI secret store (`SEALIT_RECEIPT_KEY`) once so pipelines can verify receipts:
 
 ```bash
-# Standard mode (HMAC-SHA256 shared team secret on GitHub Actions)
+# HMAC-SHA256 fallback mode (shared secret on GitHub Actions)
 tr -d '\r\n' < .agent/.receipt-key | gh secret set SEALIT_RECEIPT_KEY
 ```
 
-Commit the initial scaffold on an onboarding branch and record your first architectural ADR for the new `.archlens/policy.json` (required by `sealit drift` on first adoption, and whenever you later change `.agent/sealit-config.json` or `.archlens/policy.json`):
+Commit the initial scaffold on an onboarding branch and run `gate` -> `review record --commit`:
 
 ```bash
 npx @sealit/cli begin --title "adopt sealit" --type chore --checkout
-git add -A && git commit -m "chore: scaffold sealit"
-npx @sealit/cli adr create --title "Adopt sealit verification kernel" --scope architectural
-npx @sealit/cli adr decide --id ADR-001 --status approve --reviewer "@you" --reason "Initial adoption"
-git add docs/adr/ && git commit -m "docs(adr): approve ADR-001"
+git add -A && git commit -m "chore: adopt sealit"
 npx @sealit/cli gate
+npx @sealit/cli review record --verdict approve --reviewer "@you" --notes "Initial adoption" --commit
 ```
 
 Pre-existing Git hooks (such as Husky or Lefthook under `core.hooksPath`) are preserved automatically via marker-delimited `# SEALIT-HOOK:START/END` chaining.
@@ -274,11 +272,12 @@ Every command supports `--json` for structured machine output. In Claude Code, r
 
 | Command | What it does | Common flags |
 | :--- | :--- | :--- |
-| `init` | Scaffolds `.agent/sealit-config.json` (with monorepo workspace auto-discovery), Git hooks, CI workflow, agent skills, and receipt signing | `--agents`, `--sshsig`, `--ssh-key`, `--global`, `--yes`, `--force` |
-| `doctor` | Audits Node/Git versions, config validity, `.gitignore`, hooks, CI workflow, receipt key, skills, and ledger continuity | `--fix` (repairs & migrates in place) |
+| `init` | Scaffolds `.agent/sealit-config.json` (with monorepo workspace auto-discovery), Git hooks, SHA-pinned CI workflow, agent skills, SSHSIG/HMAC signing, and starter `ADR-001` | `--agents`, `--sshsig`, `--ssh-key`, `--hmac`, `--global`, `--yes`, `--force` |
+| `upgrade` | Refreshes vendored `.agent/scripts`, schemas, skills, hooks, and CI workflow without clobbering `sealit-config.json`, and pre-fills a pending architectural ADR | `--force`, `--no-adr`, `--agents` |
+| `doctor` | Audits Node/Git versions, config validity, `.gitignore`, hooks, CI workflow, signing key (with hardware `sk-*` advisory), skills, and audit store | `--fix` (repairs & migrates in place) |
 | `config check` | Validates `.agent/sealit-config.json` schema, thresholds, shell-free commands, and path confinement | `--json` |
 | `hooks install` | Installs or chains 4-layer Git hooks into repo-local hooks directory | `--json` |
-| `protect` | Configures GitHub branch protection rules and installs local Git hooks | `<branches...>`, `--approvals`, `--no-admins` |
+| `protect` | Configures GitHub branch protection rules (`strict: false` by default) and installs local Git hooks | `<branches...>`, `--approvals`, `--strict`, `--no-admins` |
 | `ci-workflow` | Generates or upgrades `.github/workflows/sealit-quality-gate.yml` or `.gitlab-ci.yml` | `--provider github\|gitlab`, `--force` |
 | `skill-audit` | Checks all 6 canonical skills for frontmatter rules, line budgets, allowlisted `npx` packages, and plugin version parity | `--json` |
 
@@ -287,9 +286,10 @@ Every command supports `--json` for structured machine output. In Claude Code, r
 | Command | What it does | Common flags |
 | :--- | :--- | :--- |
 | `begin` | Starts a tracked session and creates/checks out a feature, fix, or chore branch (or linked git worktree) | `--title`, `--type`, `--issue`, `--base`, `--checkout`, `--worktree` |
+| `fork-pr` | Imports an external fork PR/MR (`refs/pull/<n>/head` or `refs/merge-requests/<n>/head`) into a governed same-repo branch and session | `<pr-number>`, `--remote`, `--branch`, `--provider github\|gitlab` |
 | `status` | Shows active branch, session ticket, diff classification (`docs-only` vs `code`), drift status, and receipt readiness | `--json` |
-| `drift` | Verifies that changes to specs, manifests, schemas, contracts, or layer rules are covered by an approved ADR | `--base <branch>` |
-| `adr` | Lists ADRs (`adr list`), scaffolds a pending ADR with explicit `files:` scope (`adr create`), or records approval/rejection (`adr decide`) | `--title`, `--scope`, `--files`, `--id`, `--status approve\|reject`, `--reviewer` |
+| `drift` | Verifies that changes to specs, manifests, schemas, contracts, or layer rules are covered by a cryptographically signed `accepted` ADR | `--base <branch>` |
+| `adr` | Lists ADRs (`adr list`), scaffolds a collision-free ADR (`adr create`), cryptographically signs approval/rejection (`adr decide`), or syncs `PRODUCT.md` index (`adr index`) | `--title`, `--scope`, `--files`, `--id`, `--status approve\|reject`, `--write` |
 | `end` | Closes a completed session after merge and prunes clean linked worktrees without touching unsaved files | `--issue <id>` |
 
 ### Testing, Quality Gate & Signed Receipts
@@ -305,7 +305,7 @@ Every command supports `--json` for structured machine output. In Claude Code, r
 | `pr-body` | Generates a structured PR description with measured coverage/mutation proof and One-Way vs. Two-Way door blast radius | `--base <branch>` |
 | `receipt` | Signs a standalone `SSHSIG` or `HMAC-SHA256` merge receipt into `docs/AUDIT_CHAIN.jsonl` (e.g., for `docs-only` branches) | `--docs-only`, `--commit` |
 | `verify` | Verifies `docs/AUDIT_CHAIN.jsonl` hash continuity and validates the `SSHSIG` or `HMAC-SHA256` merge receipt for `HEAD` or a target commit | `--sha`, `--branch`, `--chain-only` |
-| `audit` | Verifies (`audit verify`), re-links branch records onto base (`audit reindex`), archives older epochs (`audit checkpoint`), or runs a 3-way Git merge driver (`audit merge-driver`) | `--base <branch>`, `--keep <n>`, `--write` |
+| `audit` | Verifies (`audit verify`), migrates legacy JSONL chain to conflict-free per-record files (`audit migrate`), re-links legacy chains (`audit reindex`), checkpoints epochs (`audit checkpoint`), or runs a 3-way merge driver (`audit merge-driver`) | `--base <branch>`, `--keep <n>`, `--write`, `--force` |
 
 <details>
 <summary><strong>Concurrent PRs & automatic <code>docs/AUDIT_CHAIN.jsonl</code> merge resolution</strong></summary>

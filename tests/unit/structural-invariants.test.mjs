@@ -45,7 +45,7 @@ function walkJsFiles(dir, base = dir) {
 }
 
 describe('sealit v0.1.0 Structural & Governance Invariants', () => {
-  it('Invariant 1: Exact 16-file runtime kernel, every file <= 850 LOC, and 0 Archlens ring or cycle violations', () => {
+  it('Invariant 1: Exact 19-file runtime kernel, every file <= 850 LOC, and 0 Archlens ring or cycle violations', () => {
     const actualFiles = walkJsFiles(path.join(REPO_ROOT, '.agent/scripts'), REPO_ROOT);
     assert.deepEqual(actualFiles, [...EXPECTED_RUNTIME_FILES].sort());
     assert.equal(fs.existsSync(path.join(REPO_ROOT, '.agent/scripts/workbench-assets')), false);
