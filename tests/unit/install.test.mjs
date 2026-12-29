@@ -15,6 +15,7 @@ import {
   SEALIT_GITIGNORE_ENTRIES,
   CLAUDE_SEALIT_ALLOW_RULES,
   CLAUDE_SEALIT_DENY_RULES,
+  buildRulesBlock,
   buildQualityGateWorkflow,
   upsertGitignore,
   auditSkills,
@@ -621,7 +622,7 @@ describe('Ring 2: lib/install.mjs', () => {
     assert.ok(iVerify < wf.indexOf('- name: Install Dependencies'), 'verify must run before npm ci/install');
     assert.ok(iVerify < wf.indexOf('npm test'), 'verify must run before PR tests');
     assert.ok(iVerify < wf.indexOf('gate --no-cache'), 'verify must run before the PR engine gate');
-    assert.match(wf, /uses: actions\/checkout@v7\n\s+with:\n\s+fetch-depth: 0\n\s+persist-credentials: false/);
+    assert.match(wf, /uses: actions\/checkout@[0-9a-f]{40} # v7\n\s+with:\n\s+fetch-depth: 0\n\s+persist-credentials: false/);
 
     const { dir, cleanup } = createTempGitRepo();
     cleanups.push(cleanup);
@@ -915,7 +916,7 @@ describe('Ring 2: lib/install.mjs', () => {
     await withoutReceiptEnv(async () => {
       const fresh = createTempGitRepo();
       cleanups.push(fresh.cleanup);
-      const r1 = await installFramework({ targetDir: fresh.dir, sourceRoot: src.srcDir, agents: ['claude'], yes: true });
+      const r1 = await installFramework({ targetDir: fresh.dir, sourceRoot: src.srcDir, agents: ['claude'], hmac: true, yes: true });
       assert.equal(r1.receiptKeyCreated, true);
       const key = path.join(fresh.dir, '.agent/.receipt-key');
       if (process.platform !== 'win32') assert.equal(fs.statSync(key).mode & 0o777, 0o600);
@@ -923,7 +924,7 @@ describe('Ring 2: lib/install.mjs', () => {
       const before = fs.readFileSync(key, 'utf8');
       assert.ok(before.trim().length >= 32);
 
-      const r2 = await installFramework({ targetDir: fresh.dir, sourceRoot: src.srcDir, agents: ['claude'], yes: true });
+      const r2 = await installFramework({ targetDir: fresh.dir, sourceRoot: src.srcDir, agents: ['claude'], hmac: true, yes: true });
       assert.equal(r2.receiptKeyCreated, false);
       assert.equal(fs.readFileSync(key, 'utf8'), before);
 
@@ -1077,8 +1078,8 @@ describe('Ring 2: lib/install.mjs', () => {
       assert.ok(globalClaudeMd.includes(path.join(fakeHome, '.sealit', 'scripts', 'sealit-engine.mjs')));
       assert.equal(globalClaudeMd.includes('.agent/scripts/sealit-engine.mjs'), false);
 
-      // Local install includes .worktrees/ in .gitignore and .env in Claude deny rules
-      const locRes = await installFramework({ targetDir: dir, sourceRoot: src.srcDir, agents: ['claude'], yes: true });
+      // Local install (--hmac mode) includes .worktrees/ in .gitignore and .env in Claude deny rules
+      const locRes = await installFramework({ targetDir: dir, sourceRoot: src.srcDir, agents: ['claude'], hmac: true, yes: true });
       assert.equal(locRes.success, true);
       assert.match(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), /\.worktrees\//);
       const settings = JSON.parse(fs.readFileSync(path.join(dir, '.claude/settings.json'), 'utf8'));
@@ -1146,6 +1147,36 @@ describe('Ring 2: lib/install.mjs', () => {
         assert.equal(sshSecond.allowedSignersCreated, false);
         assert.equal(sshSecond.receiptKeyCreated, false);
         assert.equal(fs.readFileSync(path.join(sshRepo.dir, '.agent/allowed_signers'), 'utf8'), signersTxt);
+        // Hardware key warning emitted for software ssh-ed25519 key; cleared for sk-ssh-ed25519@openssh.com
+        const softDoc = runDoctor({ repoRoot: sshRepo.dir });
+        assert.equal(softDoc.receiptKey.hardwareKey, false);
+        assert.match(softDoc.receiptKey.hardwareKeyWarning || '', /sk-/);
+        assert.equal(fs.existsSync(path.join(sshRepo.dir, 'docs/audit/records/.gitkeep')), true);
+        assert.ok(sshRes.warnings.some((w) => /Starter ADR-001 was not auto-signed/.test(w)));
+
+        // Explicit --sshsig with empty homeDir emits explicit missing-key warning, while inline key::sk-ssh-ed25519... succeeds with hardwareKey:true
+        const emptySshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-empty-ssh-'));
+        cleanups.push(() => fs.rmSync(emptySshHome, { recursive: true, force: true }));
+        const missRepo = createTempGitRepo();
+        cleanups.push(missRepo.cleanup);
+        const missRes = await installFramework({ targetDir: missRepo.dir, sourceRoot: src.srcDir, agents: ['claude'], homeDir: emptySshHome, sshsig: true, yes: true });
+        assert.equal(missRes.allowedSignersCreated, false);
+        assert.ok(missRes.warnings.some((w) => /--sshsig requested but no valid SSH public key found/.test(w)));
+
+        const skRepo = createTempGitRepo();
+        cleanups.push(skRepo.cleanup);
+        const skRes = await installFramework({
+          targetDir: skRepo.dir,
+          sourceRoot: src.srcDir,
+          agents: ['claude'],
+          homeDir: emptySshHome,
+          sshKey: 'key::sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAITestHardwareKeyMaterialOnly',
+          yes: true
+        });
+        assert.equal(skRes.allowedSignersCreated, true);
+        const skDoc = runDoctor({ repoRoot: skRepo.dir });
+        assert.equal(skDoc.receiptKey.hardwareKey, true);
+        assert.equal(skDoc.receiptKey.hardwareKeyWarning, null);
 
         // Comment-only allowed_signers IS populated when --sshsig is passed
         fs.writeFileSync(path.join(sshRepo.dir, '.agent/allowed_signers'), '# only comment\n', 'utf8');
@@ -1188,6 +1219,112 @@ describe('Ring 2: lib/install.mjs', () => {
         else process.env.GIT_CONFIG_GLOBAL = prevGitCfgGlobal;
         if (prevGitCfgNoSys === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
         else process.env.GIT_CONFIG_NOSYSTEM = prevGitCfgNoSys;
+      }
+    });
+  });
+
+  it('MIN-5: buildRulesBlock, repo AGENTS.md/CLAUDE.md rules blocks, and README receipt/verify rows cite docs/audit/records/ and include upgrade + fork-pr', () => {
+    const block = buildRulesBlock();
+    assert.match(block, /docs\/audit\/records\//);
+    assert.match(block, /docs\/AUDIT_CHAIN\.jsonl/);
+    assert.match(block, /`upgrade`/);
+    assert.match(block, /`fork-pr`/);
+
+    for (const rel of ['AGENTS.md', 'CLAUDE.md']) {
+      const raw = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+      assert.equal(raw.includes(block), true, `Expected ${rel} to contain exact buildRulesBlock() output`);
+    }
+
+    const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
+    const receiptRow = readme.split('\n').find((l) => l.startsWith('| `receipt` |'));
+    const verifyRow = readme.split('\n').find((l) => l.startsWith('| `verify` |'));
+    assert.ok(receiptRow && receiptRow.includes('docs/audit/records/'), `Expected README receipt row to cite docs/audit/records/: ${receiptRow}`);
+    assert.ok(verifyRow && verifyRow.includes('docs/audit/records/'), `Expected README verify row to cite docs/audit/records/: ${verifyRow}`);
+  });
+
+  it('provisions stack-aware .gitignore entries for Python, Node, Rust, and Java so gate artifacts (.coverage, __pycache__, target, build) never dirty review record --commit', async () => {
+    const { runCLI } = await import('../../.agent/scripts/sealit-engine.mjs');
+
+    await withoutReceiptEnv(async () => {
+      // 1. Exact reproduction of e2e-polyglot.yml Python failure: fresh repo without .gitignore + pyproject.toml
+      const pyRepo = createTempGitRepo({ withDevelop: false, initialBranch: 'main' });
+      cleanups.push(pyRepo.cleanup);
+      git(pyRepo.dir, 'rm', '-q', '.gitignore');
+      git(pyRepo.dir, 'commit', '-qm', 'chore: bare repo without gitignore');
+
+      fs.writeFileSync(path.join(pyRepo.dir, 'pyproject.toml'), '[project]\nname = "py-app"\nversion = "0.1.0"\n', 'utf8');
+      fs.writeFileSync(path.join(pyRepo.dir, 'calc.py'), 'def double(x):\n    return x * 2\n', 'utf8');
+      await installFramework({ targetDir: pyRepo.dir, sourceRoot: REPO_ROOT, agents: ['claude'], hmac: true, yes: true });
+      const cfgPath = path.join(pyRepo.dir, '.agent/sealit-config.json');
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      // Simulate pytest + pytest-cov writing .coverage, .coverage.*, __pycache__/, and .pytest_cache/ during `sealit gate`
+      cfg.modules[0].commands = {
+        lint: null,
+        build: null,
+        test: 'node -e "const fs=require(\'node:fs\');fs.writeFileSync(\'.coverage\',\'db\');fs.writeFileSync(\'.coverage.w1\',\'s\');fs.mkdirSync(\'__pycache__\',{recursive:true});fs.writeFileSync(\'__pycache__/calc.pyc\',\'x\');fs.mkdirSync(\'.pytest_cache/v\',{recursive:true});fs.writeFileSync(\'.pytest_cache/v/nodeids\',\'[]\')"',
+        coverage: null,
+        coverageFile: null,
+        mutation: null
+      };
+      cfg.modules[0].thresholds = { diffCoverage: null, mutationScore: null };
+      fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+      git(pyRepo.dir, 'add', '-A');
+      git(pyRepo.dir, 'commit', '-qm', 'chore: initial py scaffold', '--no-verify');
+
+      const begun = await runCLI(['begin', '--title', 'add triple', '--type', 'feat', '--checkout'], null, pyRepo.dir, { isTTY: false });
+      assert.equal(begun.success, true, begun.error);
+      fs.writeFileSync(path.join(pyRepo.dir, 'calc.py'), 'def double(x):\n    return x * 2\n\ndef triple(x):\n    return x * 3\n', 'utf8');
+      git(pyRepo.dir, 'add', '-A');
+      git(pyRepo.dir, 'commit', '-qm', 'feat: add triple');
+
+      const gated = await runCLI(['gate', '--no-cache'], null, pyRepo.dir, { isTTY: false });
+      assert.equal(gated.success, true, JSON.stringify(gated.gate));
+      const sealed = await runCLI(
+        ['review', 'record', '--verdict', 'approve', '--reviewer', '@e2e', '--notes', 'E2E OK', '--commit'],
+        null,
+        pyRepo.dir,
+        { isTTY: false }
+      );
+      assert.equal(sealed.success, true, sealed.error);
+      const verified = await runCLI(['verify'], null, pyRepo.dir, { isTTY: false });
+      assert.equal(verified.success, true, verified.error);
+
+      // 2. Stack-aware entries across requirements.txt, package.json, Cargo.toml, pom.xml, build.gradle, build.gradle.kts
+      for (const [manifest, expectedEntries] of [
+        ['requirements.txt', ['__pycache__/', '.pytest_cache/', '.coverage', '.coverage.*']],
+        ['package.json', ['node_modules/']],
+        ['Cargo.toml', ['target/']],
+        ['pom.xml', ['target/']],
+        ['build.gradle', ['.gradle/', 'build/']],
+        ['build.gradle.kts', ['.gradle/', 'build/']]
+      ]) {
+        const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-stack-ig-'));
+        cleanups.push(() => fs.rmSync(d, { recursive: true, force: true }));
+        fs.writeFileSync(path.join(d, manifest), '# manifest\n', 'utf8');
+        const res = upsertGitignore(d);
+        assert.equal(res.updated, true, manifest);
+        const igLines = fs.readFileSync(path.join(d, '.gitignore'), 'utf8').split(/\r?\n/).map((l) => l.trim());
+        for (const exp of expectedEntries) {
+          assert.ok(igLines.includes(exp), `Expected '${exp}' in .gitignore for ${manifest}, got: ${igLines.join(', ')}`);
+        }
+        // Idempotent second call returns updated: false
+        assert.equal(upsertGitignore(d).updated, false, `Expected idempotent upsertGitignore for ${manifest}`);
+      }
+
+      // 3. Respects pre-existing bare / leading-slash spelling variants without duplicating
+      const variantDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-ig-var-'));
+      cleanups.push(() => fs.rmSync(variantDir, { recursive: true, force: true }));
+      fs.writeFileSync(path.join(variantDir, 'pyproject.toml'), '[project]\nname="v"\n', 'utf8');
+      fs.writeFileSync(path.join(variantDir, 'Cargo.toml'), '[package]\nname="v"\n', 'utf8');
+      fs.writeFileSync(path.join(variantDir, 'build.gradle'), '// gradle\n', 'utf8');
+      fs.writeFileSync(
+        path.join(variantDir, '.gitignore'),
+        ['__pycache__', '/.pytest_cache', '/.coverage', '/.coverage.*', '/target', '/.gradle/', 'build'].join('\n') + '\n',
+        'utf8'
+      );
+      const varRes = upsertGitignore(variantDir);
+      for (const alreadyCovered of ['__pycache__/', '.pytest_cache/', '.coverage', '.coverage.*', 'target/', '.gradle/', 'build/']) {
+        assert.equal(varRes.added.includes(alreadyCovered), false, `Should not duplicate variant-covered entry '${alreadyCovered}'`);
       }
     });
   });

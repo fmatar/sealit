@@ -22,9 +22,9 @@ Offer an ADR during design or refactoring only when **all three** hold:
 
 For `architectural` or `contract` decisions with competing shapes, **design it twice** first: sketch at least two distinct module interfaces/topologies and compare them on interface depth, layer locality, and reversal cost before drafting the ADR.
 
-## Dual ADR Format Support (`docs/adr/`)
-- `sealit-engine.mjs` governs both `docs/adr/ADR-NNN-slug.md` and MADR-style `docs/adr/NNNN-slug.md` without sequence collisions.
-- Lightweight `NNNN-slug.md` domain notes without frontmatter default to `informational`; running `adr decide --id NNNN --status approve` stamps governed frontmatter (`status: accepted`) so they satisfy `sealit drift` and enter receipt `adrHashes`.
+## Collision-Free IDs, Signed Decisions & Dual Format Support (`docs/adr/`)
+- `adr create` allocates collision-free `ADR-<yyyymmdd>-<hex6>` IDs by default (avoiding parallel-branch numbering conflicts and leaving `PRODUCT.md` untouched until `adr index --write` is requested) while continuing to read legacy `ADR-NNN-slug.md` and MADR `NNNN-slug.md` files.
+- `adr decide --status approve` cryptographically signs the decision (`decisionSig` via OpenSSH `SSHSIG` or `HMAC-SHA256`); hand-editing `status: accepted` without a valid signature fails `sealit drift` and `sealit gate`. Lightweight `NNNN-slug.md` notes without frontmatter default to `informational` until signed via `adr decide`.
 
 ## Steps
 

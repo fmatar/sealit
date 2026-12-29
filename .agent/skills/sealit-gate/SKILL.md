@@ -45,7 +45,7 @@ Run both reviewers in parallel with fresh contexts and **keep their findings sep
      --arch-review "<arch_security_axis_notes>" \
      --commit
    ```
-   - If rebasing or back-merging causes a `docs/AUDIT_CHAIN.jsonl` conflict or chain mismatch, never hand-edit the JSONL; rebuild cleanly with `node .agent/scripts/sealit-engine.mjs audit reindex --base <branch> --write`.
+   - Repositories using per-record storage (`docs/audit/records/`) avoid concurrent PR audit conflicts; on legacy `docs/AUDIT_CHAIN.jsonl` repos, never hand-edit the JSONL (`audit reindex --base <branch> --write` only re-links local chain history before re-gating, while `audit migrate --write` transitions a migrated repo to `docs/audit/records/`).
 
 ## Confirm with user before
 - Dismissing any security, architectural, or spec-fidelity blocker, or recording an approving merge receipt when required by repo policy.

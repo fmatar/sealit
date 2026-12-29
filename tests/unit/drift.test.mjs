@@ -8,6 +8,8 @@ import {
   listADRs,
   createADR,
   decideADR,
+  buildProductAdrIndexMarkdown,
+  syncProductAdrIndex,
   computeAlignmentHashes,
   checkSpecDrift,
   checkArchRings
@@ -51,15 +53,15 @@ describe('Ring 1: lib/drift.mjs', () => {
       repoRoot: dir
     });
     assert.equal(created.success, true);
-    assert.equal(created.id, 'ADR-001');
+    assert.match(created.id, /^ADR-\d{8}-[0-9a-f]{6}$/);
 
     const pendingCheck = checkSpecDrift({ ticketId: '77', repoRoot: dir });
     assert.equal(pendingCheck.passed, false);
-    assert.deepEqual(pendingCheck.blockingADRs, ['ADR-001']);
+    assert.deepEqual(pendingCheck.blockingADRs, [created.id]);
 
-    // Approve ADR -> drift check passes
+    // Approve ADR -> drift check passes (PRODUCT.md index is synced on demand via syncProductAdrIndex)
     const approved = decideADR({
-      adrId: 'ADR-001',
+      adrId: created.id,
       status: 'approve',
       reviewer: '@architect',
       reason: 'Aligned with product scope',
@@ -70,7 +72,35 @@ describe('Ring 1: lib/drift.mjs', () => {
 
     const passedCheck = checkSpecDrift({ ticketId: '77', repoRoot: dir });
     assert.equal(passedCheck.passed, true);
-    assert.deepEqual(passedCheck.linkedADRs, ['ADR-001']);
+    assert.deepEqual(passedCheck.linkedADRs, [created.id]);
+    const idxDry = syncProductAdrIndex({ repoRoot: dir, write: false });
+    assert.equal(idxDry.changed, true);
+    assert.equal(idxDry.updated, false);
+    assert.equal(idxDry.written, false);
+    const idxWritten = syncProductAdrIndex({ repoRoot: dir, write: true });
+    assert.equal(idxWritten.written, true);
+    assert.equal(idxWritten.updated, true);
+    assert.equal(idxWritten.changed, true);
+    assert.match(fs.readFileSync(path.join(dir, 'PRODUCT.md'), 'utf8'), new RegExp(created.id));
+    // Idempotent second run reports changed: false, updated: false, written: false
+    const idxAgain = syncProductAdrIndex(dir);
+    assert.equal(idxAgain.changed, false);
+    assert.equal(idxAgain.updated, false);
+    assert.equal(idxAgain.written, false);
+
+    // syncProductAdrIndex handles missing PRODUCT.md and PRODUCT.md without markers, plus pipe-escaping & None/N/A defaults
+    const noMarkerDir = createTempGitRepo();
+    cleanups.push(noMarkerDir.cleanup);
+    assert.equal(syncProductAdrIndex(noMarkerDir.dir).updated, false);
+    fs.writeFileSync(path.join(noMarkerDir.dir, 'PRODUCT.md'), '# No markers here\n', 'utf8');
+    assert.equal(syncProductAdrIndex(noMarkerDir.dir).updated, false);
+    const pipeAdr = createADR({ id: '42', title: 'A | B Pipe', scope: 'technical', files: ['PRODUCT.md'], repoRoot: noMarkerDir.dir });
+    assert.equal(pipeAdr.id, 'ADR-042');
+    const hashIdAdr = createADR({ id: 'ADR-20261229-A1B2C3', title: 'Hash ID', scope: 'technical', files: ['PRODUCT.md'], repoRoot: noMarkerDir.dir });
+    assert.equal(hashIdAdr.id, 'ADR-20261229-a1b2c3');
+    assert.throws(() => createADR({ id: 'BAD ID!', title: 'Bad', scope: 'technical', files: ['PRODUCT.md'], repoRoot: noMarkerDir.dir }), /Invalid explicit ADR id/);
+    const idxMd = buildProductAdrIndexMarkdown(noMarkerDir.dir);
+    assert.match(idxMd, /\| ADR-042 \| A \\\| B Pipe \| `technical` \| `pending_approval` \| N\/A \| None \|/);
 
     // Manual ADR authored from template with ticketId: and CRLF also parses cleanly
     fs.writeFileSync(
@@ -525,7 +555,7 @@ describe('Ring 1: lib/drift.mjs', () => {
     assert.equal(colDrift.triggers.some((t) => t.type === 'ADR_MUTATION'), false);
     assert.match(colDrift.message, /ADR_ID_COLLISION: ADR-020 already exists on develop as docs\/adr\/ADR-020-base-accepted\.md; renumber this ADR/);
 
-    // 2. Commit-sourced drift reads ADR status from commit, NOT uncommitted disk edit
+    // 2. Commit-sourced drift reads ADR status from commit, NOT uncommitted disk decision; hand-edited status: accepted fails O6 even on disk
     git(dir, 'checkout', '-q', '-b', 'feat/uncommitted-adr', 'develop');
     fs.writeFileSync(path.join(dir, 'PRODUCT.md'), '# Spec change\n', 'utf8');
     const pendingAdr = createADR({ title: 'Pending Spec Change', scope: 'product', ticket: '3', repoRoot: dir });
@@ -533,10 +563,12 @@ describe('Ring 1: lib/drift.mjs', () => {
     git(dir, 'commit', '-q', '-m', 'feat: commit pending ADR');
     const adrAbs = path.join(dir, pendingAdr.file);
     fs.writeFileSync(adrAbs, fs.readFileSync(adrAbs, 'utf8').replace('status: pending_approval', 'status: accepted'), 'utf8');
+    assert.equal(checkSpecDrift({ baseBranch: 'develop', repoRoot: dir }).passed, false, 'hand-edited unsigned status: accepted must fail O6');
+    assert.equal(decideADR({ adrId: pendingAdr.id, status: 'approve', reviewer: '@human', reason: 'signed on disk', repoRoot: dir }).success, true);
     const cRange = resolveRange({ baseBranch: 'develop', repoRoot: dir });
     const cSet = readChangeSet({ ...cRange, source: 'commit', repoRoot: dir });
-    assert.equal(checkSpecDrift({ baseBranch: 'develop', changeSet: cSet, repoRoot: dir }).passed, false, 'commit-sourced drift must ignore uncommitted status: accepted');
-    assert.equal(checkSpecDrift({ baseBranch: 'develop', repoRoot: dir }).passed, true, 'worktree advisory drift sees uncommitted status: accepted');
+    assert.equal(checkSpecDrift({ baseBranch: 'develop', changeSet: cSet, repoRoot: dir }).passed, false, 'commit-sourced drift must ignore uncommitted decideADR');
+    assert.equal(checkSpecDrift({ baseBranch: 'develop', repoRoot: dir }).passed, true, 'worktree advisory drift sees uncommitted signed decideADR');
 
     // 3. checkArchRings({ sha }) reads committed ring inversion even if reverted on disk
     fs.mkdirSync(path.join(dir, 'src/domain'), { recursive: true });
@@ -565,7 +597,8 @@ describe('Ring 1: lib/drift.mjs', () => {
     git(dir, 'branch', '-f', 'develop', baseSha);
     git(dir, 'checkout', '-f', '-q', '-b', 'feat/behind-origin', baseSha);
     const nextAdr = createADR({ title: 'After Remote ADR', scope: 'technical', ticket: '10', repoRoot: dir });
-    assert.equal(nextAdr.id, 'ADR-026');
+    assert.match(nextAdr.id, /^ADR-\d{8}-[0-9a-f]{6}$/);
+    assert.notEqual(nextAdr.id, 'ADR-025');
 
     // 5. 160000 gitlink typechanges (status 'T') on AUDIT_CHAIN.jsonl, base ADRs, package.json, and .archlens/policy.json fail closed
     const tcRepo = createTempGitRepo();
@@ -675,10 +708,10 @@ describe('Ring 1: lib/drift.mjs', () => {
     assert.equal(stamped.adr.status, 'accepted');
     assert.equal(checkSpecDrift({ ticketId: '88', repoRoot: dir }).passed, true);
 
-    // 4. createADR skips 0001..0004 and allocates ADR-005 cleanly
+    // 4. createADR allocates a collision-free ADR-YYYYMMDD-<hex6> ID alongside MADR 0003/0004
     const nextAdr = createADR({ title: 'Next Decision', scope: 'technical', ticket: '88', repoRoot: dir });
-    assert.equal(nextAdr.id, 'ADR-005');
-    decideADR({ adrId: 'ADR-005', status: 'approve', reviewer: '@architect', reason: 'ok', repoRoot: dir });
+    assert.match(nextAdr.id, /^ADR-\d{8}-[0-9a-f]{6}$/);
+    decideADR({ adrId: nextAdr.id, status: 'approve', reviewer: '@architect', reason: 'ok', repoRoot: dir });
 
     // 5. computeAlignmentHashes binds accepted 0004-choose-postgres.md into adrHashes
     const hashBefore = computeAlignmentHashes(dir);
@@ -889,5 +922,66 @@ describe('Ring 1: lib/drift.mjs', () => {
     const oapiDrift = checkSpecDrift({ repoRoot: oapiRepo.dir });
     assert.equal(oapiDrift.triggers.some((t) => t.type === 'CONTRACT_PARSE_ERROR'), false, JSON.stringify(oapiDrift.triggers));
     assert.equal(oapiDrift.triggers.some((t) => t.type === 'API_CONTRACT_DRIFT'), true);
+  });
+
+  it('H3: first adoption with an empty starter .archlens/policy.json requires no architectural ADR, while non-empty or emptied existing policies trigger ARCHITECTURE_POLICY_DRIFT', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    git(dir, 'checkout', '-q', '-b', 'feat/first-adopt', 'develop');
+    fs.mkdirSync(path.join(dir, '.agent'), { recursive: true });
+    fs.mkdirSync(path.join(dir, '.archlens'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, '.agent/sealit-config.json'),
+      JSON.stringify({ version: '0.1.0', archlens: { enabled: true, policyPath: '.archlens/policy.json' }, modules: [{ name: 'root', path: '.', commands: {}, thresholds: {} }] }, null, 2),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, '.archlens/policy.json'),
+      JSON.stringify({ title: 'demo', src: '.', hierarchical: true, order: [], levels: [], omit: ['node_modules', '.git'] }, null, 2),
+      'utf8'
+    );
+    const emptyRes = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
+    assert.equal(emptyRes.passed, true, `Empty starter policy on first adoption should not trigger drift: ${JSON.stringify(emptyRes.triggers)}`);
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'chore: first adopt with empty policy');
+    const commitCs = readChangeSet({ ...resolveRange({ baseBranch: 'develop', repoRoot: dir }), source: 'commit', repoRoot: dir });
+    assert.equal(checkSpecDrift({ baseBranch: 'develop', changeSet: commitCs, repoRoot: dir }).passed, true);
+
+    // Non-empty starter policy still requires an architectural ADR
+    fs.writeFileSync(
+      path.join(dir, '.archlens/policy.json'),
+      JSON.stringify({ title: 'demo', src: 'src', hierarchical: true, order: ['core', 'adapters'], levels: [['src/core/**'], ['src/adapters/**']] }, null, 2),
+      'utf8'
+    );
+    const nonEmptyRes = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
+    assert.equal(nonEmptyRes.passed, false);
+    assert.ok(nonEmptyRes.triggers.some((t) => t.type === 'ARCHITECTURE_POLICY_DRIFT'));
+
+    // Commit non-empty policy onto develop, then try emptying it on a branch -> MUST trigger ARCHITECTURE_POLICY_DRIFT!
+    git(dir, 'checkout', '-f', '-q', 'develop');
+    fs.mkdirSync(path.join(dir, '.agent'), { recursive: true });
+    fs.mkdirSync(path.join(dir, '.archlens'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, '.agent/sealit-config.json'),
+      JSON.stringify({ version: '0.1.0', archlens: { enabled: true, policyPath: '.archlens/policy.json' }, modules: [{ name: 'root', path: '.', commands: {}, thresholds: {} }] }, null, 2),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, '.archlens/policy.json'),
+      JSON.stringify({ title: 'demo', src: 'src', hierarchical: true, order: ['core', 'adapters'], levels: [['src/core/**'], ['src/adapters/**']] }, null, 2),
+      'utf8'
+    );
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'chore: governed base policy');
+    git(dir, 'checkout', '-q', '-b', 'feat/weaken-policy', 'develop');
+    fs.writeFileSync(
+      path.join(dir, '.archlens/policy.json'),
+      JSON.stringify({ title: 'demo', src: '.', hierarchical: true, order: [], levels: [] }, null, 2),
+      'utf8'
+    );
+    const weakened = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
+    assert.equal(weakened.passed, false, 'Weakening an existing non-empty policy to levels:[] must trigger ARCHITECTURE_POLICY_DRIFT');
+    assert.ok(weakened.triggers.some((t) => t.type === 'ARCHITECTURE_POLICY_DRIFT'));
   });
 });

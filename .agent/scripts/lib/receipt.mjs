@@ -1,335 +1,49 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
 import {
-  assertNoSymlinkAncestors, cleanGitEnv, computeAlignmentHashes, computeContentTreeSha,
-  fileExists, getCurrentGitBranch, gitExec, gitOutput, hasDirtyNonGovernanceFiles,
-  isDocsOnlyDiff, parseEnvFile, parseTicketId, readBlobs, readChangeSet, readCiTargetBranch,
-  readFileSafe, resolveEffectiveDiffBase, resolveGitCommonRepoRoot, resolveInsideRepo,
-  resolveRange, sameShaPrefix, verifyCleanThreeWayMergeTrees
+  AUDIT_RECORD_FILE_RE, EMPTY_TREE_SHA, computeAlignmentHashes, computeContentTreeSha,
+  getCurrentGitBranch, gitExec, gitOutput, hasDirtyNonGovernanceFiles, hashTreeBlobMap,
+  isAuditArtifactPath, isDocsOnlyDiff, parseTicketId, readBlobs, readChangeSet,
+  readCiTargetBranch, readTreeBlobMap, resolveEffectiveDiffBase, resolveRange,
+  sameShaPrefix, verifyCleanThreeWayBlobMaps, verifyCleanThreeWayMergeTrees
 } from './git.mjs';
 import { loadEffectivePolicy } from './config.mjs';
 import {
-  AUDIT_LEDGER_FILE, GENESIS_HASH, appendAuditRecord, calculateRecordHash, canonicalJSON,
-  checkpointAuditChain, hasArchivedReceiptSig, mergeAuditChainFiles, reindexAuditChain,
-  verifyAuditChain, verifyAuditChainContent, verifyCheckpointContinuity
+  AUDIT_LEDGER_FILE, AUDIT_RECORDS_DIR, GENESIS_HASH, appendAuditRecord, calculateRecordHash,
+  canonicalJSON, checkpointAuditChain, hasArchivedReceiptSig, mergeAuditChainFiles,
+  migrateAuditChainToRecords, readCommitAuditState, reindexAuditChain,
+  usesPerRecordAuditStore, verifyAuditChain, verifyAuditChainContent, verifyCheckpointContinuity
 } from './ledger.mjs';
 import {
   computeKernelDigest, computeTreeHash, readActiveSession, readGateCache,
   readSessionStore, writeActiveSession, writeGateCache
 } from './session.mjs';
+import {
+  ALLOWED_SIGNERS_FILE, CURRENT_RECEIPT_VERSION, RECEIPT_KEY_FILE, SSHSIG_NAMESPACE,
+  SUPPORTED_RECEIPT_VERSIONS, findPrincipalForPubKey, hasAllowedSignersContent,
+  inspectReceiptKeyStatus, isSupportedReceiptVersion, keyFileCommitState, loadReceiptKey,
+  makeUnusableKeyError, resolveSshSigningKey, signReceiptPayload, signReceiptSsh,
+  verifyCommittedAdrDecisions, verifyReceiptSignature, verifyReceiptSsh
+} from './signing.mjs';
 
 export {
-  AUDIT_LEDGER_FILE, GENESIS_HASH, appendAuditRecord, calculateRecordHash,
-  checkpointAuditChain, computeKernelDigest, computeTreeHash, mergeAuditChainFiles, readActiveSession,
-  readGateCache, readSessionStore, reindexAuditChain, verifyAuditChain,
-  verifyAuditChainContent, writeActiveSession, writeGateCache
+  ALLOWED_SIGNERS_FILE, AUDIT_LEDGER_FILE, AUDIT_RECORDS_DIR, CURRENT_RECEIPT_VERSION,
+  GENESIS_HASH, RECEIPT_KEY_FILE, SSHSIG_NAMESPACE, SUPPORTED_RECEIPT_VERSIONS,
+  appendAuditRecord, calculateRecordHash, checkpointAuditChain, computeKernelDigest,
+  computeTreeHash, inspectReceiptKeyStatus, isSupportedReceiptVersion, loadReceiptKey,
+  mergeAuditChainFiles, migrateAuditChainToRecords, readActiveSession, readCommitAuditState,
+  readGateCache, readSessionStore, reindexAuditChain, resolveSshSigningKey,
+  signReceiptPayload, signReceiptSsh, usesPerRecordAuditStore, verifyAuditChain,
+  verifyAuditChainContent, verifyReceiptSignature, verifyReceiptSsh, writeActiveSession,
+  writeGateCache
 };
 
-export const RECEIPT_KEY_FILE = '.agent/.receipt-key';
-export const ALLOWED_SIGNERS_FILE = '.agent/allowed_signers';
-export const SSHSIG_NAMESPACE = 'sealit-receipt';
-
-function keyFileCommitState(checkRoot, relFile = RECEIPT_KEY_FILE, atRef = 'HEAD') {
-  const ls = spawnSync('git', ['-C', checkRoot, 'ls-files', '--error-unmatch', '--', `:(icase)${relFile}`], {
-    cwd: checkRoot, env: cleanGitEnv(), stdio: 'pipe'
-  });
-  if (ls.error || (ls.status !== 0 && ls.status !== 1)) return 'unknown';
-  if (ls.status === 0) return 'committed';
-
-  const tree = spawnSync('git', ['-C', checkRoot, 'ls-tree', '-r', '--name-only', '-z', '--end-of-options', atRef], {
-    cwd: checkRoot, env: cleanGitEnv(), encoding: 'utf8', stdio: 'pipe', maxBuffer: 64 * 1024 * 1024
-  });
-  if (tree.error) return 'unknown';
-  if (tree.status === 0) {
-    const targetLower = String(relFile).toLowerCase();
-    return String(tree.stdout || '').split('\0').some((p) => p.toLowerCase() === targetLower) ? 'committed' : 'clean';
+function isValidAuditArtifactEntry(e) {
+  if (!e || !isAuditArtifactPath(e.path)) return false;
+  if (e.path === AUDIT_LEDGER_FILE || e.path === `${AUDIT_RECORDS_DIR}/.gitkeep`) {
+    return e.status !== 'D' && e.newMode === '100644';
   }
-  if (tree.status === 128) {
-    const rev = spawnSync('git', ['-C', checkRoot, 'rev-parse', '--verify', '-q', '--end-of-options', `${atRef}^{commit}`], {
-      cwd: checkRoot, env: cleanGitEnv(), stdio: 'pipe'
-    });
-    if (!rev.error && rev.status === 1) return 'clean';
-  }
-  return 'unknown';
-}
-
-function makeUnusableKeyError(state, relFile = RECEIPT_KEY_FILE) {
-  const err = new Error(
-    state === 'committed'
-      ? `${relFile} is committed to git; run 'git rm --cached ${relFile}' and rotate the key.`
-      : `Cannot confirm ${relFile} is untracked (git unavailable or repository unreadable); refusing to trust key file.`
-  );
-  err.code = 'RECEIPT_KEY_UNUSABLE';
-  return err;
-}
-
-function readKeyFromObj(obj = {}) {
-  for (const k of ['SEALIT_RECEIPT_KEY', 'SDLC_RECEIPT_KEY']) {
-    if (Object.prototype.hasOwnProperty.call(obj, k) && obj[k] !== undefined) {
-      const val = String(obj[k]).trim();
-      if (val) return val;
-    }
-  }
-  return null;
-}
-
-export function loadReceiptKey(repoRoot = '.', { create = false } = {}) {
-  const procVal = readKeyFromObj(process.env);
-  if (procVal) return Buffer.from(procVal, 'utf8');
-
-  const absRoot = path.resolve(repoRoot);
-  const commonRoot = resolveGitCommonRepoRoot(absRoot);
-  const dotEnvVal = readKeyFromObj(parseEnvFile(absRoot));
-  if (dotEnvVal) {
-    const envState = keyFileCommitState(absRoot, '.env');
-    if (envState !== 'clean') throw makeUnusableKeyError(envState, '.env');
-    return Buffer.from(dotEnvVal, 'utf8');
-  }
-  const localKeyPath = path.resolve(absRoot, RECEIPT_KEY_FILE);
-  const sharedKeyPath = path.resolve(commonRoot, RECEIPT_KEY_FILE);
-  const keyPath = fileExists(localKeyPath) ? localKeyPath : sharedKeyPath;
-  const checkRoot = keyPath === sharedKeyPath ? commonRoot : absRoot;
-
-  if (fileExists(keyPath)) {
-    const commitState = keyFileCommitState(checkRoot);
-    if (commitState !== 'clean') {
-      throw makeUnusableKeyError(commitState);
-    }
-    const raw = fs.readFileSync(keyPath, 'utf8').trim();
-    if (raw) return Buffer.from(raw, 'utf8');
-  }
-
-  if (!create) return null;
-
-  const targetCreatePath = sharedKeyPath;
-  assertNoSymlinkAncestors(commonRoot, path.dirname(targetCreatePath));
-  const key = crypto.randomBytes(32).toString('hex');
-  fs.mkdirSync(path.dirname(targetCreatePath), { recursive: true });
-  try {
-    fs.writeFileSync(targetCreatePath, key + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    if (process.platform !== 'win32') {
-      fs.chmodSync(targetCreatePath, 0o600);
-    }
-    return Buffer.from(key, 'utf8');
-  } catch (err) {
-    if (err && err.code === 'EEXIST') {
-      const stateAfterRace = keyFileCommitState(commonRoot);
-      if (stateAfterRace !== 'clean') throw makeUnusableKeyError(stateAfterRace);
-      const existing = fs.readFileSync(targetCreatePath, 'utf8').trim();
-      if (existing) return Buffer.from(existing, 'utf8');
-    }
-    throw err;
-  }
-}
-
-const SSH_KEY_TYPE_RE = /\b(?:ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)\s+[A-Za-z0-9+/=]{16,}/;
-
-export function inspectReceiptKeyStatus(repoRoot = '.') {
-  const absRoot = path.resolve(repoRoot);
-  let signersPath = null;
-  try {
-    signersPath = resolveInsideRepo(absRoot, ALLOWED_SIGNERS_FILE);
-  } catch {
-    signersPath = null;
-  }
-  if (signersPath && fileExists(signersPath)) {
-    const rawSigners = readFileSafe(signersPath) || '';
-    const signerLines = rawSigners
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l && !l.startsWith('#') && SSH_KEY_TYPE_RE.test(l));
-    if (signerLines.length > 0) {
-      const commonRoot = resolveGitCommonRepoRoot(absRoot);
-      const localKeyPath = path.resolve(absRoot, RECEIPT_KEY_FILE);
-      const sharedKeyPath = path.resolve(commonRoot, RECEIPT_KEY_FILE);
-      const keyPath = fileExists(localKeyPath) ? localKeyPath : sharedKeyPath;
-      const checkRoot = keyPath === sharedKeyPath ? commonRoot : absRoot;
-      if (fileExists(keyPath)) {
-        const keyState = keyFileCommitState(checkRoot);
-        if (keyState === 'committed') {
-          return { source: 'sshsig', usable: false, committed: true, mode: null, signersCount: signerLines.length, error: makeUnusableKeyError('committed').message };
-        }
-      }
-      if (readKeyFromObj(parseEnvFile(absRoot)) && keyFileCommitState(absRoot, '.env') === 'committed') {
-        return { source: 'sshsig', usable: false, committed: true, mode: null, signersCount: signerLines.length, error: makeUnusableKeyError('committed', '.env').message };
-      }
-      return {
-        source: 'sshsig',
-        usable: true,
-        committed: false,
-        mode: null,
-        signersCount: signerLines.length,
-        sshKeyConfigured: Boolean(resolveSshSigningKey(absRoot)),
-        error: null
-      };
-    }
-  }
-  if (readKeyFromObj(process.env)) {
-    return { source: 'env', usable: true, committed: false, mode: null, error: null };
-  }
-  if (readKeyFromObj(parseEnvFile(absRoot))) {
-    const envState = keyFileCommitState(absRoot, '.env');
-    if (envState !== 'clean') {
-      return { source: 'dotenv', usable: false, committed: envState === 'committed', mode: null, error: makeUnusableKeyError(envState, '.env').message };
-    }
-    return { source: 'env', usable: true, committed: false, mode: null, error: null };
-  }
-  const commonRoot = resolveGitCommonRepoRoot(absRoot);
-  const localKeyPath = path.resolve(absRoot, RECEIPT_KEY_FILE);
-  const sharedKeyPath = path.resolve(commonRoot, RECEIPT_KEY_FILE);
-  const keyPath = fileExists(localKeyPath) ? localKeyPath : sharedKeyPath;
-  const checkRoot = keyPath === sharedKeyPath ? commonRoot : absRoot;
-
-  if (!fileExists(keyPath)) {
-    return { source: 'none', usable: false, committed: false, mode: null, error: null };
-  }
-
-  let mode = null;
-  try {
-    mode = fs.statSync(keyPath).mode & 0o777;
-  } catch {}
-  const state = keyFileCommitState(checkRoot);
-  if (state !== 'clean') {
-    return {
-      source: 'file',
-      usable: false,
-      committed: state === 'committed',
-      mode,
-      error: makeUnusableKeyError(state).message
-    };
-  }
-  const hasContent = Boolean((readFileSafe(keyPath) || '').trim());
-  return {
-    source: 'file',
-    usable: hasContent,
-    committed: false,
-    mode,
-    error: hasContent ? null : `${RECEIPT_KEY_FILE} is empty.`
-  };
-}
-
-export function signReceiptPayload(payload, key) {
-  return crypto.createHmac('sha256', key).update(canonicalJSON(payload)).digest('hex');
-}
-
-function hasAllowedSignersContent(raw) {
-  return Boolean(raw && String(raw).split(/\r?\n/).some((l) => l.trim() && !l.trim().startsWith('#')));
-}
-
-function expandUserPath(rawPath) {
-  const s = String(rawPath || '').trim();
-  if (s === '~') return os.homedir();
-  if (s.startsWith('~/') || s.startsWith('~\\')) return path.join(os.homedir(), s.slice(2));
-  return s;
-}
-
-export function resolveSshSigningKey(repoRoot = '.') {
-  const envKey = String(process.env.SEALIT_SIGNING_KEY || '').trim();
-  if (envKey) return envKey.startsWith('key::') ? envKey : expandUserPath(envKey);
-  const gpgFmt = (gitOutput(['config', '--get', 'gpg.format'], repoRoot) || '').trim().toLowerCase();
-  const gitKey = (gitOutput(['config', '--get', 'user.signingkey'], repoRoot) || '').trim();
-  if (gitKey && (gpgFmt === 'ssh' || gitKey.endsWith('.pub') || gitKey.startsWith('key::'))) {
-    return gitKey.startsWith('key::') ? gitKey : expandUserPath(gitKey);
-  }
-  return null;
-}
-
-function findPrincipalForPubKey(keyPath, allowedSignersRaw) {
-  const pubRaw = keyPath.startsWith('key::') ? keyPath.slice(5) : readFileSafe(keyPath.endsWith('.pub') ? keyPath : `${keyPath}.pub`);
-  if (!pubRaw) return null;
-  const parts = pubRaw.trim().split(/\s+/);
-  if (parts.length < 2) return null;
-  const needle = `${parts[0]} ${parts[1]}`;
-  for (const line of String(allowedSignersRaw || '').split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#') || !trimmed.includes(needle)) continue;
-    const nsMatch = trimmed.match(/\bnamespaces="([^"]+)"/);
-    if (nsMatch && !nsMatch[1].split(',').map((x) => x.trim()).some((n) => n === SSHSIG_NAMESPACE || n === '*')) continue;
-    const principal = trimmed.split(/\s+/)[0].split(',')[0].trim();
-    if (principal) return { principal, keyId: crypto.createHash('sha256').update(needle).digest('hex').slice(0, 16) };
-  }
-  return null;
-}
-
-export function signReceiptSsh(payload, keyPath, allowedSignersContent) {
-  const canonical = canonicalJSON(payload);
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-sshsig-'));
-  try {
-    let keyArg = keyPath;
-    if (keyPath.startsWith('key::')) {
-      keyArg = path.join(tmpDir, 'signing.pub');
-      fs.writeFileSync(keyArg, `${keyPath.slice(5).trim()}\n`, { encoding: 'utf8', mode: 0o600 });
-    }
-    const sig = execFileSync('ssh-keygen', ['-Y', 'sign', '-f', keyArg, '-n', SSHSIG_NAMESPACE], {
-      input: canonical, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']
-    }).trim();
-    const signersFile = path.join(tmpDir, 'allowed_signers');
-    const sigFile = path.join(tmpDir, 'receipt.sig');
-    fs.writeFileSync(signersFile, allowedSignersContent, { encoding: 'utf8', mode: 0o600 });
-    fs.writeFileSync(sigFile, `${sig}\n`, { encoding: 'utf8', mode: 0o600 });
-    const fp = spawnSync('ssh-keygen', ['-Y', 'find-principals', '-f', signersFile, '-s', sigFile], {
-      encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']
-    });
-    const fpPrincipals = !fp.error && fp.status === 0 ? fp.stdout.trim().split(/\r?\n/).flatMap((l) => l.split(',')) : [];
-    const filePrincipals = String(allowedSignersContent || '').split(/\r?\n/)
-      .map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))
-      .flatMap((l) => l.split(/\s+/)[0].split(','));
-    const candidates = [...new Set([...fpPrincipals, ...filePrincipals].map((s) => s.trim()).filter(Boolean))];
-    let principal = '';
-    for (const cand of candidates) {
-      const ver = spawnSync('ssh-keygen', ['-Y', 'verify', '-f', signersFile, '-I', cand, '-n', SSHSIG_NAMESPACE, '-s', sigFile], {
-        input: canonical, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']
-      });
-      if (!ver.error && ver.status === 0) { principal = cand; break; }
-    }
-    if (!principal) throw new Error(`Signing key '${keyPath}' is not authorized for namespace '${SSHSIG_NAMESPACE}' in ${ALLOWED_SIGNERS_FILE}.`);
-    const pubMatch = findPrincipalForPubKey(keyPath, allowedSignersContent);
-    const keyId = pubMatch?.keyId || crypto.createHash('sha256').update(principal).digest('hex').slice(0, 16);
-    return { alg: 'SSHSIG', principal, keyId, value: sig };
-  } finally {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
-  }
-}
-
-function toSshVerifyTimeUtc(isoOrCompact) {
-  const s = String(isoOrCompact || '').trim();
-  if (/^\d{14}Z$/.test(s)) return s;
-  const ms = Date.parse(s);
-  if (!Number.isFinite(ms)) return null;
-  return new Date(ms).toISOString().replace(/[-:]/g, '').slice(0, 15).replace('T', '') + 'Z';
-}
-
-export function verifyReceiptSsh(receipt, allowedSignersContent, { verifyTime = null } = {}) {
-  if (!receipt || !receipt.signature || !hasAllowedSignersContent(allowedSignersContent)) return false;
-  const { signature, ...payload } = receipt;
-  if (signature.alg !== 'SSHSIG' || typeof signature.value !== 'string' || !signature.value.includes('BEGIN SSH SIGNATURE') || typeof signature.principal !== 'string' || !signature.principal.trim() || payload.reviewer !== signature.principal) return false;
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-sshsig-ver-'));
-  try {
-    const signersFile = path.join(tmpDir, 'allowed_signers');
-    const sigFile = path.join(tmpDir, 'receipt.sig');
-    fs.writeFileSync(signersFile, allowedSignersContent, { encoding: 'utf8', mode: 0o600 });
-    fs.writeFileSync(sigFile, `${signature.value.trim()}\n`, { encoding: 'utf8', mode: 0o600 });
-    const vt = verifyTime ? toSshVerifyTimeUtc(verifyTime) : null;
-    const vtArgs = vt ? ['-O', `verify-time=${vt}`] : [];
-    const vr = spawnSync('ssh-keygen', ['-Y', 'verify', '-f', signersFile, '-I', signature.principal, '-n', SSHSIG_NAMESPACE, '-s', sigFile, ...vtArgs], { input: canonicalJSON(payload), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
-    return !vr.error && vr.status === 0;
-  } catch { return false; } finally { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} }
-}
-
-export function verifyReceiptSignature(receipt, key) {
-  if (!receipt || !receipt.signature || !key) return false;
-  const { signature, ...payload } = receipt;
-  if (signature.alg !== 'HMAC-SHA256' || typeof signature.value !== 'string' || !/^[0-9a-f]{64}$/i.test(signature.value)) {
-    return false;
-  }
-  const expected = signReceiptPayload(payload, key);
-  const a = Buffer.from(expected, 'hex');
-  const b = Buffer.from(signature.value, 'hex');
-  if (a.length !== b.length || a.length === 0) return false;
-  return crypto.timingSafeEqual(a, b);
+  return AUDIT_RECORD_FILE_RE.test(e.path) && e.status === 'A' && e.newMode === '100644';
 }
 
 function isAuditOnlyCommitRange(fromSha, toSha, repoRoot) {
@@ -341,7 +55,22 @@ function isAuditOnlyCommitRange(fromSha, toSha, repoRoot) {
   if (merges === null || merges.trim() !== '') return false;
   try {
     const cs = readChangeSet({ baseSha: fromSha, headSha: toSha, source: 'commit', repoRoot });
-    return cs.paths.every((f) => f === AUDIT_LEDGER_FILE);
+    return cs.entries.every((e) => isValidAuditArtifactEntry(e));
+  } catch {
+    return false;
+  }
+}
+
+function verifyAuditRecordsImmutability(ancestorSha, targetSha, repoRoot) {
+  if (!ancestorSha || !targetSha || ancestorSha === EMPTY_TREE_SHA || ancestorSha === targetSha) return true;
+  try {
+    const cs = readChangeSet({ baseSha: ancestorSha, headSha: targetSha, source: 'commit', repoRoot });
+    for (const e of cs.entries) {
+      if (e.path === AUDIT_RECORDS_DIR || e.path.startsWith(`${AUDIT_RECORDS_DIR}/`)) {
+        if (!isValidAuditArtifactEntry(e)) return false;
+      }
+    }
+    return true;
   } catch {
     return false;
   }
@@ -356,17 +85,31 @@ function isProtectedBranchHistory(commitSha, repoRoot) {
 }
 
 function readCommitChain(commitSha, repoRoot) {
-  if (!commitSha) return { present: false, valid: true, records: [], recordsCount: 0, gateReceiptsCount: 0, chainHead: GENESIS_HASH };
-  const raw = readBlobs([`${commitSha}:${AUDIT_LEDGER_FILE}`], repoRoot).get(`${commitSha}:${AUDIT_LEDGER_FILE}`);
-  if (raw === null || raw === undefined) return { present: false, valid: true, records: [], recordsCount: 0, gateReceiptsCount: 0, chainHead: GENESIS_HASH };
-  return { present: true, ...verifyAuditChainContent(raw) };
+  return readCommitAuditState(commitSha, repoRoot);
+}
+
+function splitChainParts(chainObj) {
+  const all = chainObj?.records || [];
+  const jsonlRecords = chainObj?.jsonlChain?.records ?? all.filter((r) => !r?._fromRecordsDir);
+  const jsonl = chainObj?.jsonlChain || {
+    present: jsonlRecords.length > 0,
+    valid: Boolean(chainObj?.valid),
+    records: jsonlRecords,
+    recordsCount: jsonlRecords.length,
+    chainHead: chainObj?.chainHead || GENESIS_HASH
+  };
+  const filesMap = new Map();
+  for (const r of all) {
+    if (r?._fromRecordsDir && r._relFile) filesMap.set(r._relFile, r.recordHash || r.currentHash);
+  }
+  return { jsonl, filesMap };
 }
 
 export function verifyStagedMergeAuditChain({ indexTree, headRef = 'HEAD', p2Ref, receiptSig, repoRoot = '.' } = {}) {
   if (!indexTree || !p2Ref) return { valid: false, reason: 'Missing merge index tree or source commit.' };
   const indexChain = readCommitChain(indexTree, repoRoot);
   if (!indexChain.present || !indexChain.valid) {
-    return { valid: false, reason: `Staged ${AUDIT_LEDGER_FILE} in merge index is missing or corrupted.` };
+    return { valid: false, reason: `Staged audit store in merge index is missing or corrupted (${AUDIT_LEDGER_FILE} / ${AUDIT_RECORDS_DIR}).` };
   }
   const headChain = readCommitChain(headRef, repoRoot);
   if (headChain.present && !extendsLedgerStrict(indexChain, headChain, { repoRoot, commitRef: indexTree })) {
@@ -385,31 +128,78 @@ export function verifyStagedMergeAuditChain({ indexTree, headRef = 'HEAD', p2Ref
 function hasReceiptSig(chainObj, sigValue, opts = null) {
   if (!sigValue || !chainObj?.valid) return false;
   if ((chainObj.records || []).some((r) => r.metadata?.signature?.value === sigValue)) return true;
-  if (opts && chainObj.records?.[0]?.event === 'EPOCH_CHECKPOINT') return hasArchivedReceiptSig(chainObj, sigValue, opts);
+  const { jsonl } = splitChainParts(chainObj);
+  if (opts && jsonl.records?.[0]?.event === 'EPOCH_CHECKPOINT') return hasArchivedReceiptSig(jsonl, sigValue, opts);
   return false;
 }
 
 function extendsLedgerStrict(activeChain, baseChain, opts = null) {
   if (!baseChain?.present) return true;
-  if (!baseChain.valid) return false;
-  if (baseChain.recordsCount === 0 || (activeChain.recordsCount >= baseChain.recordsCount && activeChain.records[baseChain.recordsCount - 1]?.currentHash === baseChain.chainHead)) return true;
-  if (opts && activeChain.records?.[0]?.event === 'EPOCH_CHECKPOINT') return verifyCheckpointContinuity(activeChain, baseChain, opts);
+  if (!baseChain.valid || !activeChain?.valid) return false;
+  const activeParts = splitChainParts(activeChain);
+  const baseParts = splitChainParts(baseChain);
+  for (const [relFile, hash] of baseParts.filesMap.entries()) {
+    if (activeParts.filesMap.get(relFile) !== hash) return false;
+  }
+  const aJ = activeParts.jsonl;
+  const bJ = baseParts.jsonl;
+  if (!bJ.present || bJ.recordsCount === 0) return true;
+  if (aJ.recordsCount >= bJ.recordsCount && aJ.records[bJ.recordsCount - 1]?.currentHash === bJ.chainHead) return true;
+  if (opts && aJ.records?.[0]?.event === 'EPOCH_CHECKPOINT') return verifyCheckpointContinuity(aJ, bJ, opts);
   return false;
 }
 
 function preservesLedgerRecords(activeChain, otherChain) {
   if (extendsLedgerStrict(activeChain, otherChain)) return true;
-  if (!otherChain?.valid || activeChain.recordsCount < otherChain.recordsCount) return false;
-  const activeSet = new Set((activeChain.records || []).map((r) => `${r.event}:${canonicalJSON(r.metadata)}`));
-  return (otherChain.records || []).every((r) => activeSet.has(`${r.event}:${canonicalJSON(r.metadata)}`));
+  if (!otherChain?.valid || !activeChain?.valid) return false;
+  const activeParts = splitChainParts(activeChain);
+  const otherParts = splitChainParts(otherChain);
+  for (const [relFile, hash] of otherParts.filesMap.entries()) {
+    if (activeParts.filesMap.get(relFile) !== hash) return false;
+  }
+  if (otherParts.jsonl.recordsCount === 0) return true;
+  if (activeParts.jsonl.recordsCount < otherParts.jsonl.recordsCount) return false;
+  const activeSet = new Set((activeParts.jsonl.records || []).map((r) => `${r.event}:${canonicalJSON(r.metadata)}`));
+  return (otherParts.jsonl.records || []).every((r) => activeSet.has(`${r.event}:${canonicalJSON(r.metadata)}`));
 }
 
-function verifySquashedProtectedParent(receipt, p1, p2, repoRoot) {
-  if (!receipt?.treeSha || !isProtectedBranchHistory(p2, repoRoot) || computeContentTreeSha(p2, repoRoot) !== receipt.treeSha) return false;
-  const sigVal = receipt.signature?.value;
-  const p2Chain = readCommitChain(p2, repoRoot);
-  if (!p2Chain.present || !p2Chain.valid || !hasReceiptSig(p2Chain, sigVal) || hasReceiptSig(readCommitChain(p1, repoRoot), sigVal, { repoRoot, commitRef: p1 })) return false;
-  let sqCommit = p2;
+function reconstructSealedTreeMaps(receipt, sqParent, repoRoot) {
+  if (!receipt?.treeSha || !sqParent) return null;
+  const resolvedHead = receipt.headSha
+    ? (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${receipt.headSha}^{commit}`], repoRoot) || '').trim()
+    : '';
+  if (resolvedHead) {
+    const mapSealed = readTreeBlobMap(resolvedHead, repoRoot);
+    if (!mapSealed || hashTreeBlobMap(mapSealed) !== receipt.treeSha) return null;
+    const mbSha = (gitOutput(['merge-base', '--end-of-options', sqParent, resolvedHead], repoRoot) || '').trim();
+    if (!mbSha) return null;
+    const mapMb = readTreeBlobMap(mbSha, repoRoot);
+    return mapMb ? { mbSha, mapMb, mapSealed } : null;
+  }
+  if (!receipt.baseSha || receipt.baseSha === EMPTY_TREE_SHA || !Array.isArray(receipt.treeDelta)) return null;
+  const mbSha = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${receipt.baseSha}^{commit}`], repoRoot) || '').trim();
+  if (!mbSha) return null;
+  const anc = gitExec(['merge-base', '--is-ancestor', '--end-of-options', mbSha, sqParent], repoRoot);
+  if (anc.error || anc.status !== 0) return null;
+  const mapMb = readTreeBlobMap(mbSha, repoRoot);
+  if (!mapMb) return null;
+  const mapSealed = new Map(mapMb);
+  for (const d of receipt.treeDelta) {
+    if (!d || typeof d.path !== 'string' || !d.path || isAuditArtifactPath(d.path)) return null;
+    if (d.meta === null) mapSealed.delete(d.path);
+    else if (typeof d.meta === 'string' && d.meta) mapSealed.set(d.path, d.meta);
+    else return null;
+  }
+  if (hashTreeBlobMap(mapSealed) !== receipt.treeSha) return null;
+  return { mbSha, mapMb, mapSealed };
+}
+
+function verifySingleParentCleanSquash(receipt, targetSha, repoRoot) {
+  const sigVal = receipt?.signature?.value;
+  if (!receipt?.treeSha || !sigVal || !targetSha) return false;
+  const targetChain = readCommitChain(targetSha, repoRoot);
+  if (!targetChain.present || !targetChain.valid || !hasReceiptSig(targetChain, sigVal)) return false;
+  let sqCommit = targetSha;
   while (true) {
     const prev = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${sqCommit}^1`], repoRoot) || '').trim();
     const prev2 = prev ? (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${sqCommit}^2`], repoRoot) || '').trim() : '';
@@ -417,16 +207,32 @@ function verifySquashedProtectedParent(receipt, p1, p2, repoRoot) {
     sqCommit = prev;
   }
   const sqParent = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${sqCommit}^1`], repoRoot) || '').trim();
-  if (sqParent) {
-    const sqParentChain = readCommitChain(sqParent, repoRoot);
-    if (hasReceiptSig(sqParentChain, sigVal, { repoRoot, commitRef: sqParent }) || !preservesLedgerRecords(p2Chain, sqParentChain)) return false;
-    const resolvedHead = receipt.headSha ? (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${receipt.headSha}^{commit}`], repoRoot) || '').trim() : '';
-    if (resolvedHead) {
-      const sqMb = (gitOutput(['merge-base', '--end-of-options', sqParent, resolvedHead], repoRoot) || '').trim();
-      if (!verifyCleanThreeWayMergeTrees({ mbSha: sqMb, p1Ref: sqParent, p2Ref: resolvedHead, targetRef: sqCommit, repoRoot })) return false;
-    }
+  const sqParent2 = sqParent ? (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${sqCommit}^2`], repoRoot) || '').trim() : '';
+  if (!sqParent || sqParent2 || !isProtectedBranchHistory(sqParent, repoRoot)) return false;
+  const sqParentChain = readCommitChain(sqParent, repoRoot);
+  if (hasReceiptSig(sqParentChain, sigVal, { repoRoot, commitRef: sqParent }) || !preservesLedgerRecords(targetChain, sqParentChain)) return false;
+  if (!verifyAuditRecordsImmutability(sqParent, targetSha, repoRoot)) return false;
+  const reconstructed = reconstructSealedTreeMaps(receipt, sqParent, repoRoot);
+  if (reconstructed) {
+    return verifyCleanThreeWayBlobMaps(
+      reconstructed.mapMb,
+      readTreeBlobMap(sqParent, repoRoot),
+      reconstructed.mapSealed,
+      readTreeBlobMap(sqCommit, repoRoot)
+    );
   }
-  return true;
+  const hasReachableHead = Boolean(
+    receipt.headSha && (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${receipt.headSha}^{commit}`], repoRoot) || '').trim()
+  );
+  if (hasReachableHead || receipt.baseSha || Array.isArray(receipt.treeDelta)) return false;
+  return computeContentTreeSha(sqCommit, repoRoot) === receipt.treeSha;
+}
+
+function verifySquashedProtectedParent(receipt, p1, p2, repoRoot) {
+  const sigVal = receipt?.signature?.value;
+  if (!sigVal || !isProtectedBranchHistory(p2, repoRoot)) return false;
+  if (hasReceiptSig(readCommitChain(p1, repoRoot), sigVal, { repoRoot, commitRef: p1 })) return false;
+  return verifySingleParentCleanSquash(receipt, p2, repoRoot);
 }
 
 function verifyTwoParentCleanMerge(receipt, targetSha, repoRoot, depth = 0) {
@@ -595,14 +401,27 @@ export function issueGateReceipt({ repoRoot = '.', docsOnly = false, reviewerOve
     if (!key) return { success: false, reason: 'No usable receipt signing key available.' };
   }
 
+  const mapBase = range.baseSha && range.baseSha !== EMPTY_TREE_SHA ? readTreeBlobMap(range.baseSha, repoRoot) : new Map();
+  const mapHead = readTreeBlobMap(headSha, repoRoot) || new Map();
+  const treeDelta = [];
+  if (mapBase) {
+    for (const rel of [...new Set([...mapBase.keys(), ...mapHead.keys()])].sort()) {
+      const bMeta = mapBase.get(rel) ?? null;
+      const hMeta = mapHead.get(rel) ?? null;
+      if (bMeta !== hMeta) treeDelta.push({ path: rel, meta: hMeta });
+    }
+  }
+
   const payload = {
     receiptId: `GATE-RECEIPT-${issueRef}-${headSha.slice(0, 8)}`,
-    version: '0.1.0',
+    version: CURRENT_RECEIPT_VERSION,
     issueId: parsedIssueId,
     branch,
     baseBranch: range.effectiveBase || null,
+    baseSha: range.baseSha || null,
     headSha,
     treeSha,
+    treeDelta,
     mode: effectiveMode,
     specHash: lastGate.specHash || null,
     adrHashes: lastGate.adrHashes || null,
@@ -707,7 +526,8 @@ function resolveReceiptTrustContext({ absRoot, targetSha, baseBranch = null, isM
 
 function selectActiveAllowedSigners(trust, hmacKey) {
   if (hasAllowedSignersContent(trust.anchorSignersRaw)) return trust.anchorSignersRaw;
-  const anchorCheckpointed = trust.anchorChain?.records?.[0]?.event === 'EPOCH_CHECKPOINT';
+  const anchorJsonl = trust.anchorChain?.jsonlChain || trust.anchorChain;
+  const anchorCheckpointed = anchorJsonl?.records?.[0]?.event === 'EPOCH_CHECKPOINT';
   if (!trust.orphanCommit && !hmacKey && !anchorCheckpointed && trust.anchorChain.gateReceiptsCount === 0 && hasAllowedSignersContent(trust.headSignersRaw)) {
     return trust.headSignersRaw;
   }
@@ -773,6 +593,7 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
   );
 
   let activeChain = chain;
+  let unsupportedVersion = null;
   const findMatchingReceipt = (recordsList) =>
     (recordsList || [])
       .filter((r) => (r.event === 'STAGE_7_GATE_RECEIPT_SIGNED' || r.event === 'GATE_RECEIPT_ISSUED') && r.metadata)
@@ -781,12 +602,28 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
         const m = r.metadata;
         if (effectiveBranch && m.branch !== effectiveBranch) return false;
         if (m.baseBranch && trust.effBase && m.baseBranch !== trust.effBase && !['develop', 'main', 'master'].includes(String(m.baseBranch).toLowerCase())) return false;
+        if (!isSupportedReceiptVersion(m.version, { allowLegacyUnversioned: !r._fromRecordsDir })) {
+          unsupportedVersion = m.version ?? 'missing';
+          return false;
+        }
         const driftOk = m.driftPassed === true || m.driftCheckPassed === true;
         if (m.peerReviewApproved !== true || !driftOk || !verifySig(m)) return false;
         if (isReplayedReceipt(m.signature?.value)) return false;
         if (sameShaPrefix(m.headSha, targetSha) && m.headSha.length === targetSha.length) return true;
         if (isAuditOnlyCommitRange(m.headSha, targetSha, absRoot)) return true;
-        if (!isMultiParent && m.treeSha && targetTreeSha && m.treeSha === targetTreeSha) return true;
+        if (!isMultiParent && m.treeSha && targetTreeSha && m.treeSha === targetTreeSha) {
+          if (!baseCommit) return true;
+          const recBase =
+            m.baseSha && m.baseSha !== EMPTY_TREE_SHA
+              ? m.baseSha
+              : m.headSha
+                ? (gitOutput(['merge-base', '--end-of-options', baseCommit, m.headSha], absRoot) || '').trim()
+                : '';
+          if (recBase && (recBase === baseCommit || computeContentTreeSha(recBase, absRoot) === computeContentTreeSha(baseCommit, absRoot))) {
+            return true;
+          }
+        }
+        if (!isMultiParent && !effectiveBranch && verifySingleParentCleanSquash(m, targetSha, absRoot)) return true;
         if (!effectiveBranch && verifyTwoParentCleanMerge(m, targetSha, absRoot)) return true;
         return false;
       });
@@ -808,16 +645,31 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
       }
     }
   }
-  if (!matched) return { valid: false, targetSha, branch, reason: `No valid signed Stage 7 gate receipt found for ${targetSha}.` };
+  if (!matched) {
+    const verDetail = unsupportedVersion !== null ? `Unsupported receipt format version '${unsupportedVersion}'.` : `No valid signed Stage 7 gate receipt found for ${targetSha}.`;
+    return { valid: false, targetSha, branch, reason: verDetail };
+  }
 
-  if (baseCommit && !extendsLedgerStrict(activeChain, baseChain, { repoRoot: absRoot, commitRef: targetSha })) {
+  if (baseCommit && (!extendsLedgerStrict(activeChain, baseChain, { repoRoot: absRoot, commitRef: targetSha }) || !verifyAuditRecordsImmutability(baseCommit, targetSha, absRoot))) {
     return { valid: false, targetSha, branch, reason: 'Audit ledger continuity broken: historical records from base commit were truncated or rewritten.' };
   }
   if (isMultiParent) {
     const p2Commit = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^2`], absRoot) || '').trim();
-    if (p2Commit && !preservesLedgerRecords(activeChain, readCommitChain(p2Commit, absRoot))) {
+    if (p2Commit && (!preservesLedgerRecords(activeChain, readCommitChain(p2Commit, absRoot)) || !verifyAuditRecordsImmutability(p2Commit, targetSha, absRoot))) {
       return { valid: false, targetSha, branch, reason: 'Audit ledger continuity broken: records from merged branch were truncated or omitted.' };
     }
+  }
+  if (matched.metadata?.version && matched.metadata.version !== '0.1.0') {
+    const adrVer = verifyCommittedAdrDecisions({
+      baseCommit,
+      targetSha,
+      repoRoot: absRoot,
+      activeAllowedSigners,
+      hmacKey: key,
+      isHistorical: trust.isHistorical,
+      commitDateMs
+    });
+    if (!adrVer.valid) return { valid: false, targetSha, branch, reason: adrVer.reason };
   }
   return { valid: true, targetSha, receipt: matched.metadata, chainHash: matched.currentHash, chainHead: activeChain.chainHead };
 }

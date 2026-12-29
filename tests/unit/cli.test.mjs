@@ -177,7 +177,7 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       assert.match(docFmt, /Sealit Doctor:/);
       assert.match(docFmt, /Gitignore\s*:\s*Missing \d+:/);
       assert.match(formatCLIResult('status', await runCLI(['status'], null, dir)), /Branch:.*\(advisory: includes uncommitted changes\)/);
-      assert.match(formatCLIResult('drift', driftPass), /Spec drift verified.*ADR-001.*\(advisory: includes uncommitted changes\)/i);
+      assert.match(formatCLIResult('drift', driftPass), new RegExp(`Spec drift verified.*${adrCreated.adr.id}.*\\(advisory: includes uncommitted changes\\)`, 'i'));
       assert.match(formatCLIResult('adr', await runCLI(['adr', 'list'], null, dir)), /ADRs/);
       assert.match(formatCLIResult('coverage', covRes), /root:.*\(advisory: includes uncommitted changes\)/);
       assert.equal((await runCLI(['guard', 'pre-push'], null, dir, { isTTY: false, readStdinFn: () => { throw new Error('EIO'); } })).success, false);
@@ -231,8 +231,9 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       assert.equal(cliExitCode(await runCLI(['guard', 'banana'], null, dir)), 2);
       assert.equal(cliExitCode(await runCLI(['hooks', 'banana'], null, dir)), 2);
 
-      // Local init provisions config, policy, hooks, and skills; commit baseline on develop so feature branch is pure docs-only
-      const initRes = await runCLI(['init', '--yes', '--agents=claude,cursor', '--with-hooks'], null, dir);
+      // Local init (--hmac explicit fallback) provisions config, policy, hooks, and skills; commit baseline on develop so feature branch is pure docs-only
+      assert.equal(cliExitCode(await runCLI(['init', '--hmac', '--sshsig'], null, dir)), 2);
+      const initRes = await runCLI(['init', '--yes', '--hmac', '--agents=claude,cursor', '--with-hooks'], null, dir);
       assert.equal(initRes.success, true);
       assert.match(formatCLIResult('init', initRes), /Initialized.*\.agent\/\.receipt-key/);
       assert.equal((await runCLI(['config', 'check'], null, dir)).success, true);
