@@ -153,6 +153,13 @@ function resolveUserFileTarget(filePath, allowedRoot = null, warnings = [], { on
   return filePath;
 }
 
+const STACK_GITIGNORE_RULES = [
+  [['package.json'], ['node_modules/']],
+  [['pyproject.toml', 'requirements.txt'], ['__pycache__/', '.pytest_cache/', '.coverage', '.coverage.*']],
+  [['Cargo.toml', 'pom.xml'], ['target/']],
+  [['build.gradle', 'build.gradle.kts'], ['.gradle/', 'build/']]
+];
+
 export function upsertGitignore(targetDir = '.', { warnings = [] } = {}) {
   const absTarget = path.resolve(targetDir);
   const resolvedPath = resolveUserFileTarget(path.join(absTarget, '.gitignore'), absTarget, warnings);
@@ -160,7 +167,17 @@ export function upsertGitignore(targetDir = '.', { warnings = [] } = {}) {
   const raw = exists ? fs.readFileSync(resolvedPath, 'utf8') : '';
   const eol = raw.includes('\r\n') ? '\r\n' : '\n';
   const lineSet = new Set(raw.split(/\r?\n/).map((l) => l.trim()));
-  const missing = SEALIT_GITIGNORE_ENTRIES.filter((entry) => !lineSet.has(entry));
+  const hasStackEntry = (entry) => {
+    const bare = entry.replace(/^\/+|\/+$/g, '');
+    return lineSet.has(entry) || lineSet.has(bare) || lineSet.has(`/${bare}`) || lineSet.has(`/${bare}/`);
+  };
+  const stackEntries = STACK_GITIGNORE_RULES
+    .filter(([manifests]) => manifests.some((m) => fileExists(path.join(absTarget, m))))
+    .flatMap(([, entries]) => entries);
+  const missing = [
+    ...SEALIT_GITIGNORE_ENTRIES.filter((entry) => !lineSet.has(entry)),
+    ...stackEntries.filter((entry) => !hasStackEntry(entry))
+  ];
   if (missing.length === 0 && exists) {
     return { updated: false, added: [], path: resolvedPath };
   }

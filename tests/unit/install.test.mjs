@@ -1241,4 +1241,91 @@ describe('Ring 2: lib/install.mjs', () => {
     assert.ok(receiptRow && receiptRow.includes('docs/audit/records/'), `Expected README receipt row to cite docs/audit/records/: ${receiptRow}`);
     assert.ok(verifyRow && verifyRow.includes('docs/audit/records/'), `Expected README verify row to cite docs/audit/records/: ${verifyRow}`);
   });
+
+  it('provisions stack-aware .gitignore entries for Python, Node, Rust, and Java so gate artifacts (.coverage, __pycache__, target, build) never dirty review record --commit', async () => {
+    const { runCLI } = await import('../../.agent/scripts/sealit-engine.mjs');
+
+    await withoutReceiptEnv(async () => {
+      // 1. Exact reproduction of e2e-polyglot.yml Python failure: fresh repo without .gitignore + pyproject.toml
+      const pyRepo = createTempGitRepo({ withDevelop: false, initialBranch: 'main' });
+      cleanups.push(pyRepo.cleanup);
+      git(pyRepo.dir, 'rm', '-q', '.gitignore');
+      git(pyRepo.dir, 'commit', '-qm', 'chore: bare repo without gitignore');
+
+      fs.writeFileSync(path.join(pyRepo.dir, 'pyproject.toml'), '[project]\nname = "py-app"\nversion = "0.1.0"\n', 'utf8');
+      fs.writeFileSync(path.join(pyRepo.dir, 'calc.py'), 'def double(x):\n    return x * 2\n', 'utf8');
+      await installFramework({ targetDir: pyRepo.dir, sourceRoot: REPO_ROOT, agents: ['claude'], hmac: true, yes: true });
+      const cfgPath = path.join(pyRepo.dir, '.agent/sealit-config.json');
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      // Simulate pytest + pytest-cov writing .coverage, .coverage.*, __pycache__/, and .pytest_cache/ during `sealit gate`
+      cfg.modules[0].commands = {
+        lint: null,
+        build: null,
+        test: 'node -e "const fs=require(\'node:fs\');fs.writeFileSync(\'.coverage\',\'db\');fs.writeFileSync(\'.coverage.w1\',\'s\');fs.mkdirSync(\'__pycache__\',{recursive:true});fs.writeFileSync(\'__pycache__/calc.pyc\',\'x\');fs.mkdirSync(\'.pytest_cache/v\',{recursive:true});fs.writeFileSync(\'.pytest_cache/v/nodeids\',\'[]\')"',
+        coverage: null,
+        coverageFile: null,
+        mutation: null
+      };
+      cfg.modules[0].thresholds = { diffCoverage: null, mutationScore: null };
+      fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+      git(pyRepo.dir, 'add', '-A');
+      git(pyRepo.dir, 'commit', '-qm', 'chore: initial py scaffold', '--no-verify');
+
+      const begun = await runCLI(['begin', '--title', 'add triple', '--type', 'feat', '--checkout'], null, pyRepo.dir, { isTTY: false });
+      assert.equal(begun.success, true, begun.error);
+      fs.writeFileSync(path.join(pyRepo.dir, 'calc.py'), 'def double(x):\n    return x * 2\n\ndef triple(x):\n    return x * 3\n', 'utf8');
+      git(pyRepo.dir, 'add', '-A');
+      git(pyRepo.dir, 'commit', '-qm', 'feat: add triple');
+
+      const gated = await runCLI(['gate', '--no-cache'], null, pyRepo.dir, { isTTY: false });
+      assert.equal(gated.success, true, JSON.stringify(gated.gate));
+      const sealed = await runCLI(
+        ['review', 'record', '--verdict', 'approve', '--reviewer', '@e2e', '--notes', 'E2E OK', '--commit'],
+        null,
+        pyRepo.dir,
+        { isTTY: false }
+      );
+      assert.equal(sealed.success, true, sealed.error);
+      const verified = await runCLI(['verify'], null, pyRepo.dir, { isTTY: false });
+      assert.equal(verified.success, true, verified.error);
+
+      // 2. Stack-aware entries across requirements.txt, package.json, Cargo.toml, pom.xml, build.gradle, build.gradle.kts
+      for (const [manifest, expectedEntries] of [
+        ['requirements.txt', ['__pycache__/', '.pytest_cache/', '.coverage', '.coverage.*']],
+        ['package.json', ['node_modules/']],
+        ['Cargo.toml', ['target/']],
+        ['pom.xml', ['target/']],
+        ['build.gradle', ['.gradle/', 'build/']],
+        ['build.gradle.kts', ['.gradle/', 'build/']]
+      ]) {
+        const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-stack-ig-'));
+        cleanups.push(() => fs.rmSync(d, { recursive: true, force: true }));
+        fs.writeFileSync(path.join(d, manifest), '# manifest\n', 'utf8');
+        const res = upsertGitignore(d);
+        assert.equal(res.updated, true, manifest);
+        const igLines = fs.readFileSync(path.join(d, '.gitignore'), 'utf8').split(/\r?\n/).map((l) => l.trim());
+        for (const exp of expectedEntries) {
+          assert.ok(igLines.includes(exp), `Expected '${exp}' in .gitignore for ${manifest}, got: ${igLines.join(', ')}`);
+        }
+        // Idempotent second call returns updated: false
+        assert.equal(upsertGitignore(d).updated, false, `Expected idempotent upsertGitignore for ${manifest}`);
+      }
+
+      // 3. Respects pre-existing bare / leading-slash spelling variants without duplicating
+      const variantDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-ig-var-'));
+      cleanups.push(() => fs.rmSync(variantDir, { recursive: true, force: true }));
+      fs.writeFileSync(path.join(variantDir, 'pyproject.toml'), '[project]\nname="v"\n', 'utf8');
+      fs.writeFileSync(path.join(variantDir, 'Cargo.toml'), '[package]\nname="v"\n', 'utf8');
+      fs.writeFileSync(path.join(variantDir, 'build.gradle'), '// gradle\n', 'utf8');
+      fs.writeFileSync(
+        path.join(variantDir, '.gitignore'),
+        ['__pycache__', '/.pytest_cache', '/.coverage', '/.coverage.*', '/target', '/.gradle/', 'build'].join('\n') + '\n',
+        'utf8'
+      );
+      const varRes = upsertGitignore(variantDir);
+      for (const alreadyCovered of ['__pycache__/', '.pytest_cache/', '.coverage', '.coverage.*', 'target/', '.gradle/', 'build/']) {
+        assert.equal(varRes.added.includes(alreadyCovered), false, `Should not duplicate variant-covered entry '${alreadyCovered}'`);
+      }
+    });
+  });
 });

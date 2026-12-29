@@ -52,7 +52,7 @@ flowchart LR
 1. **Isolate** — The agent starts an isolated branch or worktree session (`sealit begin`).
 2. **Align** — If specs, dependencies, or contracts changed, `sealit drift` pauses until a human approves an ADR (`sealit adr`).
 3. **Measure** — `sealit gate` runs secret scanning, lint, build, unit tests, diff line coverage, and diff-scoped mutation testing in a single pass.
-4. **Seal** — Two fresh-context reviewers audit Spec Fidelity and Architecture/Security, and `sealit` appends a signed `SSHSIG` or `HMAC-SHA256` receipt to `docs/AUDIT_CHAIN.jsonl`.
+4. **Seal** — Two fresh-context reviewers audit Spec Fidelity and Architecture/Security, and `sealit` writes a signed `SSHSIG` or `HMAC-SHA256` receipt into `docs/audit/records/YYYY/MM/` (or legacy `docs/AUDIT_CHAIN.jsonl`).
 5. **Verify in CI** — GitHub Actions, GitLab CI, or any Git pipeline extracts the trusted verifier from the base branch and validates the receipt **before** installing dependencies or executing PR code.
 
 ---
@@ -92,10 +92,10 @@ npx @sealit/cli review record --verdict approve --reviewer "@you" --notes "Initi
 Pre-existing Git hooks (such as Husky or Lefthook under `core.hooksPath`) are preserved automatically via marker-delimited `# SEALIT-HOOK:START/END` chaining.
 
 <details>
-<summary><strong>Standard HMAC-SHA256 vs. Hardened Asymmetric OpenSSH <code>SSHSIG</code> (recommended for multi-developer / untrusted-agent threat models)</strong></summary>
+<summary><strong>Hardened Asymmetric OpenSSH <code>SSHSIG</code> (default when an SSH key exists) vs. <code>HMAC-SHA256</code> fallback</strong></summary>
 
-- **Standard mode (default, zero extra setup)**: Signs receipts with symmetric `HMAC-SHA256` using `.agent/.receipt-key` (gitignored, `0600`) and CI secret `SEALIT_RECEIPT_KEY`. Because the key is shared on the developer workstation, it protects against accidental agent shortcuts, stale claims, and CI tampering—not a malicious agent running in the same shell as `.agent/.receipt-key` (Claude Code installations add `.claude/settings.json` `permissions.deny` rules as accidental-edit friction).
-- **Hardened asymmetric mode (`.agent/allowed_signers`)**: Commit an OpenSSH [`allowed_signers`](https://man.openbsd.org/ssh-keygen#ALLOWED_SIGNERS) file at `.agent/allowed_signers` on your base branch (e.g. `@you ssh-ed25519 AAAA...`) and set `SEALIT_SIGNING_KEY` or `git config user.signingkey` to your personal SSH key (TouchID / Secretive / FIDO2-SK / `ssh-add -c`). Once `.agent/allowed_signers` exists on `origin/<base>`, `sealit` automatically switches to native `ssh-keygen -Y` (`SSHSIG`), cryptographically binds `reviewer` to the verified principal, requires no `SEALIT_RECEIPT_KEY` CI secret, and rejects HMAC downgrades or PR-injected keys.
+- **Hardened asymmetric mode (default when an SSH key is discovered — `.agent/allowed_signers`)**: `sealit init` auto-detects `git config user.signingkey`, `~/.ssh/id_ed25519*.pub`, or `~/.ssh/id_ecdsa*.pub` and scaffolds `.agent/allowed_signers` scoped to `namespaces="sealit-receipt,sealit-adr"`. Once `.agent/allowed_signers` exists on `origin/<base>`, `sealit` signs receipts and ADR decisions via native `ssh-keygen -Y` (`SSHSIG`, supporting TouchID / Secretive / FIDO2-SK / `ssh-add -c`), cryptographically binds `reviewer` to the verified principal, requires **zero** CI signing secrets, and rejects HMAC downgrades or PR-injected keys.
+- **Symmetric fallback mode (`sealit init --hmac`)**: Signs receipts and ADR decisions with `HMAC-SHA256` using `.agent/.receipt-key` (gitignored, `0600`) and CI secret `SEALIT_RECEIPT_KEY`. Because the key lives on the developer workstation, it protects against accidental agent shortcuts, stale claims, and CI tampering—not a malicious local process reading `.agent/.receipt-key` (Claude Code installations add `.claude/settings.json` `permissions.deny` rules as accidental-edit friction).
 
 </details>
 
@@ -232,7 +232,7 @@ npx @sealit/cli begin --title "add rate limiter" --type feat --checkout
 # Run drift check, secret scan, lint, tests, diff coverage, and diff mutation
 npx @sealit/cli gate
 
-# Record review approval, sign, commit docs/AUDIT_CHAIN.jsonl, verify, and emit PR proof in one step
+# Record review approval, sign & commit receipt, verify, and emit PR proof in one step
 npx @sealit/cli review record --verdict approve --reviewer "@you" --notes "LGTM" --commit
 ```
 
