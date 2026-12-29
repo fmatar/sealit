@@ -38,7 +38,7 @@ node .agent/scripts/sealit-engine.mjs gate --no-cache
 # (code mode: run sealit-gate review plan -> review record --verdict approve --commit)
 
 # 4. Open PR using the returned prBody -> after merge, close session
-# (If rebasing/back-merging causes a docs/AUDIT_CHAIN.jsonl conflict, run: audit reindex --base <branch> --write)
+# (Per-record docs/audit/records/ merges conflict-free; on legacy AUDIT_CHAIN.jsonl repos, audit migrate --write switches to per-record files—audit reindex alone does not avoid remote server merge conflicts)
 node .agent/scripts/sealit-engine.mjs end --issue <id>
 ```
 
