@@ -14,6 +14,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 
 const EXPECTED_RUNTIME_FILES = [
   '.agent/scripts/sealit-engine.mjs',
+  '.agent/scripts/lib/adopt.mjs',
   '.agent/scripts/lib/arch.mjs',
   '.agent/scripts/lib/cli-format.mjs',
   '.agent/scripts/lib/config.mjs',

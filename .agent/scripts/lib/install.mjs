@@ -5,6 +5,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { assertNoSymlinkAncestors, fileExists, gitOutput, parseFrontmatter, readFileSafe, resolveGitCommonRepoRoot, resolveInsideRepo, writeFileAtomic } from './git.mjs';
 import { generateConfig, upgradeConfigToV010, validateConfigFile } from './config.mjs';
+import { createADR, decideADR, listADRs } from './drift.mjs';
 import { inspectReceiptKeyStatus, loadReceiptKey, resolveSshSigningKey, verifyAuditChain } from './receipt.mjs';
 import { inspectHooks, installHooks } from './hooks.mjs';
 import { buildQualityGateWorkflow, installCIWorkflow, workflowNeedsUpgrade } from './workflow.mjs';
@@ -753,5 +754,60 @@ export async function installFramework({
     }
   }
 
-  return { success: errors.length === 0, globalMode: false, targetDir: absTarget, agents: selectedAgents, receiptKeyCreated, allowedSignersCreated: sshsigRes.created, warnings, errors };
+  let seededAdr = null;
+  if (hasGit && !cfgExists && errors.length === 0 && listADRs(absTarget).length === 0) {
+    const keyAfter = inspectReceiptKeyStatus(absTarget);
+    const canSignNow = chain.valid && keyAfter.usable && (keyAfter.source !== 'sshsig' || keyAfter.sshKeyConfigured);
+    if (canSignNow) {
+      const adrFiles = [
+        '.agent/sealit-config.json',
+        '.archlens/policy.json',
+        '.github/workflows/sealit-quality-gate.yml',
+        ...(fileExists(path.join(absTarget, '.agent/allowed_signers')) ? ['.agent/allowed_signers'] : [])
+      ];
+      const recDir = path.join(absTarget, 'docs/audit/records');
+      const walkRecs = (d) =>
+        !fileExists(d)
+          ? []
+          : fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+              e.isDirectory() ? walkRecs(path.join(d, e.name)) : e.name.endsWith('.json') ? [path.join(d, e.name)] : []
+            );
+      const beforeRecs = new Set(walkRecs(recDir));
+      let createdAdr = null;
+      try {
+        createdAdr = createADR({
+          id: 'ADR-001',
+          title: 'Adopt Sealit verification kernel',
+          scope: 'architectural',
+          files: adrFiles,
+          context: 'Initialize Sealit Alignment and Proof Kernel governance, concentric ring verification, and pre-install Stage 7 merge receipt verification.',
+          decision: 'Adopt .agent/sealit-config.json, .archlens/policy.json, and SHA-pinned CI quality gate workflows.',
+          consequences: 'Protected branches require passing sealit gate measurements and cryptographically signed Stage 7 receipts.',
+          repoRoot: absTarget
+        });
+        const decided = decideADR({
+          adrId: createdAdr.id,
+          status: 'approve',
+          reviewer: sshsigRes.principal || '@maintainer',
+          reason: 'Initial Sealit repository onboarding',
+          repoRoot: absTarget
+        });
+        if (decided.success) {
+          seededAdr = createdAdr.id;
+        } else {
+          fs.rmSync(path.join(absTarget, createdAdr.file), { force: true });
+          for (const f of walkRecs(recDir)) {
+            if (!beforeRecs.has(f)) fs.rmSync(f, { force: true });
+          }
+        }
+      } catch {
+        if (createdAdr?.file) fs.rmSync(path.join(absTarget, createdAdr.file), { force: true });
+        for (const f of walkRecs(recDir)) {
+          if (!beforeRecs.has(f)) fs.rmSync(f, { force: true });
+        }
+      }
+    }
+  }
+
+  return { success: errors.length === 0, globalMode: false, targetDir: absTarget, agents: selectedAgents, receiptKeyCreated, allowedSignersCreated: sshsigRes.created, seededAdr, warnings, errors };
 }

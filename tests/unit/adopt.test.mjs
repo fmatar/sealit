@@ -1,0 +1,183 @@
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createTempGitRepo, git, withoutReceiptEnv } from '../helpers/test-harness.mjs';
+import { importForkPullRequest, upgradeFramework } from '../../.agent/scripts/lib/adopt.mjs';
+import { listADRs, checkSpecDrift, decideADR } from '../../.agent/scripts/lib/drift.mjs';
+import { installFramework } from '../../.agent/scripts/lib/install.mjs';
+import { runCLI, formatCLIResult } from '../../.agent/scripts/sealit-engine.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+const cleanups = [];
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()();
+});
+
+function gitOk(dir, ...args) {
+  const res = git(dir, ...args);
+  assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}${res.stdout}`);
+  return res.stdout.trim();
+}
+
+describe('Ring 2: lib/adopt.mjs — Fork PR Import (O7), Upgrade (U1), and Starter ADR Seeding (U2)', () => {
+  it('O7: sealit fork-pr imports GitHub refs/pull/<n>/head and GitLab refs/merge-requests/<n>/head into a governed branch/session and rejects unsafe arguments', async () => {
+    const { dir, cleanup } = createTempGitRepo();
+    const bareRemote = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-fork-remote-'));
+    cleanups.push(cleanup, () => fs.rmSync(bareRemote, { recursive: true, force: true }));
+
+    await withoutReceiptEnv(async () => {
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'fork-demo', version: '1.0.0', type: 'module' }, null, 2) + '\n', 'utf8');
+      await installFramework({ targetDir: dir, sourceRoot: REPO_ROOT, agents: ['claude'], hmac: true, yes: true });
+      const cfgPath = path.join(dir, '.agent/sealit-config.json');
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      cfg.archlens.enabled = false;
+      cfg.modules[0].commands = { lint: null, build: null, test: null, coverage: null, coverageFile: null, mutation: null };
+      cfg.modules[0].thresholds = { diffCoverage: null, mutationScore: null };
+      fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+      gitOk(dir, 'add', '-A');
+      gitOk(dir, 'commit', '-qm', 'chore: onboard sealit', '--no-verify');
+
+      // Setup bare remote with simulated GitHub PR #42 and GitLab MR !7 refs
+      gitOk(bareRemote, 'init', '--bare', '-q');
+      gitOk(dir, 'remote', 'add', 'origin', bareRemote);
+      gitOk(dir, 'push', '-q', 'origin', 'develop', '--no-verify');
+
+      // Simulate external contributor fork commit pushed to refs/pull/42/head and refs/merge-requests/7/head on origin
+      const baseSha = gitOk(dir, 'rev-parse', 'develop');
+      gitOk(dir, 'checkout', '-q', '-b', 'tmp-contributor', baseSha);
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src/contrib.mjs'), 'export const answer = 42;\n', 'utf8');
+      gitOk(dir, 'add', 'src/contrib.mjs');
+      gitOk(dir, 'commit', '-qm', 'feat: external fork contribution', '--no-verify');
+      gitOk(dir, 'push', '-q', 'origin', 'HEAD:refs/pull/42/head', '--no-verify');
+      gitOk(dir, 'push', '-q', 'origin', 'HEAD:refs/merge-requests/7/head', '--no-verify');
+      gitOk(dir, 'checkout', '-q', 'develop');
+      gitOk(dir, 'branch', '-D', 'tmp-contributor');
+
+      // Input validation: rejects bad PR numbers, option injection, protected target branch, and dirty worktree
+      assert.equal(importForkPullRequest({ prNumber: '0', repoRoot: dir }).success, false);
+      assert.equal(importForkPullRequest({ prNumber: '--upload-pack=evil', repoRoot: dir }).success, false);
+      assert.equal(importForkPullRequest({ prNumber: '42', remote: '--upload-pack=evil', repoRoot: dir }).success, false);
+      assert.equal(importForkPullRequest({ prNumber: '42', branch: 'develop', repoRoot: dir }).success, false);
+      assert.equal(importForkPullRequest({ prNumber: '42', provider: 'bitbucket', repoRoot: dir }).success, false);
+
+      fs.writeFileSync(path.join(dir, 'dirty.txt'), 'uncommitted\n', 'utf8');
+      assert.equal(importForkPullRequest({ prNumber: '42', repoRoot: dir }).success, false);
+      fs.unlinkSync(path.join(dir, 'dirty.txt'));
+
+      // CLI import of GitHub PR #42 -> gates -> seals -> verifies cleanly!
+      const imported = await runCLI(['fork-pr', '#42'], null, dir, { isTTY: false });
+      assert.equal(imported.success, true, imported.error);
+      assert.equal(imported.forkPr.branch, 'fork/pr-42');
+      assert.equal(gitOk(dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'fork/pr-42');
+      assert.match(formatCLIResult('fork-pr', imported), /fork\/pr-42/);
+      assert.equal(fs.existsSync(path.join(dir, 'src/contrib.mjs')), true);
+
+      const gated = await runCLI(['gate', '--no-cache'], null, dir, { isTTY: false });
+      assert.equal(gated.success, true, JSON.stringify(gated.gate));
+      const sealed = await runCLI(['review', 'record', '--verdict', 'approve', '--reviewer', '@maintainer', '--commit'], null, dir, { isTTY: false });
+      assert.equal(sealed.success, true, sealed.error);
+      const verified = await runCLI(['verify'], null, dir, { isTTY: false });
+      assert.equal(verified.success, true, verified.error);
+
+      // GitLab MR !7 import without checkout also creates local branch + session cleanly
+      gitOk(dir, 'checkout', '-q', 'develop');
+      const glImport = await runCLI(['fork-pr', '7', '--provider', 'gitlab', '--branch', 'fork/mr-7'], null, dir, { isTTY: false });
+      assert.equal(glImport.success, true, glImport.error);
+      assert.equal(glImport.forkPr.branch, 'fork/mr-7');
+    });
+  });
+
+  it('U1: sealit upgrade refreshes vendored kernel & legacy workflow without clobbering sealit-config.json and pre-fills a pending architectural ADR', async () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    await withoutReceiptEnv(async () => {
+      // Uninitialized repo fails closed on upgrade
+      const beforeInit = await upgradeFramework({ targetDir: dir, sourceRoot: REPO_ROOT });
+      assert.equal(beforeInit.success, false);
+      assert.match(beforeInit.error, /sealit init/i);
+
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'consumer-app', version: '1.0.0', type: 'module' }, null, 2) + '\n', 'utf8');
+      await installFramework({ targetDir: dir, sourceRoot: REPO_ROOT, agents: ['cursor'], hmac: true, yes: true });
+
+      // Customize thresholds in sealit-config.json and commit baseline onto develop
+      const cfgPath = path.join(dir, '.agent/sealit-config.json');
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      cfg.modules[0].commands.test = 'node -e "process.exit(0)"';
+      cfg.modules[0].commands.coverage = 'node -e "process.exit(0)"';
+      cfg.modules[0].commands.coverageFile = 'coverage/lcov.info';
+      cfg.modules[0].thresholds.diffCoverage = 93;
+      fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+
+      // Simulate outdated vendored engine & legacy tag-pinned workflow on develop
+      const vendoredIo = path.join(dir, '.agent/scripts/lib/io.mjs');
+      fs.writeFileSync(vendoredIo, `${fs.readFileSync(vendoredIo, 'utf8')}\n// outdated consumer copy\n`, 'utf8');
+      const wfPath = path.join(dir, '.github/workflows/sealit-quality-gate.yml');
+      fs.writeFileSync(
+        wfPath,
+        fs.readFileSync(wfPath, 'utf8').replace(/uses: actions\/checkout@[^\n]+/, 'uses: actions/checkout@v7'),
+        'utf8'
+      );
+      gitOk(dir, 'add', '-A');
+      gitOk(dir, 'commit', '-qm', 'chore: consumer baseline with outdated engine', '--no-verify');
+
+      // Start governed upgrade branch and run `sealit upgrade`
+      const begun = await runCLI(['begin', '--title', 'upgrade sealit', '--type', 'chore', '--checkout'], null, dir, { isTTY: false });
+      assert.equal(begun.success, true, begun.error);
+
+      const upRes = await runCLI(['upgrade'], null, dir, { isTTY: false });
+      assert.equal(upRes.success, true, upRes.error);
+      assert.equal(upRes.upgrade.upgraded, true);
+      assert.ok(upRes.upgrade.adr?.id, 'Expected sealit upgrade to pre-fill a pending architectural ADR');
+      assert.equal(upRes.upgrade.adr.status, 'pending_approval');
+      assert.equal(upRes.upgrade.adr.scope, 'architectural');
+
+      // Preserved custom diffCoverage: 93 and did not litter CLAUDE.md into Cursor-only repo
+      const afterCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      assert.equal(afterCfg.modules[0].thresholds.diffCoverage, 93);
+      assert.equal(fs.existsSync(path.join(dir, 'CLAUDE.md')), false);
+      assert.doesNotMatch(fs.readFileSync(vendoredIo, 'utf8'), /outdated consumer copy/);
+      assert.match(fs.readFileSync(wfPath, 'utf8'), /uses: actions\/checkout@[0-9a-f]{40} # v7/);
+
+      // Approving the pre-filled ADR clears all spec/policy drift!
+      assert.equal(checkSpecDrift({ baseBranch: 'develop', repoRoot: dir }).passed, false, 'Pending ADR must await human approval');
+      const approved = decideADR({ adrId: upRes.upgrade.adr.id, status: 'approve', reviewer: '@lead', reason: 'Reviewed engine upgrade', repoRoot: dir });
+      assert.equal(approved.success, true, approved.error);
+      const driftAfter = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
+      assert.equal(driftAfter.passed, true, JSON.stringify(driftAfter));
+    });
+  });
+
+  it('U2: fresh init on a 4-ring repo seeds and cryptographically signs ADR-001 so adoption needs zero manual ADR ceremony', async () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    await withoutReceiptEnv(async () => {
+      fs.mkdirSync(path.join(dir, 'src/domain'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src/domain/entity.mjs'), 'export const entity = 1;\n', 'utf8');
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'four-ring-app', version: '1.0.0', type: 'module' }, null, 2) + '\n', 'utf8');
+      gitOk(dir, 'add', '-A');
+      gitOk(dir, 'commit', '-qm', 'chore: initial 4-ring app');
+
+      const initRes = await installFramework({ targetDir: dir, sourceRoot: REPO_ROOT, agents: ['claude'], hmac: true, yes: true });
+      assert.equal(initRes.success, true);
+      assert.equal(initRes.seededAdr, 'ADR-001');
+      const adrs = listADRs(dir);
+      const adr1 = adrs.find((a) => a.id === 'ADR-001');
+      assert.ok(adr1, 'Expected ADR-001 to be seeded');
+      assert.equal(adr1.status, 'accepted');
+      assert.ok(adr1.decisionSig, 'Expected ADR-001 to be cryptographically signed');
+
+      // Cut adoption PR branch, commit init files without touching ADR commands, and confirm drift passes!
+      const begun = await runCLI(['begin', '--title', 'adopt sealit', '--type', 'chore', '--checkout'], null, dir, { isTTY: false });
+      assert.equal(begun.success, true);
+      const drift = checkSpecDrift({ baseBranch: 'develop', repoRoot: dir });
+      assert.equal(drift.passed, true, `Seeded ADR-001 must govern 4-ring policy on first adoption: ${JSON.stringify(drift)}`);
+    });
+  });
+});

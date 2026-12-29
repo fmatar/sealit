@@ -621,7 +621,7 @@ describe('Ring 2: lib/install.mjs', () => {
     assert.ok(iVerify < wf.indexOf('- name: Install Dependencies'), 'verify must run before npm ci/install');
     assert.ok(iVerify < wf.indexOf('npm test'), 'verify must run before PR tests');
     assert.ok(iVerify < wf.indexOf('gate --no-cache'), 'verify must run before the PR engine gate');
-    assert.match(wf, /uses: actions\/checkout@v7\n\s+with:\n\s+fetch-depth: 0\n\s+persist-credentials: false/);
+    assert.match(wf, /uses: actions\/checkout@[0-9a-f]{40} # v7\n\s+with:\n\s+fetch-depth: 0\n\s+persist-credentials: false/);
 
     const { dir, cleanup } = createTempGitRepo();
     cleanups.push(cleanup);

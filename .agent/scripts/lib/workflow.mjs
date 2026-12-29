@@ -7,6 +7,20 @@ import { DEFAULT_CI_RUNS_ON, DEFAULT_QUALITY_GATE_CHECK, detectStack, isEngineOw
 // `yarnPath` would execute repository JavaScript inside setup-node, before the receipt is verified.
 const NODE_CACHE_LOCKFILES = Object.freeze({ npm: ['package-lock.json', 'npm-shrinkwrap.json'], yarn: ['yarn.lock'], pnpm: ['pnpm-lock.yaml'] });
 
+export const PINNED_GITHUB_ACTIONS = Object.freeze({
+  checkout: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7',
+  setupNode: 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7',
+  cacheRestore: 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4',
+  cacheSave: 'actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4',
+  setupPython: 'actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5',
+  setupGo: 'actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5',
+  setupJava: 'actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4',
+  pnpmSetup: 'pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4',
+  setupBun: 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2',
+  rustToolchain: 'dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable',
+  installAction: 'taiki-e/install-action@060e1ca5efb86145f8fb4674e9806917e262b5a8 # cargo-llvm-cov'
+});
+
 function detectNodeCache(repoRoot = null) {
   if (!repoRoot) return null;
   return NODE_CACHE_LOCKFILES.npm.some((f) => fileExists(path.resolve(repoRoot, f))) ? 'npm' : null;
@@ -49,7 +63,7 @@ function buildPolyglotInstallSteps(languages, repoRoot) {
       try { hasPkgMgr = Boolean(JSON.parse(readFileSafe(path.join(repoRoot, 'package.json')) || '{}')?.packageManager); } catch {}
       const pnpmWith = hasPkgMgr ? '' : `\n        with:\n          version: 9`;
       steps.push(`      - name: Setup pnpm
-        uses: pnpm/action-setup@v4${pnpmWith}
+        uses: ${PINNED_GITHUB_ACTIONS.pnpmSetup}${pnpmWith}
 
       - name: Install Dependencies
         run: pnpm install --frozen-lockfile`);
@@ -60,7 +74,7 @@ function buildPolyglotInstallSteps(languages, repoRoot) {
           yarn install --immutable || yarn install --frozen-lockfile`);
     } else if (pm === 'bun') {
       steps.push(`      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: ${PINNED_GITHUB_ACTIONS.setupBun}
 
       - name: Install Dependencies
         run: bun install --frozen-lockfile`);
@@ -76,7 +90,7 @@ function buildPolyglotInstallSteps(languages, repoRoot) {
   }
   if (langSet.has('python')) {
     steps.push(`      - name: Setup Python Runtime
-        uses: actions/setup-python@v5
+        uses: ${PINNED_GITHUB_ACTIONS.setupPython}
         with:
           python-version: "3.12"
 
@@ -92,7 +106,7 @@ function buildPolyglotInstallSteps(languages, repoRoot) {
   }
   if (langSet.has('go')) {
     steps.push(`      - name: Setup Go Runtime
-        uses: actions/setup-go@v5
+        uses: ${PINNED_GITHUB_ACTIONS.setupGo}
         with:
           go-version-file: go.mod
 
@@ -101,19 +115,19 @@ function buildPolyglotInstallSteps(languages, repoRoot) {
   }
   if (langSet.has('rust')) {
     steps.push(`      - name: Setup Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: ${PINNED_GITHUB_ACTIONS.rustToolchain}
         with:
           components: clippy, llvm-tools-preview
 
       - name: Install Rust Coverage Tool
-        uses: taiki-e/install-action@cargo-llvm-cov
+        uses: ${PINNED_GITHUB_ACTIONS.installAction}
 
       - name: Fetch Rust Dependencies
         run: cargo fetch`);
   }
   if (langSet.has('java')) {
     steps.push(`      - name: Setup Java Runtime
-        uses: actions/setup-java@v4
+        uses: ${PINNED_GITHUB_ACTIONS.setupJava}
         with:
           distribution: temurin
           java-version: "21"`);
@@ -177,7 +191,7 @@ export function buildQualityGateWorkflow({
         run: rm -rf reports/stryker*-incremental.json
 
       - name: Restore Stryker Incremental Cache
-        uses: actions/cache/restore@v4
+        uses: ${PINNED_GITHUB_ACTIONS.cacheRestore}
         with:
           path: reports/stryker*-incremental.json
           key: sealit-stryker-\${{ runner.os }}-\${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}-\${{ github.sha }}
@@ -189,7 +203,7 @@ export function buildQualityGateWorkflow({
   const strykerSaveStep = useStrykerCache
     ? `\n\n      - name: Save Stryker Incremental Cache
         if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/${primaryBranch}')
-        uses: actions/cache/save@v4
+        uses: ${PINNED_GITHUB_ACTIONS.cacheSave}
         with:
           path: reports/stryker*-incremental.json
           key: sealit-stryker-\${{ runner.os }}-\${{ github.ref_name }}-\${{ github.sha }}`
@@ -262,12 +276,13 @@ ${ownerGuardStep}      - name: Block Unverified Fork Pull Requests
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
         env:
           PR_HEAD_REPO: \${{ github.event.pull_request.head.repo.full_name }}
+          PR_NUMBER: \${{ github.event.pull_request.number }}
         run: |
-          echo "::error::Fork pull request ($PR_HEAD_REPO) requires maintainer branch verification and a signed Stage 7 gate receipt."
+          echo "::error::Fork pull request ($PR_HEAD_REPO) requires maintainer branch verification and a signed Stage 7 gate receipt (import locally with: sealit fork-pr $PR_NUMBER)."
           exit 1
 
       - name: Checkout Code
-        uses: actions/checkout@v7
+        uses: ${PINNED_GITHUB_ACTIONS.checkout}
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -285,7 +300,7 @@ ${ownerGuardStep}      - name: Block Unverified Fork Pull Requests
           fi
 
       - name: Setup Node.js Runtime
-        uses: actions/setup-node@v7
+        uses: ${PINNED_GITHUB_ACTIONS.setupNode}
         with:
           node-version: "lts/*"${cacheLine}
 
@@ -351,6 +366,8 @@ function isLegacySealitWorkflow(raw = '', repoRoot = null) {
     /\bnode "\$ENGINE_BIN" verify --sha\b/.test(raw) ||
     !raw.includes('persist-credentials: false') ||
     !raw.includes('allowed_signers') ||
+    raw.includes('uses: actions/checkout@v') ||
+    raw.includes('uses: actions/setup-node@v') ||
     raw.includes('Verify Env-Isolated Test Suite') ||
     raw.includes('sealit-trusted-verifier') ||
     installBeforeVerify ||
@@ -378,8 +395,9 @@ export function workflowNeedsUpgrade(raw = '', repoRoot = null) {
   return (raw.includes('sealit-engine.mjs') || raw.includes('sdlc-engine.mjs')) && setupNodeCacheIsBroken(raw, repoRoot);
 }
 
-export function buildGitLabCIWorkflow({ repoRoot = '.' } = {}) {
+export function buildGitLabCIWorkflow({ repoRoot = '.', languages = null } = {}) {
   const absRoot = path.resolve(repoRoot);
+  const langSet = new Set(detectWorkflowLanguages(absRoot, languages));
   const pm = fileExists(path.join(absRoot, 'pnpm-lock.yaml'))
     ? 'pnpm'
     : fileExists(path.join(absRoot, 'yarn.lock'))
@@ -387,13 +405,29 @@ export function buildGitLabCIWorkflow({ repoRoot = '.' } = {}) {
       : fileExists(path.join(absRoot, 'package-lock.json'))
         ? 'npm'
         : null;
-  const installLine = pm === 'pnpm'
-    ? 'corepack enable && pnpm install --frozen-lockfile'
-    : pm === 'yarn'
-      ? 'corepack enable && yarn install --frozen-lockfile'
-      : pm === 'npm'
-        ? 'npm ci --no-audit --no-fund'
-        : null;
+  const apkPackages = ['git', 'openssh-client'];
+  const polySteps = [];
+  if (pm === 'pnpm') polySteps.push('corepack enable && pnpm install --frozen-lockfile');
+  else if (pm === 'yarn') polySteps.push('corepack enable && yarn install --frozen-lockfile');
+  else if (pm === 'npm') polySteps.push('npm ci --no-audit --no-fund');
+  if (langSet.has('python')) {
+    apkPackages.push('python3', 'py3-pip');
+    polySteps.push('if [ -f "requirements.txt" ]; then python3 -m pip install --break-system-packages -r requirements.txt; fi');
+    polySteps.push('if [ -f "pyproject.toml" ]; then python3 -m pip install --break-system-packages -e ".[dev]" || python3 -m pip install --break-system-packages -e .; fi');
+  }
+  if (langSet.has('go')) {
+    apkPackages.push('go');
+    polySteps.push('if [ -f "go.mod" ]; then go mod download; fi');
+  }
+  if (langSet.has('rust')) {
+    apkPackages.push('rust', 'cargo');
+    polySteps.push('if [ -f "Cargo.toml" ]; then cargo fetch; fi');
+  }
+  if (langSet.has('java')) {
+    apkPackages.push('openjdk21-jdk', 'maven');
+    polySteps.push('if [ -f "pom.xml" ]; then mvn -B dependency:go-offline; fi');
+  }
+  const extraGateSetup = polySteps.map((s) => `\n    - '${s.replace(/'/g, "'\\''")}'`).join('');
   return `stages:
   - verify
   - gate
@@ -410,7 +444,7 @@ sealit-verify:
     - git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" "+refs/heads/develop:refs/remotes/origin/develop" || git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - |
       if [ -n "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" ] && [ "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" != "$CI_PROJECT_ID" ]; then
-        echo "Fork merge request requires maintainer branch verification and a signed Stage 7 gate receipt." >&2
+        echo "Fork merge request requires maintainer branch verification and a signed Stage 7 gate receipt (import locally with: sealit fork-pr --provider gitlab $CI_MERGE_REQUEST_IID)." >&2
         exit 1
       fi
       if { [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ] || [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "master" ]; } && git show-ref --verify --quiet refs/remotes/origin/develop && [ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" != "develop" ]; then
@@ -453,10 +487,10 @@ sealit-gate:
     - export SEALIT_RECEIPT_KEY="ci-dummy" SDLC_RECEIPT_KEY="ci-dummy"
     - |
       if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ] && [ -n "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" ] && [ "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" != "$CI_PROJECT_ID" ]; then
-        echo "Fork merge request requires maintainer branch verification." >&2
+        echo "Fork merge request requires maintainer branch verification (sealit fork-pr --provider gitlab $CI_MERGE_REQUEST_IID)." >&2
         exit 1
       fi
-    - apk add --no-cache git openssh-client${installLine ? `\n    - ${installLine}` : ''}
+    - apk add --no-cache ${apkPackages.join(' ')}${extraGateSetup}
     - |
       GATE_BIN=".agent/scripts/sealit-engine.mjs"
       if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ] && [ -n "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" ]; then

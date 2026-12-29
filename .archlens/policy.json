@@ -30,7 +30,8 @@
       ".agent/scripts/lib/hooks.mjs",
       ".agent/scripts/lib/guard.mjs",
       ".agent/scripts/lib/workflow.mjs",
-      ".agent/scripts/lib/install.mjs"
+      ".agent/scripts/lib/install.mjs",
+      ".agent/scripts/lib/adopt.mjs"
     ],
     [
       ".agent/scripts/lib/cli-format.mjs",

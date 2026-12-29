@@ -13,6 +13,7 @@ import {
   verifyCommitGuard, verifyMergeGuard, verifyPushGuard
 } from './lib/guard.mjs';
 import { auditSkills, installCIWorkflow, installFramework, runDoctor } from './lib/install.mjs';
+import { importForkPullRequest, upgradeFramework } from './lib/adopt.mjs';
 import {
   buildHelpText as formatHelpText,
   cliExitCode,
@@ -104,6 +105,50 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
       result.init = initRes;
       result.warnings.push(...(initRes.warnings || []));
       result.success = initRes.success;
+      return result;
+    }
+
+    case 'upgrade': {
+      const p = parseFlags(cmdArgs, {
+        bools: ['--force', '--no-adr', '--create-adr', '--yes', '-y'],
+        values: ['--agents', '--agent', '--target']
+      });
+      if (p.error) return failInvalid(result, p.error, p.exitCode);
+      const up = await upgradeFramework({
+        targetDir: p.flags['--target'] || repoRoot,
+        agents: p.flags['--agents'] || p.flags['--agent'] || null,
+        createAdr: !p.flags['--no-adr'],
+        force: Boolean(p.flags['--force']),
+        yes: Boolean(p.flags['--yes'] || p.flags['-y'] || jsonMode || !isTTY)
+      });
+      result.upgrade = up;
+      result.warnings.push(...(up.warnings || []));
+      result.success = up.success;
+      if (!up.success) result.error = up.error;
+      return result;
+    }
+
+    case 'fork-pr': {
+      const p = parseFlags(cmdArgs, {
+        bools: ['--checkout', '--no-checkout', '--force'],
+        values: ['--pr', '--remote', '--branch', '--base', '--provider']
+      });
+      if (p.error) return failInvalid(result, p.error, p.exitCode);
+      const prNum = p.flags['--pr'] || p.positionals[0] || null;
+      if (!prNum) return failInvalid(result, "Usage: sealit fork-pr <pr-number> [--remote origin] [--branch <name>] [--provider github|gitlab].", 2);
+      const imported = importForkPullRequest({
+        prNumber: prNum,
+        remote: p.flags['--remote'] || 'origin',
+        branch: p.flags['--branch'] || null,
+        baseBranch: p.flags['--base'] || null,
+        provider: p.flags['--provider'] || 'github',
+        checkout: p.flags['--no-checkout'] ? false : true,
+        force: Boolean(p.flags['--force']),
+        repoRoot
+      });
+      result.forkPr = imported;
+      result.success = imported.success;
+      if (!imported.success) result.error = imported.error;
       return result;
     }
 
