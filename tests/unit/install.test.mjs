@@ -15,6 +15,7 @@ import {
   SEALIT_GITIGNORE_ENTRIES,
   CLAUDE_SEALIT_ALLOW_RULES,
   CLAUDE_SEALIT_DENY_RULES,
+  buildRulesBlock,
   buildQualityGateWorkflow,
   upsertGitignore,
   auditSkills,
@@ -1220,5 +1221,24 @@ describe('Ring 2: lib/install.mjs', () => {
         else process.env.GIT_CONFIG_NOSYSTEM = prevGitCfgNoSys;
       }
     });
+  });
+
+  it('MIN-5: buildRulesBlock, repo AGENTS.md/CLAUDE.md rules blocks, and README receipt/verify rows cite docs/audit/records/ and include upgrade + fork-pr', () => {
+    const block = buildRulesBlock();
+    assert.match(block, /docs\/audit\/records\//);
+    assert.match(block, /docs\/AUDIT_CHAIN\.jsonl/);
+    assert.match(block, /`upgrade`/);
+    assert.match(block, /`fork-pr`/);
+
+    for (const rel of ['AGENTS.md', 'CLAUDE.md']) {
+      const raw = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(raw.includes(block), true, `Expected ${rel} to contain exact buildRulesBlock() output`);
+    }
+
+    const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+    const receiptRow = readme.split('\n').find((l) => l.startsWith('| `receipt` |'));
+    const verifyRow = readme.split('\n').find((l) => l.startsWith('| `verify` |'));
+    assert.ok(receiptRow && receiptRow.includes('docs/audit/records/'), `Expected README receipt row to cite docs/audit/records/: ${receiptRow}`);
+    assert.ok(verifyRow && verifyRow.includes('docs/audit/records/'), `Expected README verify row to cite docs/audit/records/: ${verifyRow}`);
   });
 });

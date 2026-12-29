@@ -303,8 +303,8 @@ Every command supports `--json` for structured machine output. In Claude Code, r
 | `gate` | Executes drift, secret scan, lint, build, tests, diff coverage, and diff mutation in one pass and updates session state | `--no-cache`, `--force-mutation`, `--online` |
 | `review` | Emits 2-axis cold reviewer prompts (`review plan`) or records sign-off, signs receipt, and optionally commits/verifies (`review record`) | `--verdict approve\|request-changes`, `--reviewer`, `--commit`, `--pr` |
 | `pr-body` | Generates a structured PR description with measured coverage/mutation proof and One-Way vs. Two-Way door blast radius | `--base <branch>` |
-| `receipt` | Signs a standalone `SSHSIG` or `HMAC-SHA256` merge receipt into `docs/AUDIT_CHAIN.jsonl` (e.g., for `docs-only` branches) | `--docs-only`, `--commit` |
-| `verify` | Verifies `docs/AUDIT_CHAIN.jsonl` hash continuity and validates the `SSHSIG` or `HMAC-SHA256` merge receipt for `HEAD` or a target commit | `--sha`, `--branch`, `--chain-only` |
+| `receipt` | Signs a standalone `SSHSIG` or `HMAC-SHA256` merge receipt into `docs/audit/records/` (or legacy `docs/AUDIT_CHAIN.jsonl`) | `--docs-only`, `--commit` |
+| `verify` | Verifies `docs/audit/records/` (and legacy `docs/AUDIT_CHAIN.jsonl`) audit integrity and validates the `SSHSIG` or `HMAC-SHA256` merge receipt for `HEAD` or a target commit | `--sha`, `--branch`, `--chain-only` |
 | `audit` | Verifies (`audit verify`), migrates legacy JSONL chain to conflict-free per-record files (`audit migrate`), re-links legacy chains (`audit reindex`), checkpoints epochs (`audit checkpoint`), or runs a 3-way merge driver (`audit merge-driver`) | `--base <branch>`, `--keep <n>`, `--write`, `--force` |
 
 <details>

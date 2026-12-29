@@ -155,7 +155,7 @@ function readDiskAuditRecords(absRoot) {
       const rel = path.relative(absRoot, full).replace(/\\/g, '/');
       if (ent.isSymbolicLink()) throw new Error(`Refusing symlinked audit record '${rel}'.`);
       if (ent.isDirectory()) walk(full);
-      else if (ent.name !== '.gitkeep') relFiles.push(rel);
+      else if (rel !== `${AUDIT_RECORDS_DIR}/.gitkeep`) relFiles.push(rel);
     }
   };
   try { walk(dirAbs); } catch (err) { return { present: true, valid: false, error: err.message, records: [], gateReceiptsCount: 0 }; }

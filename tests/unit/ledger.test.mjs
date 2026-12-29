@@ -509,6 +509,18 @@ describe('Ring 1: lib/ledger.mjs — Concurrent-PR Audit Reindex & 3-Way Git Mer
     assert.match(badCommitState.error, /Invalid file path/);
     fs.unlinkSync(strayPath);
 
+    // MIN-3: top-level docs/audit/records/.gitkeep is allowed on disk, whereas nested .gitkeep fails verifyAuditChain (matching readCommitAuditState)
+    const topGitkeep = path.join(dir, AUDIT_RECORDS_DIR, '.gitkeep');
+    fs.writeFileSync(topGitkeep, '', 'utf8');
+    assert.equal(verifyAuditChain(dir).valid, true);
+    const nestedGitkeep = path.join(dir, AUDIT_RECORDS_DIR, '2026', '.gitkeep');
+    fs.mkdirSync(path.dirname(nestedGitkeep), { recursive: true });
+    fs.writeFileSync(nestedGitkeep, '', 'utf8');
+    const badNestedGitkeep = verifyAuditChain(dir);
+    assert.equal(badNestedGitkeep.valid, false);
+    assert.match(badNestedGitkeep.error, /Invalid file path 'docs\/audit\/records\/2026\/\.gitkeep'/);
+    fs.unlinkSync(nestedGitkeep);
+
     // Symlink inside docs/audit/records fails disk verifyAuditChain
     const extTmp = path.join(os.tmpdir(), `sealit-rec-sym-${Date.now()}.json`);
     cleanups.push(() => fs.rmSync(extTmp, { force: true }));

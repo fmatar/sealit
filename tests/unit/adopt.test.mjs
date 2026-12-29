@@ -99,6 +99,28 @@ describe('Ring 2: lib/adopt.mjs — Fork PR Import (O7), Upgrade (U1), and Start
       assert.equal(importForkPullRequest({ prNumber: '7', branch: 'HEAD', repoRoot: dir }).success, false);
       assert.equal(importForkPullRequest({ prNumber: '7', branch: '-bad', repoRoot: dir }).success, false);
       assert.equal(importForkPullRequest({ prNumber: '7', branch: 'bad..branch', repoRoot: dir }).success, false);
+
+      // MIN-4: disambiguates branch checkout with trailing '--' so a colliding file path ('fork/pr-88') can never silently fall back to file pathspec checkout
+      fs.mkdirSync(path.join(dir, 'fork'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'fork/pr-88'), 'colliding path on disk\n', 'utf8');
+      gitOk(dir, 'add', 'fork/pr-88');
+      gitOk(dir, 'commit', '-qm', 'chore: file matching fork/pr-88 path', '--no-verify');
+      gitOk(dir, 'push', '-q', 'origin', 'HEAD:refs/pull/88/head', '--no-verify');
+
+      // Simulate concurrent ref removal between fetch and checkout while file 'fork/pr-88' exists on disk
+      const refTxHook = path.join(dir, '.git/hooks/reference-transaction');
+      fs.writeFileSync(refTxHook, '#!/bin/sh\nif [ "$1" = "committed" ]; then rm -f .git/refs/heads/fork/pr-88; fi\n', { mode: 0o755 });
+      try {
+        const raced = importForkPullRequest({ prNumber: '88', checkout: true, repoRoot: dir });
+        assert.equal(raced.success, false, 'Must fail closed rather than checking out colliding file pathspec fork/pr-88');
+        assert.match(raced.error, /Failed to check out 'fork\/pr-88'/);
+      } finally {
+        fs.rmSync(refTxHook, { force: true });
+      }
+
+      const disambig = importForkPullRequest({ prNumber: '88', checkout: true, repoRoot: dir });
+      assert.equal(disambig.success, true, disambig.error);
+      assert.equal(gitOk(dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'fork/pr-88');
     });
   });
 

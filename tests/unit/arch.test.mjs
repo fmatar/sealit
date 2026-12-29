@@ -298,4 +298,68 @@ describe('Ring 1: lib/arch.mjs — Glob Matching & Concentric Clean Architecture
     assert.equal(shaRes.skipped, true);
     assert.match(shaRes.message, /skipped \(no JS\/TS sources\)/i);
   });
+
+  it('MIN-2: child compilerOptions.paths replaces parent paths wholesale (tsc extends semantics) and resolves relative to declaring config dir without baseUrl', () => {
+    const { dir, cleanup } = createTempGitRepo();
+    cleanups.push(cleanup);
+
+    fs.mkdirSync(path.join(dir, '.archlens'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src/core'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src/adapters'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, '.archlens/policy.json'),
+      JSON.stringify({
+        src: 'src',
+        order: ['core', 'adapters'],
+        levels: [['src/core/**'], ['src/adapters/**']]
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'tsconfig.base.json'),
+      JSON.stringify({
+        compilerOptions: {
+          paths: {
+            '@parent-only/*': ['./adapters/*']
+          }
+        }
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src/tsconfig.json'),
+      JSON.stringify({
+        extends: '../tsconfig.base.json',
+        compilerOptions: {
+          paths: {
+            '@child-adapters/*': ['./adapters/*']
+          }
+        }
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(dir, 'src/adapters/http.ts'), 'export const fetchUser = () => 1;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'src/core/clean.ts'),
+      "import { x } from '@parent-only/http';\nexport const clean = () => x;\n",
+      'utf8'
+    );
+
+    // @parent-only/* was overridden wholesale by child src/tsconfig.json compilerOptions.paths
+    const cleanRes = checkArchRings({ repoRoot: dir });
+    assert.equal(cleanRes.passed, true, `Overridden parent paths key must not resolve: ${JSON.stringify(cleanRes.violations)}`);
+
+    // Child @child-adapters/* declared in src/tsconfig.json (without baseUrl) resolves relative to src/
+    fs.writeFileSync(
+      path.join(dir, 'src/core/violate.ts'),
+      "import { fetchUser } from '@child-adapters/http';\nexport const bad = () => fetchUser();\n",
+      'utf8'
+    );
+    const badRes = checkArchRings({ repoRoot: dir });
+    assert.equal(badRes.passed, false);
+    assert.ok(
+      badRes.violations.some((v) => v.type === 'LAYER_VIOLATION' && v.fromFile === 'src/core/violate.ts' && v.toFile === 'src/adapters/http.ts'),
+      JSON.stringify(badRes.violations)
+    );
+  });
 });

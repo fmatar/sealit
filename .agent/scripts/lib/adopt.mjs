@@ -61,7 +61,7 @@ export function importForkPullRequest({
   }
 
   if (checkout) {
-    const co = gitExec(['checkout', '--end-of-options', targetBranch], absRoot);
+    const co = gitExec(['checkout', '--end-of-options', targetBranch, '--'], absRoot);
     if (co.error || co.status !== 0) {
       return {
         success: false,

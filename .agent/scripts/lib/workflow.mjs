@@ -341,6 +341,9 @@ ${gateStep}${strykerSaveStep}
 `;
 }
 
+const SEALIT_UNPINNED_STEP_RE =
+  /^\s*-\s*name:\s*(?:Checkout Code|Setup Node\.js Runtime|Restore Stryker Incremental Cache|Save Stryker Incremental Cache|Setup pnpm|Setup Bun|Setup Python Runtime|Setup Go Runtime|Setup Rust Toolchain|Install Rust Coverage Tool|Setup Java Runtime)\s*(?:\r?\n(?!\s*-\s)[^\r\n]*)*?\r?\n\s+uses:\s*[^\s#]+@(?![0-9a-f]{40}(?:\s|#|$))/m;
+
 function isLegacySealitWorkflow(raw = '', repoRoot = null) {
   if (!raw.includes('sealit-engine.mjs') && !raw.includes('sdlc-engine.mjs')) return false;
   if (!raw.includes('sealit-engine.mjs')) return true;
@@ -368,6 +371,7 @@ function isLegacySealitWorkflow(raw = '', repoRoot = null) {
     !raw.includes('allowed_signers') ||
     raw.includes('uses: actions/checkout@v') ||
     raw.includes('uses: actions/setup-node@v') ||
+    SEALIT_UNPINNED_STEP_RE.test(raw) ||
     raw.includes('Verify Env-Isolated Test Suite') ||
     raw.includes('sealit-trusted-verifier') ||
     installBeforeVerify ||
@@ -420,7 +424,8 @@ export function buildGitLabCIWorkflow({ repoRoot = '.', languages = null } = {})
     polySteps.push('if [ -f "go.mod" ]; then go mod download; fi');
   }
   if (langSet.has('rust')) {
-    apkPackages.push('rust', 'cargo');
+    apkPackages.push('rust', 'cargo', 'rust-clippy');
+    polySteps.push('if ! command -v cargo-llvm-cov >/dev/null 2>&1; then cargo install cargo-llvm-cov --locked; fi');
     polySteps.push('if [ -f "Cargo.toml" ]; then cargo fetch; fi');
   }
   if (langSet.has('java')) {

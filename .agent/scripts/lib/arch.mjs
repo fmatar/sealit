@@ -372,7 +372,7 @@ function loadCompilerAliasConfig({ absRoot, srcRel, sha, allRepoFilesSet }) {
       baseUrlDir = normalizeRepoRelDir(joinRepoRel(item.cfgDir, co.baseUrl.trim()));
     }
     if (co.paths && typeof co.paths === 'object' && !Array.isArray(co.paths)) {
-      mergedPaths = { ...(mergedPaths || {}), ...co.paths };
+      mergedPaths = { ...co.paths };
       pathsDeclDir = item.cfgDir;
     }
   }

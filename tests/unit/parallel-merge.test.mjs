@@ -132,6 +132,13 @@ describe('Parallel Worktree & Server-Merge Scenarios (Legacy AUDIT_CHAIN.jsonl B
         assert.equal(verifyGateReceipt({ headSha: gitOk(dir, 'rev-parse', 'HEAD'), branch: 'feat/b', baseBranch: 'develop', repoRoot: dir }).valid, false);
         gitOk(dir, 'reset', '-q', '--hard', bHead);
 
+        // Row 3: Plain `git rebase develop` on stale sealed feat/b conflicts on docs/AUDIT_CHAIN.jsonl
+        const legacyRebase = git(dir, 'rebase', 'develop');
+        assert.notEqual(legacyRebase.status, 0);
+        assert.match(git(dir, 'diff', '--name-only', '--diff-filter=U').stdout, /docs\/AUDIT_CHAIN\.jsonl/);
+        git(dir, 'rebase', '--abort');
+        assert.equal(gitOk(dir, 'rev-parse', 'HEAD'), bHead);
+
         // Row 4: Plain server merge of stale sealed B into develop conflicts on AUDIT_CHAIN.jsonl
         gitOk(dir, 'checkout', '-q', 'develop');
         const plainDirectMerge = git(dir, 'merge', '--no-ff', '-m', 'Server merge feat/b', 'feat/b');
@@ -223,7 +230,14 @@ describe('Parallel Worktree & Server-Merge Scenarios (Legacy AUDIT_CHAIN.jsonl B
       const initialDevelop = gitOk(dir, 'rev-parse', 'develop');
       assert.equal(fs.existsSync(path.join(dir, 'docs/AUDIT_CHAIN.jsonl')), false, 'Fresh init must not create legacy AUDIT_CHAIN.jsonl');
 
-      // 3. Cut 5 parallel branches from the SAME initial develop commit (2 of them also author & sign ADRs!)
+      // 3. Cut parallel branches from the SAME initial develop commit (2 of them also author & sign ADRs!),
+      // plus feat/p6-rebase (for Row 3 rebase test) and feat/stale-revert-attack (for BLK-2 stale-receipt revert test).
+      gitOk(dir, 'checkout', '-q', 'develop');
+      const p6StaleTip = await sealBranch(dir, 'feat/p6-rebase', 'mod-6.mjs', 'export const v6 = 6;\n');
+      gitOk(dir, 'checkout', '-q', 'develop');
+      const staleBranch = 'feat/stale-revert-attack';
+      const staleTip = await sealBranch(dir, staleBranch, 'stale-only.mjs', 'export const stale = 1;\n');
+
       const branches = ['feat/p1', 'feat/p2', 'feat/p3', 'feat/p4', 'feat/p5'];
       for (let i = 0; i < branches.length; i++) {
         const br = branches[i];
@@ -293,12 +307,32 @@ describe('Parallel Worktree & Server-Merge Scenarios (Legacy AUDIT_CHAIN.jsonl B
       const mainVer = verifyGateReceipt({ headSha: mainTip, repoRoot: dir });
       assert.equal(mainVer.valid, true, `main release merge failed verification: ${mainVer.reason}`);
 
+      // MIN-7 (Row 3): `git rebase develop` on a stale v0.2.0 per-record sealed branch completes with ZERO conflicts,
+      // invalidates the old commit-bound receipt until re-sealed, and verifies cleanly once re-gated & re-sealed!
+      assert.equal(verifyGateReceipt({ headSha: p6StaleTip, branch: 'feat/p6-rebase', baseBranch: 'develop', repoRoot: dir }).valid, true);
+      const resumeP6 = await runCLI(['begin', '--branch', 'feat/p6-rebase', '--base', 'develop', '--checkout', '--title', 'feat/p6-rebase'], null, dir, { isTTY: false });
+      assert.equal(resumeP6.success, true, resumeP6.error);
+      assert.equal(gitOk(dir, 'rev-parse', 'HEAD'), p6StaleTip);
+      const v2Rebase = git(dir, 'rebase', 'develop');
+      assert.equal(v2Rebase.status, 0, `Expected conflict-free rebase with per-record audit store: ${v2Rebase.stderr}\n${v2Rebase.stdout}`);
+      const p6RebasedTip = gitOk(dir, 'rev-parse', 'HEAD');
+      assert.notEqual(p6RebasedTip, p6StaleTip);
+      assert.equal(
+        verifyGateReceipt({ headSha: p6RebasedTip, branch: 'feat/p6-rebase', baseBranch: 'develop', repoRoot: dir }).valid,
+        false,
+        'Rebased branch tip must require re-gating and re-sealing because headSha and combined content tree changed'
+      );
+      const p6Regated = await runCLI(['gate', '--no-cache'], null, dir, { isTTY: false });
+      assert.equal(p6Regated.success, true, JSON.stringify(p6Regated.gate));
+      const p6Resealed = await runCLI(['review', 'record', '--verdict', 'approve', '--reviewer', '@lead', '--commit'], null, dir, { isTTY: false });
+      assert.equal(p6Resealed.success, true, p6Resealed.error);
+      assert.equal(
+        verifyGateReceipt({ headSha: gitOk(dir, 'rev-parse', 'HEAD'), branch: 'feat/p6-rebase', baseBranch: 'develop', repoRoot: dir }).valid,
+        true
+      );
+
       // 6. Tamper tests (O1 / B6 & BLK-2):
       // (a) BLK-2: Single-parent commit on top of advanced develop reverting concurrent develop files back to an older stale receipt's treeSha MUST fail!
-      const staleBranch = 'feat/stale-revert-attack';
-      gitOk(dir, 'checkout', '-q', initialDevelop);
-      await sealBranch(dir, staleBranch, 'stale-only.mjs', 'export const stale = 1;\n');
-      const staleTip = gitOk(dir, 'rev-parse', staleBranch);
       // Craft single-parent commit parented on current develop whose tree reverts develop's mod-1..mod-5 back to staleTip's content tree while keeping develop's audit records
       gitOk(dir, 'checkout', '-q', '-b', 'feat/drop-concurrent', 'develop');
       for (const f of ['mod-1.mjs', 'mod-2.mjs', 'mod-3.mjs', 'mod-4.mjs', 'mod-5.mjs']) {

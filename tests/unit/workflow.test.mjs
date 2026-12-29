@@ -280,10 +280,77 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
     const gateStart = polyGl.indexOf('sealit-gate:');
     const verifyBlock = polyGl.slice(0, gateStart);
     const gateBlock = polyGl.slice(gateStart);
-    assert.doesNotMatch(verifyBlock, /python3|cargo|openjdk|go mod/);
+    assert.doesNotMatch(verifyBlock, /python3|cargo|rust-clippy|openjdk|go mod/);
     assert.match(gateBlock, /python3/);
     assert.match(gateBlock, /go mod download/);
+    assert.match(gateBlock, /apk add --no-cache [^\n]*\brust\b[^\n]*\bcargo\b[^\n]*\brust-clippy\b/);
+    assert.match(gateBlock, /command -v cargo-llvm-cov[^\n]*cargo install cargo-llvm-cov --locked/);
     assert.match(gateBlock, /cargo fetch/);
     assert.match(gateBlock, /openjdk21/);
+  });
+
+  it('MIN-1: workflowNeedsUpgrade detects unpinned tags on all Sealit-managed polyglot & Stryker steps while preserving user-appended custom steps', () => {
+    const strykerPolyDir = makeTmpDir();
+    fs.writeFileSync(path.join(strykerPolyDir, 'package.json'), JSON.stringify({ name: 'sp' }), 'utf8');
+    fs.writeFileSync(path.join(strykerPolyDir, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n', 'utf8');
+    fs.writeFileSync(path.join(strykerPolyDir, 'stryker.config.json'), '{}\n', 'utf8');
+    const pinnedPoly = buildQualityGateWorkflow({
+      repoRoot: strykerPolyDir,
+      languages: ['javascript', 'python', 'go', 'rust', 'java']
+    });
+    assert.equal(workflowNeedsUpgrade(pinnedPoly, strykerPolyDir), false);
+    assert.equal(
+      workflowNeedsUpgrade(`${pinnedPoly}      - uses: ruby/setup-ruby@v1\n`, strykerPolyDir),
+      false,
+      'User-appended custom tag-pinned step must not trigger workflow regeneration'
+    );
+    assert.equal(
+      workflowNeedsUpgrade(`${pinnedPoly}      - name: Custom Post-Gate Step\n        uses: actions/setup-python@v5\n`, strykerPolyDir),
+      false,
+      'User-appended named custom step must not trigger workflow regeneration'
+    );
+    assert.equal(
+      workflowNeedsUpgrade(`${pinnedPoly}      # - name: Setup Python Runtime\n      - uses: ruby/setup-ruby@v1\n`, strykerPolyDir),
+      false,
+      'Commented step header before custom step must not trigger workflow regeneration'
+    );
+    assert.equal(
+      workflowNeedsUpgrade(pinnedPoly.replace(/actions\/setup-python@[0-9a-f]{40} # v5/, `actions/setup-python@${'a'.repeat(39)}`), strykerPolyDir),
+      true,
+      'Truncated 39-hex action ref must require upgrade'
+    );
+    assert.equal(
+      workflowNeedsUpgrade(pinnedPoly.replace(/actions\/setup-python@[0-9a-f]{40} # v5/, `actions/setup-python@${'a'.repeat(41)}`), strykerPolyDir),
+      true,
+      'Overlong 41-hex action ref must require upgrade'
+    );
+
+    for (const [label, pattern, unpinnedReplacement] of [
+      ['Checkout Code (@main)', /actions\/checkout@[0-9a-f]{40} # v7/, 'actions/checkout@main'],
+      ['Setup Node.js Runtime (@main)', /actions\/setup-node@[0-9a-f]{40} # v7/, 'actions/setup-node@main'],
+      ['Restore Stryker Incremental Cache', /actions\/cache\/restore@[0-9a-f]{40} # v4/, 'actions/cache/restore@v4'],
+      ['Save Stryker Incremental Cache', /actions\/cache\/save@[0-9a-f]{40} # v4/, 'actions/cache/save@v4'],
+      ['Setup pnpm', /pnpm\/action-setup@[0-9a-f]{40} # v4/, 'pnpm/action-setup@v4'],
+      ['Setup Python Runtime', /actions\/setup-python@[0-9a-f]{40} # v5/, 'actions/setup-python@v5'],
+      ['Setup Go Runtime', /actions\/setup-go@[0-9a-f]{40} # v5/, 'actions/setup-go@v5'],
+      ['Setup Rust Toolchain', /dtolnay\/rust-toolchain@[0-9a-f]{40} # stable/, 'dtolnay/rust-toolchain@stable'],
+      ['Install Rust Coverage Tool', /taiki-e\/install-action@[0-9a-f]{40} # cargo-llvm-cov/, 'taiki-e/install-action@cargo-llvm-cov'],
+      ['Setup Java Runtime', /actions\/setup-java@[0-9a-f]{40} # v4/, 'actions/setup-java@v4']
+    ]) {
+      const degraded = pinnedPoly.replace(pattern, unpinnedReplacement);
+      assert.notEqual(degraded, pinnedPoly, `Failed to construct unpinned fixture for ${label}`);
+      assert.equal(workflowNeedsUpgrade(degraded, strykerPolyDir), true, `Expected unpinned '${label}' step to require upgrade`);
+    }
+
+    const bunDir = makeTmpDir();
+    fs.writeFileSync(path.join(bunDir, 'package.json'), JSON.stringify({ name: 'b' }), 'utf8');
+    fs.writeFileSync(path.join(bunDir, 'bun.lock'), '', 'utf8');
+    const pinnedBun = buildQualityGateWorkflow({ repoRoot: bunDir, languages: ['javascript'] });
+    assert.equal(workflowNeedsUpgrade(pinnedBun, bunDir), false);
+    assert.equal(
+      workflowNeedsUpgrade(pinnedBun.replace(/oven-sh\/setup-bun@[0-9a-f]{40} # v2/, 'oven-sh/setup-bun@v2'), bunDir),
+      true,
+      "Expected unpinned 'Setup Bun' step to require upgrade"
+    );
   });
 });
