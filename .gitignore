@@ -20,6 +20,8 @@ coverage/
 .agent/sdlc-config.json.bak
 .archlens/to-agent.json
 .archlens/to-viewer.json
+.archlens/workbench.config.json
+.mcp.json
 *.lcov
 
 # Generated Local Agent Mirrors (provisioned at install time from .agent/skills)
