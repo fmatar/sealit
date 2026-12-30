@@ -199,10 +199,17 @@ function isRelativeSpec(spec) {
   return spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../');
 }
 
-function extractRelativeSpecifiers(source, isJsx = false) {
+function isIgnorableExternalScheme(spec) {
+  return !spec || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(spec);
+}
+
+function extractImportSpecifiers(source, isJsx = false) {
   const tokens = tokenizeJsForImports(source, isJsx);
   const specs = new Set();
   const isMemberAccess = (idx) => idx > 0 && tokens[idx - 1].type === 'punct' && tokens[idx - 1].value === '.';
+  const addSpec = (val) => {
+    if (typeof val === 'string' && !isIgnorableExternalScheme(val)) specs.add(val);
+  };
 
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
@@ -210,14 +217,14 @@ function extractRelativeSpecifiers(source, isJsx = false) {
     if (t.value === 'import' || t.value === 'require') {
       if (tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '(') {
         if (tokens[i + 2]?.type === 'str' && tokens[i + 3]?.type === 'punct' && (tokens[i + 3].value === ')' || tokens[i + 3].value === ',')) {
-          if (isRelativeSpec(tokens[i + 2].value)) specs.add(tokens[i + 2].value);
+          addSpec(tokens[i + 2].value);
         }
         continue;
       }
     }
     if (t.value === 'import' || t.value === 'export') {
       if (t.value === 'import' && tokens[i + 1]?.type === 'str') {
-        if (isRelativeSpec(tokens[i + 1].value)) specs.add(tokens[i + 1].value);
+        addSpec(tokens[i + 1].value);
         continue;
       }
       let braceDepth = 0;
@@ -227,9 +234,7 @@ function extractRelativeSpecifiers(source, isJsx = false) {
         else if (tj.type === 'punct' && tj.value === '}') braceDepth = Math.max(0, braceDepth - 1);
         else if (tj.type === 'punct' && tj.value === ';' && braceDepth === 0) break;
         else if (tj.type === 'id' && tj.value === 'from' && braceDepth === 0) {
-          if (tokens[j + 1]?.type === 'str' && isRelativeSpec(tokens[j + 1].value)) {
-            specs.add(tokens[j + 1].value);
-          }
+          if (tokens[j + 1]?.type === 'str') addSpec(tokens[j + 1].value);
           break;
         } else if (tj.type === 'id' && braceDepth === 0 && ['function', 'class', 'const', 'let', 'var', 'default', 'interface', 'enum'].includes(tj.value)) {
           const prevTok = tokens[j - 1];
@@ -239,6 +244,198 @@ function extractRelativeSpecifiers(source, isJsx = false) {
     }
   }
   return [...specs];
+}
+
+function parseJsoncObject(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  let noComments = '';
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === '"') {
+      noComments += ch;
+      i++;
+      while (i < raw.length) {
+        const sc = raw[i];
+        noComments += sc;
+        i++;
+        if (sc === '\\' && i < raw.length) {
+          noComments += raw[i++];
+        } else if (sc === '"') {
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === '/' && raw[i + 1] === '/') {
+      const nl = raw.indexOf('\n', i + 2);
+      i = nl === -1 ? raw.length : nl;
+      continue;
+    }
+    if (ch === '/' && raw[i + 1] === '*') {
+      const end = raw.indexOf('*/', i + 2);
+      i = end === -1 ? raw.length : end + 2;
+      continue;
+    }
+    noComments += ch;
+    i++;
+  }
+  let cleaned = '';
+  for (let k = 0; k < noComments.length; k++) {
+    const ch = noComments[k];
+    if (ch === '"') {
+      cleaned += ch;
+      k++;
+      while (k < noComments.length) {
+        const sc = noComments[k];
+        cleaned += sc;
+        if (sc === '\\' && k + 1 < noComments.length) {
+          cleaned += noComments[++k];
+        } else if (sc === '"') {
+          break;
+        }
+        k++;
+      }
+      continue;
+    }
+    if (ch === ',') {
+      let m = k + 1;
+      while (m < noComments.length && /\s/.test(noComments[m])) m++;
+      if (noComments[m] === '}' || noComments[m] === ']') continue;
+    }
+    cleaned += ch;
+  }
+  try {
+    const parsed = JSON.parse(cleaned);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeRepoRelDir(dir) {
+  const norm = path.posix.normalize(String(dir || '.').replace(/\\/g, '/')).replace(/^\.\//, '').replace(/\/+$/, '');
+  return !norm || norm === '.' ? '.' : norm;
+}
+
+function joinRepoRel(baseDir, subPath) {
+  const sub = String(subPath || '').replace(/\\/g, '/');
+  const joined = !baseDir || baseDir === '.' ? path.posix.normalize(sub) : path.posix.normalize(path.posix.join(baseDir, sub));
+  return joined.replace(/^\.\//, '');
+}
+
+function loadCompilerAliasConfig({ absRoot, srcRel, sha, allRepoFilesSet }) {
+  const readCfgRaw = (rel) => {
+    const norm = joinRepoRel('.', rel);
+    if (!norm || norm === '..' || norm.startsWith('../')) return null;
+    if (sha) {
+      if (!allRepoFilesSet?.has(norm)) return null;
+      return readBlobs([`${sha}:${norm}`], absRoot).get(`${sha}:${norm}`) ?? null;
+    }
+    try {
+      const abs = resolveInsideRepo(absRoot, norm);
+      return fileExists(abs) && fs.statSync(abs).isFile() ? fs.readFileSync(abs, 'utf8') : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const candidates = [
+    'tsconfig.json',
+    'jsconfig.json',
+    ...(srcRel && srcRel !== '.' ? [`${srcRel}/tsconfig.json`, `${srcRel}/jsconfig.json`] : [])
+  ];
+  const entryRel = candidates.find((c) => readCfgRaw(c) !== null);
+  if (!entryRel) return null;
+
+  const chain = [];
+  const visited = new Set();
+  let curRel = joinRepoRel('.', entryRel);
+  for (let depth = 0; depth < 5 && curRel && !visited.has(curRel); depth++) {
+    visited.add(curRel);
+    const parsed = parseJsoncObject(readCfgRaw(curRel));
+    if (!parsed) break;
+    const cfgDir = normalizeRepoRelDir(path.posix.dirname(curRel));
+    chain.unshift({ cfgDir, compilerOptions: parsed.compilerOptions && typeof parsed.compilerOptions === 'object' ? parsed.compilerOptions : {} });
+    const ext = typeof parsed.extends === 'string' ? parsed.extends.trim() : '';
+    if (!ext || (!ext.startsWith('.') && !ext.startsWith('/'))) break;
+    const rawParent = ext.startsWith('/') ? joinRepoRel('.', ext.slice(1)) : joinRepoRel(cfgDir, ext);
+    curRel = readCfgRaw(rawParent) !== null ? rawParent : readCfgRaw(`${rawParent}.json`) !== null ? `${rawParent}.json` : null;
+  }
+
+  let baseUrlDir = null;
+  let mergedPaths = null;
+  let pathsDeclDir = '.';
+  for (const item of chain) {
+    const co = item.compilerOptions;
+    if (typeof co.baseUrl === 'string' && co.baseUrl.trim()) {
+      baseUrlDir = normalizeRepoRelDir(joinRepoRel(item.cfgDir, co.baseUrl.trim()));
+    }
+    if (co.paths && typeof co.paths === 'object' && !Array.isArray(co.paths)) {
+      mergedPaths = { ...co.paths };
+      pathsDeclDir = item.cfgDir;
+    }
+  }
+
+  const effectivePathsBase = baseUrlDir !== null ? baseUrlDir : pathsDeclDir;
+  const rules = [];
+  if (mergedPaths) {
+    for (const [pattern, rawTargets] of Object.entries(mergedPaths)) {
+      if (!Array.isArray(rawTargets)) continue;
+      const targets = rawTargets.filter((t) => typeof t === 'string' && t.trim());
+      if (targets.length === 0) continue;
+      const stars = (pattern.match(/\*/g) || []).length;
+      if (stars > 1) continue;
+      if (stars === 0) {
+        rules.push({ pattern, hasStar: false, prefix: pattern, suffix: '', targets, baseDir: effectivePathsBase });
+      } else {
+        const starIdx = pattern.indexOf('*');
+        rules.push({
+          pattern,
+          hasStar: true,
+          prefix: pattern.slice(0, starIdx),
+          suffix: pattern.slice(starIdx + 1),
+          targets,
+          baseDir: effectivePathsBase
+        });
+      }
+    }
+    rules.sort((a, b) => (a.hasStar !== b.hasStar ? (a.hasStar ? 1 : -1) : b.prefix.length - a.prefix.length));
+  }
+
+  if (baseUrlDir === null && rules.length === 0) return null;
+  return { baseUrlDir, rules };
+}
+
+function expandSpecifierTargets(fromRel, specifier, aliasCfg) {
+  const cleanSpec = stripImportSuffix(specifier);
+  if (!cleanSpec || isIgnorableExternalScheme(cleanSpec)) return [];
+  if (isRelativeSpec(cleanSpec)) {
+    const rel = joinRepoRel(normalizeRepoRelDir(path.posix.dirname(fromRel)), cleanSpec);
+    return rel && rel !== '..' && !rel.startsWith('../') ? [rel] : [];
+  }
+  if (!aliasCfg) return [];
+  const out = [];
+  for (const rule of aliasCfg.rules) {
+    if (!rule.hasStar) {
+      if (cleanSpec === rule.pattern) {
+        for (const t of rule.targets) out.push(joinRepoRel(rule.baseDir, t));
+        break;
+      }
+    } else if (
+      cleanSpec.startsWith(rule.prefix) &&
+      cleanSpec.endsWith(rule.suffix) &&
+      cleanSpec.length >= rule.prefix.length + rule.suffix.length
+    ) {
+      const star = cleanSpec.slice(rule.prefix.length, cleanSpec.length - rule.suffix.length);
+      for (const t of rule.targets) out.push(joinRepoRel(rule.baseDir, t.replace('*', () => star)));
+      break;
+    }
+  }
+  if (out.length === 0 && aliasCfg.baseUrlDir !== null) {
+    out.push(joinRepoRel(aliasCfg.baseUrlDir, cleanSpec));
+  }
+  return out.filter((p) => p && p !== '..' && !p.startsWith('../'));
 }
 
 function buildImportCandidates(baseTarget, joinIndex) {
@@ -259,25 +456,32 @@ function stripImportSuffix(specifier) {
   return String(specifier || '').split(/[?#]/)[0];
 }
 
-function resolveImportTarget(fromAbs, specifier, repoRoot) {
-  const cleanSpec = stripImportSuffix(specifier);
-  if (!cleanSpec) return null;
-  const baseTarget = path.resolve(path.dirname(fromAbs), cleanSpec);
-  const candidates = buildImportCandidates(baseTarget, (d, f) => path.join(d, f));
-  for (const cand of candidates) {
-    if (fileExists(cand) && fs.statSync(cand).isFile()) {
-      return path.relative(repoRoot, cand).replace(/\\/g, '/');
+function resolveImportTargetDisk(fromRel, specifier, repoRoot, aliasCfg, isOmitted) {
+  for (const baseRel of expandSpecifierTargets(fromRel, specifier, aliasCfg)) {
+    let baseTarget;
+    try {
+      baseTarget = resolveInsideRepo(repoRoot, baseRel);
+    } catch {
+      continue;
+    }
+    const candidates = buildImportCandidates(baseTarget, (d, f) => path.join(d, f));
+    for (const cand of candidates) {
+      if (fileExists(cand) && fs.statSync(cand).isFile()) {
+        const rel = path.relative(repoRoot, cand).replace(/\\/g, '/');
+        if (!isOmitted(rel)) return rel;
+      }
     }
   }
   return null;
 }
 
-function resolveImportTargetInSet(fromRel, specifier, knownSet) {
-  const cleanSpec = stripImportSuffix(specifier);
-  if (!cleanSpec) return null;
-  const baseTarget = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), cleanSpec));
-  const candidates = buildImportCandidates(baseTarget, (d, f) => `${d}/${f}`);
-  return candidates.find((c) => knownSet.has(c)) || null;
+function resolveImportTargetInSet(fromRel, specifier, knownSet, aliasCfg, isOmitted) {
+  for (const baseRel of expandSpecifierTargets(fromRel, specifier, aliasCfg)) {
+    const candidates = buildImportCandidates(baseRel, (d, f) => (d === '.' ? f : `${d}/${f}`));
+    const hit = candidates.find((c) => knownSet.has(c) && !isOmitted(c));
+    if (hit) return hit;
+  }
+  return null;
 }
 
 export function checkArchRings({ repoRoot = '.', policyPath = '.archlens/policy.json', sha = null } = {}) {
@@ -347,6 +551,18 @@ export function checkArchRings({ repoRoot = '.', policyPath = '.archlens/policy.
     sourceFiles.sort();
   }
 
+  if (sourceFiles.length === 0) {
+    return {
+      passed: true,
+      skipped: true,
+      filesChecked: 0,
+      violations: [],
+      message: 'Concentric ring check skipped (no JS/TS sources).'
+    };
+  }
+
+  const aliasCfg = loadCompilerAliasConfig({ absRoot, srcRel, sha, allRepoFilesSet });
+
   const resolveRing = (relFile) => {
     for (let i = 0; i < levels.length; i++) {
       const patterns = Array.isArray(levels[i]) ? levels[i] : [];
@@ -372,13 +588,14 @@ export function checkArchRings({ repoRoot = '.', policyPath = '.archlens/policy.
     }
     const raw = sha ? sourceBlobs.get(`${sha}:${rel}`) || '' : readFileSafe(path.join(absRoot, rel)) || '';
     const edges = [];
-    for (const spec of extractRelativeSpecifiers(raw, /\.[jt]sx$/i.test(rel))) {
+    for (const spec of extractImportSpecifiers(raw, /\.[jt]sx$/i.test(rel))) {
       const targetRel = sha
-        ? resolveImportTargetInSet(rel, spec, knownSourceSet)
-        : resolveImportTarget(path.join(absRoot, rel), spec, absRoot);
-      if (targetRel) edges.push(targetRel);
+        ? resolveImportTargetInSet(rel, spec, knownSourceSet, aliasCfg, isOmitted)
+        : resolveImportTargetDisk(rel, spec, absRoot, aliasCfg, isOmitted);
+      if (targetRel && targetRel !== rel) edges.push(targetRel);
+      else if (targetRel === rel) edges.push(targetRel);
     }
-    graph.set(rel, edges);
+    graph.set(rel, [...new Set(edges)]);
   }
 
   for (const [fromFile, targets] of graph.entries()) {

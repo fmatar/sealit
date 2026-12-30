@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 describe('End-to-End First Adoption Flow', () => {
-  it('fresh JS repo: init -> begin -> ADR-001 -> commit -> gate -> review record -> verify passes', async () => {
+  it('fresh JS repo (U2): init seeds & signs ADR-001 -> begin -> commit -> gate -> review record --commit -> verify passes with zero manual ADR ceremony', async () => {
     const { dir, cleanup } = createTempGitRepo();
     cleanups.push(cleanup);
 
@@ -34,9 +34,10 @@ describe('End-to-End First Adoption Flow', () => {
       git(dir, 'add', '-A');
       git(dir, 'commit', '-qm', 'chore: initial app');
 
-      const init = await installFramework({ targetDir: dir, sourceRoot: REPO_ROOT, agents: ['claude'], yes: true });
+      const init = await installFramework({ targetDir: dir, sourceRoot: REPO_ROOT, agents: ['claude'], hmac: true, yes: true });
       assert.equal(init.success, true);
       assert.equal(init.receiptKeyCreated, true);
+      assert.equal(init.seededAdr, 'ADR-001');
       assert.equal(fs.existsSync(path.join(dir, '.agent/.receipt-key')), true);
 
       const doc = await runCLI(['doctor'], null, dir);
@@ -45,28 +46,6 @@ describe('End-to-End First Adoption Flow', () => {
 
       const begun = await runCLI(['begin', '--title', 'adopt', '--type', 'chore', '--checkout'], null, dir);
       assert.equal(begun.success, true);
-      const issueId = begun.begin.session.issueId;
-
-      const adrCreated = await runCLI(
-        [
-          'adr', 'create',
-          '--title', 'Adopt sealit',
-          '--scope', 'architectural',
-          '--ticket', issueId,
-          '--context', 'Onboard Alignment and Proof Kernel',
-          '--decision', 'Adopt .archlens/policy.json and single-path gate',
-          '--consequences', 'All PRs verify diff coverage, rings, and Stage 7 receipts'
-        ],
-        null,
-        dir
-      );
-      assert.equal(adrCreated.success, true);
-      const adrDecided = await runCLI(
-        ['adr', 'decide', '--id', 'ADR-001', '--status', 'approve', '--by', '@lead', '--reason', 'Approved initial adoption'],
-        null,
-        dir
-      );
-      assert.equal(adrDecided.success, true);
 
       git(dir, 'add', '-A');
       assert.equal(git(dir, 'commit', '-qm', 'chore: adopt sealit').status, 0);
@@ -74,11 +53,8 @@ describe('End-to-End First Adoption Flow', () => {
       const gate = await runCLI(['gate', '--no-cache'], null, dir);
       assert.equal(gate.success, true, JSON.stringify(gate.gate));
 
-      const rev = await runCLI(['review', 'record', '--verdict', 'approve', '--reviewer', '@lead', '--notes', 'Verified onboarding'], null, dir);
+      const rev = await runCLI(['review', 'record', '--verdict', 'approve', '--reviewer', '@lead', '--notes', 'Verified onboarding', '--commit'], null, dir);
       assert.equal(rev.success, true, rev.error || '');
-
-      git(dir, 'add', 'docs/AUDIT_CHAIN.jsonl');
-      assert.equal(git(dir, 'commit', '-qm', 'chore(audit): record Stage 7 receipt').status, 0);
 
       const ver = await runCLI(['verify'], null, dir);
       assert.equal(ver.success, true, ver.error || '');

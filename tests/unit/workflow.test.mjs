@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   buildGitLabCIWorkflow,
   buildQualityGateWorkflow,
@@ -22,12 +23,12 @@ function makeTmpDir() {
 }
 
 describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Install Receipt Security', () => {
-  it('emits language-appropriate toolchain setup steps strictly AFTER Verify Signed Stage 7 Gate Receipt', () => {
+  it('emits SHA-pinned language-appropriate toolchain setup steps strictly AFTER Verify Signed Stage 7 Gate Receipt', () => {
     const cases = [
-      { lang: 'python', manifest: ['pyproject.toml', '[project]\nname="app"\n'], expected: ['actions/setup-python@v5', 'Install Python Dependencies'] },
-      { lang: 'go', manifest: ['go.mod', 'module example.com/app\n'], expected: ['actions/setup-go@v5', 'go mod download'] },
-      { lang: 'rust', manifest: ['Cargo.toml', '[package]\nname="app"\n'], expected: ['dtolnay/rust-toolchain@stable', 'cargo fetch'] },
-      { lang: 'java', manifest: ['pom.xml', '<project/>'], expected: ['actions/setup-java@v4', 'temurin'] }
+      { lang: 'python', manifest: ['pyproject.toml', '[project]\nname="app"\n'], expected: ['actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5', 'Install Python Dependencies'] },
+      { lang: 'go', manifest: ['go.mod', 'module example.com/app\n'], expected: ['actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5', 'go mod download'] },
+      { lang: 'rust', manifest: ['Cargo.toml', '[package]\nname="app"\n'], expected: ['dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable', 'cargo fetch'] },
+      { lang: 'java', manifest: ['pom.xml', '<project/>'], expected: ['actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4', 'temurin'] }
     ];
 
     for (const tc of cases) {
@@ -70,7 +71,7 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
     const content = fs.readFileSync(res.path, 'utf8');
     assert.ok(content.includes("cache: 'npm'"));
     assert.ok(content.includes('npm ci --no-audit --no-fund'));
-    assert.ok(content.includes('actions/setup-python@v5'));
+    assert.match(content, /actions\/setup-python@[0-9a-f]{40} # v5/);
     assert.equal(workflowNeedsUpgrade(content, dir), false);
 
     // Second install without force skips cleanly
@@ -85,7 +86,7 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
     const rsDir = makeTmpDir();
     fs.writeFileSync(path.join(rsDir, 'Cargo.toml'), '[package]\nname="r"\n', 'utf8');
     const rsYaml = buildQualityGateWorkflow({ repoRoot: rsDir, runsOn: 'ubuntu-latest\n    env: evil' });
-    assert.ok(rsYaml.includes('taiki-e/install-action@cargo-llvm-cov'));
+    assert.match(rsYaml, /taiki-e\/install-action@[0-9a-f]{40} # cargo-llvm-cov/);
     assert.equal(rsYaml.includes('\n    env: evil'), false);
 
     // installCIWorkflow refuses symlinked .github/workflows directly
@@ -142,8 +143,8 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
     assert.match(glYaml, /pnpm install --frozen-lockfile/);
     assert.equal(installCIWorkflow({ repoRoot: glDir, provider: 'gitlab' }).skipped, true);
     assert.throws(() => installCIWorkflow({ repoRoot: glDir, provider: 'jenkins' }), /Unsupported CI provider/);
-    assert.match(strykerYaml, /uses: actions\/cache\/restore@v4/);
-    assert.match(strykerYaml, /uses: actions\/cache\/save@v4/);
+    assert.match(strykerYaml, /uses: actions\/cache\/restore@[0-9a-f]{40} # v4/);
+    assert.match(strykerYaml, /uses: actions\/cache\/save@[0-9a-f]{40} # v4/);
     assert.match(strykerYaml, /if: github\.event_name == 'push' && \(github\.ref == 'refs\/heads\/develop' \|\| github\.ref == 'refs\/heads\/main'\)/);
     assert.equal(workflowNeedsUpgrade(strykerYaml, strykerDir), false);
 
@@ -194,11 +195,11 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
     );
     const yml = buildQualityGateWorkflow({ repoRoot: masterDir, runsOn: 'ubuntu:24.04 # custom' });
     assert.match(yml, /git show-ref --verify --quiet refs\/remotes\/origin\/develop/);
-    assert.match(yml, /pnpm\/action-setup@v4\n\s+with:\n\s+version: 9/);
+    assert.match(yml, /pnpm\/action-setup@[0-9a-f]{40} # v4\n\s+with:\n\s+version: 9/);
     assert.match(yml, /pnpm install --frozen-lockfile/);
     // When packageManager is present in package.json, pnpm/action-setup omits hardcoded version
     fs.writeFileSync(path.join(masterDir, 'package.json'), JSON.stringify({ name: 'p', packageManager: 'pnpm@10.0.0' }), 'utf8');
-    assert.doesNotMatch(buildQualityGateWorkflow({ repoRoot: masterDir }), /pnpm\/action-setup@v4\n\s+with:/);
+    assert.doesNotMatch(buildQualityGateWorkflow({ repoRoot: masterDir }), /pnpm\/action-setup@[0-9a-f]{40} # v4\n\s+with:/);
     assert.match(yml, /llvm-tools-preview/);
     assert.match(yml, /pip install -e/);
     assert.match(yml, /pip install -r requirements\.txt/);
@@ -250,5 +251,107 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
       fs.writeFileSync(path.join(pmDir, lockfile), '', 'utf8');
       assert.ok(buildGitLabCIWorkflow({ repoRoot: pmDir }).includes(expectedCmd), `Expected ${expectedCmd} for ${lockfile}`);
     }
+  });
+
+  it('O10 & O7: pins all GitHub Actions uses: directives to 40-char commit SHAs across generators + repo workflows, emits polyglot GitLab toolchains, and points fork PRs to sealit fork-pr', () => {
+    const allLangsYaml = buildQualityGateWorkflow({ languages: ['javascript', 'python', 'go', 'rust', 'java'] });
+    assert.match(allLangsYaml, /sealit fork-pr/);
+    const usesMatches = [...allLangsYaml.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)].map((m) => m[1]);
+    assert.ok(usesMatches.length >= 6);
+    for (const ref of usesMatches) {
+      assert.match(ref, /^[^@]+@[0-9a-f]{40}$/, `Expected 40-hex commit SHA pin on action '${ref}'`);
+    }
+
+    const wfDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.github/workflows');
+    for (const name of fs.readdirSync(wfDir).filter((f) => f.endsWith('.yml'))) {
+      const raw = fs.readFileSync(path.join(wfDir, name), 'utf8');
+      for (const m of raw.matchAll(/^\s*(?:-\s*)?uses:\s*([^\s#]+)/gm)) {
+        assert.match(m[1], /^[^@]+@[0-9a-f]{40}$/, `Unpinned GitHub Action '${m[1]}' in .github/workflows/${name}`);
+      }
+    }
+
+    // Polyglot GitLab CI setup strictly inside sealit-gate (never before sealit-verify)
+    const polyGlDir = makeTmpDir();
+    fs.writeFileSync(path.join(polyGlDir, 'pyproject.toml'), '[project]\nname="p"\n', 'utf8');
+    fs.writeFileSync(path.join(polyGlDir, 'go.mod'), 'module example.com/p\n', 'utf8');
+    fs.writeFileSync(path.join(polyGlDir, 'Cargo.toml'), '[package]\nname="p"\n', 'utf8');
+    fs.writeFileSync(path.join(polyGlDir, 'pom.xml'), '<project/>\n', 'utf8');
+    const polyGl = buildGitLabCIWorkflow({ repoRoot: polyGlDir, languages: ['python', 'go', 'rust', 'java'] });
+    assert.match(polyGl, /sealit fork-pr/);
+    const gateStart = polyGl.indexOf('sealit-gate:');
+    const verifyBlock = polyGl.slice(0, gateStart);
+    const gateBlock = polyGl.slice(gateStart);
+    assert.doesNotMatch(verifyBlock, /python3|cargo|rust-clippy|openjdk|go mod/);
+    assert.match(gateBlock, /python3/);
+    assert.match(gateBlock, /go mod download/);
+    assert.match(gateBlock, /apk add --no-cache [^\n]*\brust\b[^\n]*\bcargo\b[^\n]*\brust-clippy\b/);
+    assert.match(gateBlock, /command -v cargo-llvm-cov[^\n]*cargo install cargo-llvm-cov --locked/);
+    assert.match(gateBlock, /cargo fetch/);
+    assert.match(gateBlock, /openjdk21/);
+  });
+
+  it('MIN-1: workflowNeedsUpgrade detects unpinned tags on all Sealit-managed polyglot & Stryker steps while preserving user-appended custom steps', () => {
+    const strykerPolyDir = makeTmpDir();
+    fs.writeFileSync(path.join(strykerPolyDir, 'package.json'), JSON.stringify({ name: 'sp' }), 'utf8');
+    fs.writeFileSync(path.join(strykerPolyDir, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n', 'utf8');
+    fs.writeFileSync(path.join(strykerPolyDir, 'stryker.config.json'), '{}\n', 'utf8');
+    const pinnedPoly = buildQualityGateWorkflow({
+      repoRoot: strykerPolyDir,
+      languages: ['javascript', 'python', 'go', 'rust', 'java']
+    });
+    assert.equal(workflowNeedsUpgrade(pinnedPoly, strykerPolyDir), false);
+    assert.equal(
+      workflowNeedsUpgrade(`${pinnedPoly}      - uses: ruby/setup-ruby@v1\n`, strykerPolyDir),
+      false,
+      'User-appended custom tag-pinned step must not trigger workflow regeneration'
+    );
+    assert.equal(
+      workflowNeedsUpgrade(`${pinnedPoly}      - name: Custom Post-Gate Step\n        uses: actions/setup-python@v5\n`, strykerPolyDir),
+      false,
+      'User-appended named custom step must not trigger workflow regeneration'
+    );
+    assert.equal(
+      workflowNeedsUpgrade(`${pinnedPoly}      # - name: Setup Python Runtime\n      - uses: ruby/setup-ruby@v1\n`, strykerPolyDir),
+      false,
+      'Commented step header before custom step must not trigger workflow regeneration'
+    );
+    assert.equal(
+      workflowNeedsUpgrade(pinnedPoly.replace(/actions\/setup-python@[0-9a-f]{40} # v5/, `actions/setup-python@${'a'.repeat(39)}`), strykerPolyDir),
+      true,
+      'Truncated 39-hex action ref must require upgrade'
+    );
+    assert.equal(
+      workflowNeedsUpgrade(pinnedPoly.replace(/actions\/setup-python@[0-9a-f]{40} # v5/, `actions/setup-python@${'a'.repeat(41)}`), strykerPolyDir),
+      true,
+      'Overlong 41-hex action ref must require upgrade'
+    );
+
+    for (const [label, pattern, unpinnedReplacement] of [
+      ['Checkout Code (@main)', /actions\/checkout@[0-9a-f]{40} # v7/, 'actions/checkout@main'],
+      ['Setup Node.js Runtime (@main)', /actions\/setup-node@[0-9a-f]{40} # v7/, 'actions/setup-node@main'],
+      ['Restore Stryker Incremental Cache', /actions\/cache\/restore@[0-9a-f]{40} # v4/, 'actions/cache/restore@v4'],
+      ['Save Stryker Incremental Cache', /actions\/cache\/save@[0-9a-f]{40} # v4/, 'actions/cache/save@v4'],
+      ['Setup pnpm', /pnpm\/action-setup@[0-9a-f]{40} # v4/, 'pnpm/action-setup@v4'],
+      ['Setup Python Runtime', /actions\/setup-python@[0-9a-f]{40} # v5/, 'actions/setup-python@v5'],
+      ['Setup Go Runtime', /actions\/setup-go@[0-9a-f]{40} # v5/, 'actions/setup-go@v5'],
+      ['Setup Rust Toolchain', /dtolnay\/rust-toolchain@[0-9a-f]{40} # stable/, 'dtolnay/rust-toolchain@stable'],
+      ['Install Rust Coverage Tool', /taiki-e\/install-action@[0-9a-f]{40} # cargo-llvm-cov/, 'taiki-e/install-action@cargo-llvm-cov'],
+      ['Setup Java Runtime', /actions\/setup-java@[0-9a-f]{40} # v4/, 'actions/setup-java@v4']
+    ]) {
+      const degraded = pinnedPoly.replace(pattern, unpinnedReplacement);
+      assert.notEqual(degraded, pinnedPoly, `Failed to construct unpinned fixture for ${label}`);
+      assert.equal(workflowNeedsUpgrade(degraded, strykerPolyDir), true, `Expected unpinned '${label}' step to require upgrade`);
+    }
+
+    const bunDir = makeTmpDir();
+    fs.writeFileSync(path.join(bunDir, 'package.json'), JSON.stringify({ name: 'b' }), 'utf8');
+    fs.writeFileSync(path.join(bunDir, 'bun.lock'), '', 'utf8');
+    const pinnedBun = buildQualityGateWorkflow({ repoRoot: bunDir, languages: ['javascript'] });
+    assert.equal(workflowNeedsUpgrade(pinnedBun, bunDir), false);
+    assert.equal(
+      workflowNeedsUpgrade(pinnedBun.replace(/oven-sh\/setup-bun@[0-9a-f]{40} # v2/, 'oven-sh/setup-bun@v2'), bunDir),
+      true,
+      "Expected unpinned 'Setup Bun' step to require upgrade"
+    );
   });
 });

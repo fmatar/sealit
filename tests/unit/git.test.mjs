@@ -797,5 +797,24 @@ describe('Ring 0: lib/git.mjs', () => {
       _rawPatchOverride: 'diff --git "a/caf\\303\\251.mjs" "b/caf\\303\\251.mjs"\nnew file mode 100644\n--- /dev/null\n+++ "b/caf\\303\\251.mjs"\n@@ -0,0 +1 @@\n+export const x = 1;\n'
     });
     assert.ok(cs.patches.has('café.mjs'));
+
+    // Windows core.autocrlf=true: pure CRLF working-tree rewrite whose LF-normalized bytes match index OID
+    // produces no patch from git diff-index -p and must filter out cleanly instead of throwing ChangeSetParseError
+    git(dir, 'config', 'core.autocrlf', 'true');
+    const skillRel = '.agent/skills/sealit-adr/SKILL.md';
+    fs.mkdirSync(path.dirname(path.join(dir, skillRel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, skillRel), '---\nname: sealit-adr\n---\n# Skill\n', 'utf8');
+    git(dir, 'add', skillRel);
+    git(dir, 'commit', '-q', '-m', 'chore: add lf skill');
+    const lfSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+    fs.writeFileSync(path.join(dir, skillRel), '---\r\nname: sealit-adr\r\n---\r\n# Skill\r\n', 'utf8');
+    const crlfCleanCs = readChangeSet({ baseSha: lfSha, headSha: lfSha, source: 'worktree', repoRoot: dir });
+    assert.deepEqual(crlfCleanCs.paths, []);
+
+    // Actual content change with CRLF still produces a diff entry and patch
+    fs.writeFileSync(path.join(dir, skillRel), '---\r\nname: sealit-adr\r\n---\r\n# Modified\r\n', 'utf8');
+    const crlfModCs = readChangeSet({ baseSha: lfSha, headSha: lfSha, source: 'worktree', repoRoot: dir });
+    assert.deepEqual(crlfModCs.paths, [skillRel]);
+    assert.match(crlfModCs.patches.get(skillRel), /\+# Modified/);
   });
 });

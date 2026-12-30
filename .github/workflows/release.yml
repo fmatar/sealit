@@ -42,13 +42,13 @@ jobs:
           fi
 
       - name: Checkout Code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Node.js Runtime
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "lts/*"
 
@@ -77,7 +77,7 @@ jobs:
         run: rm -rf reports/stryker*-incremental.json
 
       - name: Restore Stryker Incremental Cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: reports/stryker*-incremental.json
           key: sealit-stryker-${{ runner.os }}-main-${{ github.sha }}
@@ -85,11 +85,41 @@ jobs:
             sealit-stryker-${{ runner.os }}-main-
             sealit-stryker-${{ runner.os }}-develop-
 
+      - name: Verify Develop Push Gate Status
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DEV_SHA="$(git rev-parse -q --verify HEAD^2 2>/dev/null || git rev-parse -q --verify origin/develop 2>/dev/null || true)"
+          if [ -n "$DEV_SHA" ] && [ -n "$GH_TOKEN" ] && [ -n "$GITHUB_REPOSITORY" ]; then
+            node -e "
+              const https = require('node:https');
+              const [owner, repo] = process.env.GITHUB_REPOSITORY.split('/');
+              const sha = process.argv[1];
+              https.get({
+                hostname: 'api.github.com',
+                path: '/repos/' + owner + '/' + repo + '/commits/' + sha + '/check-runs',
+                headers: { 'User-Agent': 'sealit-release', 'Authorization': 'token ' + process.env.GH_TOKEN }
+              }, (res) => {
+                let raw = '';
+                res.on('data', (c) => (raw += c));
+                res.on('end', () => {
+                  if (res.statusCode >= 400) process.exit(0);
+                  const runs = (JSON.parse(raw).check_runs || []).filter((r) => /sealit quality gate/i.test(r.name || ''));
+                  if (runs.some((r) => r.status !== 'completed' || r.conclusion !== 'success')) {
+                    console.error('Develop push gate check run did not pass for ' + sha);
+                    process.exit(1);
+                  }
+                });
+              }).on('error', () => process.exit(0));
+            " "$DEV_SHA"
+          fi
+
       - name: Verify Quality Gate
         env:
           SEALIT_RECEIPT_KEY: ci-dummy-test-key
           SDLC_RECEIPT_KEY: ci-dummy-test-key
         run: |
+          node .agent/scripts/sealit-engine.mjs test
           node .agent/scripts/sealit-engine.mjs gate --no-cache
 
       - name: Inspect Package Version & Release Tag
@@ -262,12 +292,12 @@ jobs:
           fi
 
       - name: Checkout Code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Setup Node.js Runtime (>= 22.14 / npm >= 11.5.1 for OIDC Trusted Publishing)
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           package-manager-cache: false

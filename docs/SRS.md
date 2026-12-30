@@ -1,13 +1,13 @@
-# Software Requirements Specification (SRS): `sealit` (v0.0.5)
+# Software Requirements Specification (SRS): `sealit` (v0.1.1)
 
 *Based on IEEE 29148 Standard*
 
 ## 1. Introduction
 ### 1.1 Purpose
-Defines the functional interfaces, 4-ring Concentric Clean Architecture boundaries, non-functional requirements, and capability traceability matrix for `sealit` v0.0.5 ([sealit.dev](https://sealit.dev)).
+Defines the functional interfaces, 4-ring Concentric Clean Architecture boundaries, non-functional requirements, and capability traceability matrix for `sealit` v0.1.1 ([sealit.dev](https://sealit.dev)).
 
 ### 1.2 Scope
-A 16-module, zero-dependency Node.js (`>= 22.0.0`) Alignment and Proof Kernel paired with 6 canonical `sealit*` agent skills enforcing Git Flow session locks, hook chaining, explicit spec/ADR drift checks, [Archlens](https://github.com/fmatar/archlens) concentric ring boundaries, polyglot per-line diff coverage and diff-scoped mutation gates, concurrent-PR ledger reindexing, and dual-mode `SSHSIG` / `HMAC-SHA256` Stage 7 merge receipts.
+A 19-module, zero-dependency Node.js (`>= 22.0.0`) Alignment and Proof Kernel paired with 6 canonical `sealit*` agent skills enforcing Git Flow session locks, hook chaining, cryptographically signed spec/ADR drift checks, [Archlens](https://github.com/fmatar/archlens) concentric ring boundaries (including `tsconfig`/`jsconfig` path alias resolution), polyglot per-line diff coverage and diff-scoped mutation gates, conflict-free per-record audit storage (`docs/audit/records/YYYY/MM/`), stale-branch squash verification, fork PR import, and dual-mode `SSHSIG` / `HMAC-SHA256` Stage 7 merge receipts.
 
 ### 1.3 References & Traceability Matrix
 - **Product Constitution**: [`PRODUCT.md`](../PRODUCT.md)
@@ -17,31 +17,31 @@ A 16-module, zero-dependency Node.js (`>= 22.0.0`) Alignment and Proof Kernel pa
 
 | Capability ID | Capability Title | Detailed Functional Spec | Governing Ring & Module | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| `CAP-01` | Git Flow, Linked-Worktree Hygiene & 4-Layer Guard | [`docs/specs/cap-01-git-and-worktree-guard.md`](./specs/cap-01-git-and-worktree-guard.md) | Ring 0 `io.mjs`, `git.mjs`, Ring 2 `hooks.mjs`, `guard.mjs` | `ACTIVE (ADR-033)` |
-| `CAP-02` | Schema-Validated Configuration & Shell-Free Execution | [`docs/specs/cap-02-config-and-shell-free-execution.md`](./specs/cap-02-config-and-shell-free-execution.md) | Ring 0 `io.mjs`, `stack.mjs`, `config.mjs`, `git.mjs` | `ACTIVE (ADR-033)` |
-| `CAP-03` | Spec, ADR & Concentric Ring Alignment | [`docs/specs/cap-03-spec-adr-and-ring-alignment.md`](./specs/cap-03-spec-adr-and-ring-alignment.md) | Ring 1 `arch.mjs`, `drift.mjs` | `ACTIVE (ADR-033)` |
-| `CAP-04` | Single-Path Measured Quality Gate | [`docs/specs/cap-04-single-path-measured-gate.md`](./specs/cap-04-single-path-measured-gate.md) | Ring 1 `parsers.mjs`, `session.mjs`, Ring 2 `measure.mjs`, `guard.mjs` | `ACTIVE (ADR-033)` |
-| `CAP-05` | Cryptographic SSHSIG / HMAC-SHA256 Merge Receipts & Audit Chain | [`docs/specs/cap-05-cryptographic-merge-receipts.md`](./specs/cap-05-cryptographic-merge-receipts.md) | Ring 1 `session.mjs`, `ledger.mjs`, `receipt.mjs` | `ACTIVE (ADR-033)` |
-| `CAP-06` | Canonical 6-Skill Suite, Multi-Agent Installer & Doctor | [`docs/specs/cap-06-canonical-skills-and-installer.md`](./specs/cap-06-canonical-skills-and-installer.md) | Ring 2 `workflow.mjs`, `install.mjs`, Ring 3 `sealit-engine.mjs` | `ACTIVE (ADR-033)` |
+| `CAP-01` | Git Flow, Linked-Worktree Hygiene & 4-Layer Guard | [`docs/specs/cap-01-git-and-worktree-guard.md`](./specs/cap-01-git-and-worktree-guard.md) | Ring 0 `io.mjs`, `git.mjs`, Ring 2 `hooks.mjs`, `guard.mjs`, `adopt.mjs` | `ACTIVE (ADR-037)` |
+| `CAP-02` | Schema-Validated Configuration & Shell-Free Execution | [`docs/specs/cap-02-config-and-shell-free-execution.md`](./specs/cap-02-config-and-shell-free-execution.md) | Ring 0 `io.mjs`, `stack.mjs`, `config.mjs`, `git.mjs` | `ACTIVE (ADR-037)` |
+| `CAP-03` | Spec, ADR & Concentric Ring Alignment | [`docs/specs/cap-03-spec-adr-and-ring-alignment.md`](./specs/cap-03-spec-adr-and-ring-alignment.md) | Ring 1 `signing.mjs`, `arch.mjs`, `drift.mjs` | `ACTIVE (ADR-037)` |
+| `CAP-04` | Single-Path Measured Quality Gate | [`docs/specs/cap-04-single-path-measured-gate.md`](./specs/cap-04-single-path-measured-gate.md) | Ring 1 `parsers.mjs`, `session.mjs`, Ring 2 `measure.mjs`, `guard.mjs` | `ACTIVE (ADR-037)` |
+| `CAP-05` | Cryptographic SSHSIG / HMAC-SHA256 Merge Receipts & Audit Chain | [`docs/specs/cap-05-cryptographic-merge-receipts.md`](./specs/cap-05-cryptographic-merge-receipts.md) | Ring 1 `session.mjs`, `ledger.mjs`, `signing.mjs`, `receipt.mjs` | `ACTIVE (ADR-037)` |
+| `CAP-06` | Canonical 6-Skill Suite, Multi-Agent Installer & Doctor | [`docs/specs/cap-06-canonical-skills-and-installer.md`](./specs/cap-06-canonical-skills-and-installer.md) | Ring 2 `workflow.mjs`, `install.mjs`, `adopt.mjs`, Ring 3 `cli-format.mjs`, `sealit-engine.mjs` | `ACTIVE (ADR-037)` |
 
 ## 2. Overall Description & Concentric Ring Architecture
-### 2.1 System Architecture (4 Concentric Rings, 16 Modules)
+### 2.1 System Architecture (4 Concentric Rings, 19 Modules)
 ```mermaid
 flowchart TD
-    Skills["6 Canonical Skills (.agent/skills/sealit*)"] --> CLI["Ring 3 (cli-entrypoints): sealit-engine.mjs"]
-    CLI --> Adapters["Ring 2 (adapters-orchestrators): measure.mjs, hooks.mjs, guard.mjs, workflow.mjs, install.mjs"]
-    Adapters --> Governance["Ring 1 (governance-models): session.mjs, parsers.mjs, ledger.mjs, receipt.mjs, arch.mjs, drift.mjs"]
+    Skills["6 Canonical Skills (.agent/skills/sealit*)"] --> CLI["Ring 3 (cli-entrypoints): cli-format.mjs, sealit-engine.mjs"]
+    CLI --> Adapters["Ring 2 (adapters-orchestrators): measure.mjs, hooks.mjs, guard.mjs, workflow.mjs, install.mjs, adopt.mjs"]
+    Adapters --> Governance["Ring 1 (governance-models): session.mjs, parsers.mjs, ledger.mjs, signing.mjs, receipt.mjs, arch.mjs, drift.mjs"]
     Governance --> Core["Ring 0 (domain-core): io.mjs, git.mjs, stack.mjs, config.mjs"]
 ```
 
 ### 2.2 Operating Environment & Constraints
 - **Runtime**: Node.js `>= 22.0.0` (ES Modules), Git `>= 2.38`.
-- **Persisted State**: Git-tracked `docs/AUDIT_CHAIN.jsonl` (plus optional `.agent/allowed_signers` for asymmetric `SSHSIG`), gitignored `.agent/.sealit-session.json` (`0600`), and gitignored `.agent/.receipt-key` (`0600`).
+- **Persisted State**: Git-tracked `docs/audit/records/YYYY/MM/<id>.json` (and legacy/frozen `docs/AUDIT_CHAIN.jsonl`), `.agent/allowed_signers` for asymmetric `SSHSIG`, gitignored `.agent/.sealit-session.json` (`0600`), and optional gitignored `.agent/.receipt-key` (`0600`).
 - **Module Complexity Cap**: Every file under `.agent/scripts/` stays `<= 850` lines of code with zero outward ring imports and zero circular dependencies.
 
 ## 3. Specific Requirements (IEEE 29148)
 ### 3.1 External Interfaces
-- **3.1.1 CLI Interface (`sealit-engine.mjs`)**: Declarative command registry supporting `init`, `doctor`, `config`, `hooks`, `protect`, `begin`, `status`, `end`, `drift`, `adr`, `test`, `coverage`, `mutation`, `exemption`, `gate`, `review`, `pr-body`, `receipt`, `verify`, `audit`, `skill-audit`, and `help` (`--json` supported across commands; unknown commands exit `2`; failing checks exit `1`).
+- **3.1.1 CLI Interface (`sealit-engine.mjs`)**: Declarative command registry supporting `init`, `upgrade`, `doctor`, `config`, `hooks`, `protect`, `ci-workflow`, `begin`, `fork-pr`, `status`, `end`, `drift`, `adr`, `test`, `coverage`, `mutation`, `exemption`, `gate`, `review`, `pr-body`, `receipt`, `verify`, `audit`, `skill-audit`, and `help` (`--json` supported across commands; unknown commands exit `2`; failing checks exit `1`).
 - **3.1.2 Agent Skills Interface (`.agent/skills/`)**: 6 canonical skills (`sealit`, `sealit-spec`, `sealit-adr`, `sealit-tdd`, `sealit-gate`, `sealit-flow`), isolated to the `sealit*` namespace (pruning retired `sdlc*` skills) and adapted at install time for Antigravity, Claude Code, Cursor, Codex, and GitHub Copilot.
 
 ### 3.2 Non-Functional & Security Requirements (`INV-01` .. `INV-04`)

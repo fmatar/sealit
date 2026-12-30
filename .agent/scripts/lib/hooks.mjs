@@ -310,6 +310,7 @@ export function applyBranchProtection({
   requiredChecks = undefined,
   enforceAdmins = true,
   requiredApprovals = 0,
+  strict = false,
   repoRoot = '.',
   execFn = execFileSync
 } = {}) {
@@ -348,7 +349,7 @@ export function applyBranchProtection({
         }
       : null;
     const payload = {
-      required_status_checks: checks.length > 0 ? { strict: true, contexts: checks } : null,
+      required_status_checks: checks.length > 0 ? { strict: Boolean(strict), contexts: checks } : null,
       enforce_admins: Boolean(enforceAdmins),
       required_pull_request_reviews: {
         dismiss_stale_reviews: exRev.dismiss_stale_reviews ?? true,

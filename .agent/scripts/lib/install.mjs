@@ -5,6 +5,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { assertNoSymlinkAncestors, fileExists, gitOutput, parseFrontmatter, readFileSafe, resolveGitCommonRepoRoot, resolveInsideRepo, writeFileAtomic } from './git.mjs';
 import { generateConfig, upgradeConfigToV010, validateConfigFile } from './config.mjs';
+import { createADR, decideADR, listADRs } from './drift.mjs';
 import { inspectReceiptKeyStatus, loadReceiptKey, resolveSshSigningKey, verifyAuditChain } from './receipt.mjs';
 import { inspectHooks, installHooks } from './hooks.mjs';
 import { buildQualityGateWorkflow, installCIWorkflow, workflowNeedsUpgrade } from './workflow.mjs';
@@ -107,7 +108,7 @@ export function buildRulesBlock(engineCmd = 'node .agent/scripts/sealit-engine.m
     '- Never commit, merge, or push directly to `main` or `develop`.',
     `- Every commit requires an active session in \`.agent/.sealit-session.json\` matching the current branch (\`${engineCmd} begin --checkout --title "<desc>"\`).`,
     '- Feature, fix, and chore PRs target `develop` (or `main` on trunk-only repos without `develop`); PRs targeting `main` originate exclusively from `develop` when `develop` exists.',
-    '- Merges into `develop` or `main` require a signed Stage 7 `SSHSIG` or `HMAC-SHA256` Gate Receipt in `docs/AUDIT_CHAIN.jsonl`.',
+    '- Merges into `develop` or `main` require a signed Stage 7 `SSHSIG` or `HMAC-SHA256` Gate Receipt in `docs/audit/records/` (or legacy `docs/AUDIT_CHAIN.jsonl`).',
     '',
     '## 2. Single-Path Measured Gate & Architecture Rings (INV-02 & INV-04)',
     `- \`${engineCmd} gate\` evaluates \`docs-only\` vs \`code\` diffs, enforces \`.archlens/policy.json\` concentric rings, scans diffs for leaked secrets, and measures configured lint, build, test, diff coverage, and diff mutation thresholds.`,
@@ -117,7 +118,7 @@ export function buildRulesBlock(engineCmd = 'node .agent/scripts/sealit-engine.m
     `- Changes to \`PRODUCT.md\`, \`docs/specs/*\`, \`.archlens/policy.json\`, CI workflows, gate scripts, dependencies, schemas, or API contracts require an accepted ADR (\`${engineCmd} adr create\` -> \`adr decide --status approve\`).`,
     '',
     '## 4. Canonical Skills Suite (6 Skills)',
-    '- `/sealit`: Direct 1:1 CLI router (`init`, `doctor`, `config`, `hooks`, `protect`, `ci-workflow`, `skill-audit`, `begin`, `status`, `drift`, `adr`, `test`, `coverage`, `mutation`, `exemption`, `gate`, `review`, `pr-body`, `receipt`, `verify`, `audit`, `end`).',
+    '- `/sealit`: Direct 1:1 CLI router (`init`, `upgrade`, `doctor`, `config`, `hooks`, `protect`, `ci-workflow`, `skill-audit`, `begin`, `fork-pr`, `status`, `drift`, `adr`, `test`, `coverage`, `mutation`, `exemption`, `gate`, `review`, `pr-body`, `receipt`, `verify`, `audit`, `end`).',
     '- `/sealit-spec`: Pure-Markdown specification and `PRODUCT.md` alignment skill.',
     '- `/sealit-adr`: Spec-drift ADR creation and human approval workflow.',
     '- `/sealit-tdd`: Red-Green-Refactor TDD and measured diff coverage/mutation runner.',
@@ -152,6 +153,13 @@ function resolveUserFileTarget(filePath, allowedRoot = null, warnings = [], { on
   return filePath;
 }
 
+const STACK_GITIGNORE_RULES = [
+  [['package.json'], ['node_modules/']],
+  [['pyproject.toml', 'requirements.txt'], ['__pycache__/', '.pytest_cache/', '.coverage', '.coverage.*']],
+  [['Cargo.toml', 'pom.xml'], ['target/']],
+  [['build.gradle', 'build.gradle.kts'], ['.gradle/', 'build/']]
+];
+
 export function upsertGitignore(targetDir = '.', { warnings = [] } = {}) {
   const absTarget = path.resolve(targetDir);
   const resolvedPath = resolveUserFileTarget(path.join(absTarget, '.gitignore'), absTarget, warnings);
@@ -159,7 +167,17 @@ export function upsertGitignore(targetDir = '.', { warnings = [] } = {}) {
   const raw = exists ? fs.readFileSync(resolvedPath, 'utf8') : '';
   const eol = raw.includes('\r\n') ? '\r\n' : '\n';
   const lineSet = new Set(raw.split(/\r?\n/).map((l) => l.trim()));
-  const missing = SEALIT_GITIGNORE_ENTRIES.filter((entry) => !lineSet.has(entry));
+  const hasStackEntry = (entry) => {
+    const bare = entry.replace(/^\/+|\/+$/g, '');
+    return lineSet.has(entry) || lineSet.has(bare) || lineSet.has(`/${bare}`) || lineSet.has(`/${bare}/`);
+  };
+  const stackEntries = STACK_GITIGNORE_RULES
+    .filter(([manifests]) => manifests.some((m) => fileExists(path.join(absTarget, m))))
+    .flatMap(([, entries]) => entries);
+  const missing = [
+    ...SEALIT_GITIGNORE_ENTRIES.filter((entry) => !lineSet.has(entry)),
+    ...stackEntries.filter((entry) => !hasStackEntry(entry))
+  ];
   if (missing.length === 0 && exists) {
     return { updated: false, added: [], path: resolvedPath };
   }
@@ -404,6 +422,10 @@ export function runDoctor({ repoRoot = '.', fix = false, gitVersionRaw = null } 
   }
   const keyInfo = inspectReceiptKeyStatus(absRoot);
   const keyPermUnsafe = process.platform !== 'win32' && keyInfo.source === 'file' && keyInfo.mode !== null && (keyInfo.mode & 0o077) !== 0;
+  const hardwareKeyWarning =
+    keyInfo.source === 'sshsig' && keyInfo.usable && keyInfo.hardwareKey === false
+      ? 'No hardware-backed SSH key (sk-*) found in .agent/allowed_signers; software SSH keys without agent confirmation can be invoked non-interactively.'
+      : null;
   const ciSecretHint = wfExists && keyInfo.source === 'file' && keyInfo.usable
     ? "Provision CI secret with: tr -d '\\r\\n' < .agent/.receipt-key | gh secret set SEALIT_RECEIPT_KEY"
     : null;
@@ -418,7 +440,7 @@ export function runDoctor({ repoRoot = '.', fix = false, gitVersionRaw = null } 
   return {
     passed, nodeVersion: process.version, nodeOk, gitVersion, gitOk, config: cfgCheck, policyOk, gitignore, hooks,
     workflow: { exists: wfExists, legacyNeedsUpgrade: wfLegacy, path: '.github/workflows/sealit-quality-gate.yml' },
-    receiptKey: { ...keyInfo, permUnsafe: keyPermUnsafe, ciSecretHint }, skills,
+    receiptKey: { ...keyInfo, permUnsafe: keyPermUnsafe, hardwareKeyWarning, ciSecretHint }, skills,
     auditChain: { valid: auditChain.valid, recordsCount: auditChain.recordsCount, gateReceiptsCount: auditChain.gateReceiptsCount, error: auditChain.error || null }
   };
 }
@@ -502,7 +524,7 @@ function resolveSourceSubdir(absSource, primaryRel, globalRel) {
 
 const STRICT_SSH_KEY_TYPE_RE = /^(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)$/;
 
-function scaffoldAllowedSigners(absTarget, { homeDir = null, sshKey = null, warnings = [] } = {}) {
+function scaffoldAllowedSigners(absTarget, { homeDir = null, sshKey = null, explicit = false, warnings = [] } = {}) {
   const signersPath = resolveInsideRepo(absTarget, '.agent/allowed_signers');
   const st = fs.lstatSync(signersPath, { throwIfNoEntry: false });
   if (st?.isSymbolicLink()) {
@@ -518,27 +540,33 @@ function scaffoldAllowedSigners(absTarget, { homeDir = null, sshKey = null, warn
   if (sshKey) {
     candidates.push(expandTilde(String(sshKey).trim()));
   } else {
-    const configured = resolveSshSigningKey(absTarget);
-    if (configured) candidates.push(configured);
-    for (const k of ['id_ed25519.pub', 'id_ecdsa.pub', 'id_rsa.pub']) {
+    if (!homeDir || String(process.env.SEALIT_SIGNING_KEY || '').trim()) {
+      const configured = resolveSshSigningKey(absTarget);
+      if (configured) candidates.push(configured);
+    }
+    for (const k of ['id_ed25519_sk.pub', 'id_ecdsa_sk.pub', 'id_ed25519.pub', 'id_ecdsa.pub', 'id_rsa.pub']) {
       candidates.push(path.join(resolvedHome, '.ssh', k));
     }
   }
   let pubLine = null;
+  let signingKeyCandidate = null;
   for (const cand of candidates) {
     if (!cand) continue;
-    const raw = cand.startsWith('key::')
-      ? cand.slice(5).trim()
-      : readFileSafe(cand.endsWith('.pub') ? cand : `${cand}.pub`);
+    const pubPath = cand.startsWith('key::') ? cand : cand.endsWith('.pub') ? cand : `${cand}.pub`;
+    const raw = cand.startsWith('key::') ? cand.slice(5).trim() : readFileSafe(pubPath);
     if (!raw) continue;
     const parts = raw.trim().split(/\s+/);
     if (parts.length >= 2 && STRICT_SSH_KEY_TYPE_RE.test(parts[0]) && /^[A-Za-z0-9+/=]{16,}$/.test(parts[1])) {
       pubLine = `${parts[0]} ${parts[1]}`;
+      const privCand = !pubPath.startsWith('key::') && pubPath.endsWith('.pub') ? pubPath.slice(0, -4) : null;
+      signingKeyCandidate = privCand && fileExists(privCand) ? privCand : pubPath;
       break;
     }
   }
   if (!pubLine) {
-    warnings.push('--sshsig requested but no valid SSH public key found; pass --ssh-key <path>.pub or create .agent/allowed_signers manually.');
+    if (explicit) {
+      warnings.push('--sshsig requested but no valid SSH public key found; pass --ssh-key <path>.pub or create .agent/allowed_signers manually.');
+    }
     return { created: false, existed: false, path: signersPath };
   }
   const rawIdentity = (gitOutput(['config', '--get', 'user.email'], absTarget) || gitOutput(['config', '--get', 'user.name'], absTarget) || 'maintainer')
@@ -548,12 +576,12 @@ function scaffoldAllowedSigners(absTarget, { homeDir = null, sshKey = null, warn
   const principal = rawIdentity ? (rawIdentity.includes('@') ? rawIdentity : `@${rawIdentity}`) : '@maintainer';
   assertNoSymlinkAncestors(absTarget, path.dirname(signersPath));
   writeFileAtomic(signersPath, `# Sealit authorized OpenSSH Stage 7 receipt signers (SSHSIG)\n${principal} namespaces="sealit-receipt" ${pubLine}\n`);
-  return { created: true, existed: false, path: signersPath, principal };
+  return { created: true, existed: false, path: signersPath, principal, signingKeyCandidate };
 }
 
 export async function installFramework({
   targetDir = '.', sourceRoot = PACKAGE_ROOT, agents = null, globalMode = false,
-  homeDir = null, force = false, yes = false, sshsig = false, sshKey = null, input = null, output = null, fsImpl = fs
+  homeDir = null, force = false, yes = false, sshsig = false, sshKey = null, hmac = false, input = null, output = null, fsImpl = fs
 } = {}) {
   const absTarget = path.resolve(targetDir);
   const absSource = path.resolve(sourceRoot);
@@ -675,10 +703,27 @@ export async function installFramework({
   scaffoldArchlensPolicy(absTarget, { force: false });
   const hasGit = fileExists(path.join(absTarget, '.git'));
   if (hasGit) installHooks({ repoRoot: absTarget, fsImpl });
-  const sshsigRes = sshsig ? scaffoldAllowedSigners(absTarget, { homeDir, sshKey, warnings }) : { created: false, existed: false };
+  if (hasGit && !fileExists(path.join(absTarget, 'docs/AUDIT_CHAIN.jsonl'))) {
+    const keepRec = resolveInsideRepo(absTarget, 'docs/audit/records/.gitkeep');
+    assertNoSymlinkAncestors(absTarget, path.dirname(keepRec));
+    if (!fileExists(keepRec)) writeFileAtomic(keepRec, '');
+  }
   const chain = verifyAuditChain(absTarget);
+  const keyStatusBefore = inspectReceiptKeyStatus(absTarget);
+  const explicitSsh = Boolean(sshsig || sshKey);
+  const trySsh = !hmac && (explicitSsh || (hasGit && !cfgExists && chain.valid && chain.gateReceiptsCount === 0 && keyStatusBefore.source === 'none'));
+  const sshsigRes = trySsh ? scaffoldAllowedSigners(absTarget, { homeDir, sshKey, explicit: explicitSsh, warnings }) : { created: false, existed: false };
   const receiptKeyCreated = hasGit && !cfgExists && !sshsigRes.created && !sshsigRes.existed && chain.valid && chain.gateReceiptsCount === 0 && inspectReceiptKeyStatus(absTarget).source === 'none';
-  if (receiptKeyCreated) loadReceiptKey(absTarget, { create: true });
+  if (receiptKeyCreated) {
+    loadReceiptKey(absTarget, { create: true });
+    warnings.push(
+      'Using symmetric HMAC-SHA256 fallback (.agent/.receipt-key): an AI agent in the same shell can sign local approvals. Configure an SSH key (preferably a hardware sk-* key) for human-bound SSHSIG approvals.'
+    );
+  } else if (hmac && !sshsigRes.created && !sshsigRes.existed) {
+    warnings.push(
+      'HMAC-SHA256 mode selected (--hmac): an AI agent in the same shell can sign local approvals. Prefer OpenSSH SSHSIG (.agent/allowed_signers) with a hardware sk-* key.'
+    );
+  }
   assertNoSymlinkAncestors(absTarget, path.join(absTarget, '.github/workflows'));
   installCIWorkflow({ repoRoot: absTarget, force, upgradeLegacy: true });
 
@@ -728,5 +773,67 @@ export async function installFramework({
     }
   }
 
-  return { success: errors.length === 0, globalMode: false, targetDir: absTarget, agents: selectedAgents, receiptKeyCreated, allowedSignersCreated: sshsigRes.created, warnings, errors };
+  let seededAdr = null;
+  if (hasGit && !cfgExists && errors.length === 0 && listADRs(absTarget).length === 0) {
+    const keyAfter = inspectReceiptKeyStatus(absTarget);
+    const effectiveSshKey = keyAfter.source === 'sshsig' ? resolveSshSigningKey(absTarget) || sshsigRes.signingKeyCandidate || null : null;
+    const canSignNow = chain.valid && keyAfter.usable && (keyAfter.source !== 'sshsig' || Boolean(effectiveSshKey));
+    if (canSignNow) {
+      const adrFiles = [
+        '.agent/sealit-config.json',
+        '.archlens/policy.json',
+        '.github/workflows/sealit-quality-gate.yml',
+        ...(fileExists(path.join(absTarget, '.agent/allowed_signers')) ? ['.agent/allowed_signers'] : [])
+      ];
+      const recDir = path.join(absTarget, 'docs/audit/records');
+      const walkRecs = (d) =>
+        !fileExists(d)
+          ? []
+          : fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+              e.isDirectory() ? walkRecs(path.join(d, e.name)) : e.name.endsWith('.json') ? [path.join(d, e.name)] : []
+            );
+      const beforeRecs = new Set(walkRecs(recDir));
+      let createdAdr = null;
+      try {
+        createdAdr = createADR({
+          id: 'ADR-001',
+          title: 'Adopt Sealit verification kernel',
+          scope: 'architectural',
+          files: adrFiles,
+          context: 'Initialize Sealit Alignment and Proof Kernel governance, concentric ring verification, and pre-install Stage 7 merge receipt verification.',
+          decision: 'Adopt .agent/sealit-config.json, .archlens/policy.json, and SHA-pinned CI quality gate workflows.',
+          consequences: 'Protected branches require passing sealit gate measurements and cryptographically signed Stage 7 receipts.',
+          repoRoot: absTarget
+        });
+        const decided = decideADR({
+          adrId: createdAdr.id,
+          status: 'approve',
+          reviewer: sshsigRes.principal || '@maintainer',
+          reason: 'Initial Sealit repository onboarding',
+          sshKeyPath: effectiveSshKey,
+          repoRoot: absTarget
+        });
+        if (decided.success) {
+          seededAdr = createdAdr.id;
+        } else {
+          fs.rmSync(path.join(absTarget, createdAdr.file), { force: true });
+          for (const f of walkRecs(recDir)) {
+            if (!beforeRecs.has(f)) fs.rmSync(f, { force: true });
+          }
+          if (keyAfter.source === 'sshsig') {
+            warnings.push("Starter ADR-001 was not auto-signed (SSH private key unavailable during init); configure SEALIT_SIGNING_KEY or 'git config gpg.format ssh && git config user.signingkey <path>' if architectural policy drift requires an ADR.");
+          }
+        }
+      } catch {
+        if (createdAdr?.file) fs.rmSync(path.join(absTarget, createdAdr.file), { force: true });
+        for (const f of walkRecs(recDir)) {
+          if (!beforeRecs.has(f)) fs.rmSync(f, { force: true });
+        }
+      }
+    } else if (chain.valid && keyAfter.source === 'sshsig' && keyAfter.usable) {
+      warnings.push("Starter ADR-001 was not auto-signed (no SSH signing key configured yet); set SEALIT_SIGNING_KEY or 'git config gpg.format ssh && git config user.signingkey <path>' if architectural policy drift requires an ADR.");
+    }
+  }
+
+  return { success: errors.length === 0, globalMode: false, targetDir: absTarget, agents: selectedAgents, receiptKeyCreated, allowedSignersCreated: sshsigRes.created, seededAdr, warnings, errors };
 }

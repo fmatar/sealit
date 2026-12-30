@@ -33,4 +33,4 @@ node .agent/scripts/sealit-engine.mjs skill-audit
    node .agent/scripts/sealit-engine.mjs adr decide --id ADR-XXX --status approve --reviewer "@handle" --reason "<rationale>"
    ```
 3. **Red-Green-Refactor TDD (`sealit-tdd`)**: Write a failing test first, implement minimal domain code adhering to `.archlens/policy.json` concentric rings (`<= 850` LOC per file), and verify `npm run coverage` and `npm run mutation`.
-4. **Measured Gate & Merge Receipt (`sealit-gate`)**: Run `node .agent/scripts/sealit-engine.mjs gate --no-cache`, run a 2-axis cold review, sign the merge receipt (`review record --verdict approve`), commit `docs/AUDIT_CHAIN.jsonl`, and confirm `node .agent/scripts/sealit-engine.mjs verify` exits `0` before opening a PR to `develop`.
+4. **Measured Gate & Merge Receipt (`sealit-gate`)**: Run `node .agent/scripts/sealit-engine.mjs gate --no-cache`, run a 2-axis cold review, sign and commit the merge receipt (`review record --verdict approve --commit`, written to `docs/audit/records/` or legacy `docs/AUDIT_CHAIN.jsonl`), and confirm `node .agent/scripts/sealit-engine.mjs verify` exits `0` before opening a PR to `develop`.

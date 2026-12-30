@@ -14,7 +14,9 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 
 const EXPECTED_RUNTIME_FILES = [
   '.agent/scripts/sealit-engine.mjs',
+  '.agent/scripts/lib/adopt.mjs',
   '.agent/scripts/lib/arch.mjs',
+  '.agent/scripts/lib/cli-format.mjs',
   '.agent/scripts/lib/config.mjs',
   '.agent/scripts/lib/drift.mjs',
   '.agent/scripts/lib/git.mjs',
@@ -27,6 +29,7 @@ const EXPECTED_RUNTIME_FILES = [
   '.agent/scripts/lib/parsers.mjs',
   '.agent/scripts/lib/receipt.mjs',
   '.agent/scripts/lib/session.mjs',
+  '.agent/scripts/lib/signing.mjs',
   '.agent/scripts/lib/stack.mjs',
   '.agent/scripts/lib/workflow.mjs'
 ];
@@ -42,7 +45,7 @@ function walkJsFiles(dir, base = dir) {
 }
 
 describe('sealit v0.1.0 Structural & Governance Invariants', () => {
-  it('Invariant 1: Exact 16-file runtime kernel, every file <= 850 LOC, and 0 Archlens ring or cycle violations', () => {
+  it('Invariant 1: Exact 19-file runtime kernel, every file <= 850 LOC, and 0 Archlens ring or cycle violations', () => {
     const actualFiles = walkJsFiles(path.join(REPO_ROOT, '.agent/scripts'), REPO_ROOT);
     assert.deepEqual(actualFiles, [...EXPECTED_RUNTIME_FILES].sort());
     assert.equal(fs.existsSync(path.join(REPO_ROOT, '.agent/scripts/workbench-assets')), false);
@@ -60,7 +63,7 @@ describe('sealit v0.1.0 Structural & Governance Invariants', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
     assert.equal(pkg.name, '@sealit/cli');
     assert.equal(pkg.publishConfig?.access, 'public');
-    assert.equal(pkg.version, '0.1.1');
+    assert.equal(pkg.version, '0.2.0');
     assert.equal(pkg.homepage, 'https://sealit.dev');
     assert.equal(readPackageVersion('/nonexistent/sealit-missing/scripts'), pkg.version);
     assert.equal(pkg.engines?.node, '>=22.0.0');
@@ -92,7 +95,7 @@ describe('sealit v0.1.0 Structural & Governance Invariants', () => {
 
     const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.claude-plugin/plugin.json'), 'utf8'));
     assert.equal(pluginJson.name, 'sealit');
-    assert.equal(pluginJson.version, '0.1.1');
+    assert.equal(pluginJson.version, '0.2.0');
     assert.deepEqual(pluginJson.skills, CANONICAL_SKILLS.map((s) => `./.agent/skills/${s}`));
     for (const s of CANONICAL_SKILLS) {
       assert.equal(fs.existsSync(path.join(REPO_ROOT, `.agent/skills/${s}/agents/openai.yaml`)), true, `Missing openai.yaml for ${s}`);
@@ -197,6 +200,8 @@ describe('sealit v0.1.0 Structural & Governance Invariants', () => {
     assert.ok(beforePublish.indexOf('Pre-Install Receipt & Ledger Verification') > -1 && beforePublish.indexOf('Pre-Install Receipt & Ledger Verification') < beforePublish.indexOf('Install Dependencies'));
     assert.ok(beforePublish.indexOf('Restore Stryker Incremental Cache') > beforePublish.indexOf('Install Dependencies'));
     assert.ok(beforePublish.indexOf('Restore Stryker Incremental Cache') < beforePublish.indexOf('Verify Quality Gate'));
+    assert.match(beforePublish, /Verify Develop Push Gate Status/);
+    assert.match(beforePublish, /sealit-engine\.mjs test/);
 
     assert.match(publishJob, /needs: release/);
     assert.match(publishJob, /if:\s*needs\.release\.outputs\.npm_published == 'false' && needs\.release\.outputs\.is_private == 'false'/);
