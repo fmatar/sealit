@@ -29,7 +29,7 @@ User-facing text (CLI output, skills, README, sealit.dev) uses the plain name. T
 | Canonical term | Plain name |
 | :--- | :--- |
 | Stage 7 Gate Receipt | merge receipt |
-| `INV-01` … `INV-04` | the four rules: protected branches, one gate, approved decisions, no shell |
+| `INV-01` … `INV-04` | the four rules: protected branches, session and one gate, approved decisions, no shell |
 | `CAP-01` … `CAP-06` | feature specs, named by what they do |
 | Concentric Ring | layer rule |
 | `EPOCH_CHECKPOINT` / frozen ledger | archived history |

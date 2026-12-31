@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "id": "20261231T185257305Z-adr-approved-db61d601",
+  "timestamp": "2026-12-31T18:52:57.305Z",
+  "event": "ADR_APPROVED",
+  "metadata": {
+    "id": "ADR-20261231-c98050",
+    "status": "accepted",
+    "reviewer": "@fmatar",
+    "decisionAlg": "SSHSIG",
+    "reason": "Approved adoption ladder (corrected invariant-to-level mapping, fail-closed level changes, no proof below Level 3)",
+    "file": "docs/adr/ADR-20261231-c98050-adoption-ladder-lead-with-sealit-check-and-make-.md"
+  },
+  "recordHash": "ad8e99dc2e77769f5f6e9cac51b721668f8e3d4af25d25ef17e7c59cbe3b9f14"
+}
