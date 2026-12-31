@@ -1,7 +1,7 @@
 # Sealit Roadmap: OSS → Team → Enterprise
 
 - **Status**: Direction, not commitments. This is not a spec.
-- **Last updated**: 2026-12-25 (baseline: v0.1.1)
+- **Last updated**: 2026-12-31 (baseline: v0.2.1)
 
 > [!IMPORTANT]
 > Most items in these plans change `PRODUCT.md`, `docs/specs/*`, CI workflows, branch protection defaults, or the receipt format. Under **INV-03**, each one needs an accepted ADR before implementation. These documents frame the decisions; they don't make them.
@@ -18,6 +18,7 @@
 | Plan | Who | Core job | Status |
 | :--- | :--- | :--- | :--- |
 | [OSS](./01-oss.md) | A solo developer working with AI agents; open-source maintainers | Parallel agents without conflicts, human approvals an agent can't fake, measurable adoption | **Active** |
+| [Adoption ladder](./04-adoption-ladder.md) | Anyone evaluating Sealit | Prove value on the first PR, then opt into stronger guarantees one level at a time | **Active** |
 | [Team](./02-team.md) | 5–50 engineers sharing repos | Real two-person review, merge queues, teammate onboarding and signer lifecycle | Starts at Gate A |
 | [Enterprise](./03-enterprise.md) | 50+ engineers, many repos, auditors | Org-wide policy, scoped and revocable authority, exportable evidence | Starts at Gate B |
 
