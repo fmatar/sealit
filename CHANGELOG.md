@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **SkillSpector Supply-Chain Remediation (`package.json`, `.skillspector-baseline.yaml`, `ADR-20261231-52d9c4`)**: Pinned `@stryker-mutator/core` and `@stryker-mutator/tap-runner` to exact `10.3.0`, resolving the dev-only `semver@7.7.4` ReDoS advisory (`CVE-2026-137201`) and the `tap-runner` caret range; added a curated, version-scoped SkillSpector baseline for the residual dev-only `glob@13.0.7` / `minimatch@10.2.6` advisories (blocked on Stryker's declared ranges) and the intentionally unpinned `@sealit/cli` standalone init/doctor fallback in `sealit/SKILL.md`. Runtime dependencies remain empty.
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

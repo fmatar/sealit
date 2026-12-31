@@ -1,0 +1,21 @@
+# SkillSpector baseline: accepted findings, suppressed on future scans.
+# Usage (baselines are per-skill; --recursive does not accept --baseline):
+#   for s in .agent/skills/*/; do skillspector scan "$s" --no-llm --baseline .skillspector-baseline.yaml --fail-on-findings; done
+# Rules are scoped to rule id + path + exact name==version so they stop matching when versions change.
+# Rationale and reversal criteria: docs/adr/ADR-20261231-52d9c4-upgrade-stryker-to-10-3-0-and-baseline-residual-.md
+version: 2
+scanner_version: 2.14.0
+rules:
+  - id: "SC4"
+    path: "*package-lock.json"
+    message: "*glob==13.0.7*"
+    reason: "Dev-only transitive of @stryker-mutator/tap-runner 10.3.0 (requires glob ~13.0.0); only repo-owned patterns reach it. Drop when Stryker accepts glob>=15.0.14."
+  - id: "SC4"
+    path: "*package-lock.json"
+    message: "*minimatch==10.2.6*"
+    reason: "Dev-only transitive of @stryker-mutator/core 10.3.0 (requires minimatch ~10.2.4); only repo-owned patterns reach it. Drop when Stryker accepts minimatch>=11.0.8."
+  - id: "RP1"
+    path: "*SKILL.md"
+    message: "*@sealit/cli*"
+    reason: "Standalone init/doctor fallback intentionally tracks the latest first-party @sealit/cli release; allowlisted by sealit skill-audit."
+fingerprints: []
