@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-31
+
+### Changed
+- **Lockfile-Hashed Stryker CI Cache Keys & Docs Release Dispatch (`workflow.mjs`, `sealit-quality-gate.yml`, `release.yml`, `ADR-20261231-52d9c4`)**: Added lockfile digest keying (`hashFiles('package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock*')`) to generated and repository Stryker incremental CI cache steps (with `workflowNeedsUpgrade` detection) so mutator upgrades invalidate stale caches automatically, and added an isolated `sync-docs` job in `release.yml` to dispatch `sealit-release` rebuild events to `fmatar/sealit.dev`.
+- **Dogfood Per-Record Audit Store Migration (`docs/audit/records/`, `docs/audit-archive/`, `ADR-20261231-52d9c4`)**: Migrated `fmatar/sealit` from legacy `docs/AUDIT_CHAIN.jsonl` to conflict-free per-record `docs/audit/records/YYYY/MM/*.json` storage via `sealit audit migrate --write`, freezing historical JSONL records behind an immutable `EPOCH_CHECKPOINT`.
+
+### Security
+- **SkillSpector Supply-Chain Remediation & `tap-runner` Removal (`package.json`, `stryker.config.json`, `.skillspector-baseline.yaml`, `ADR-20261231-52d9c4`)**: Upgraded `@stryker-mutator/core` to exact `10.3.0` (resolving dev-only `semver@7.7.4` `CVE-2026-137201`) and exported the `tap` options schema directly from `tests/helpers/stryker-node-runner.mjs` so `@stryker-mutator/tap-runner` and transitive `glob@13.0.7` (`CVE-2026-162270`, `CVE-2026-137196`, `CVE-2026-162268`) are removed completely; added a curated, exact-advisory-scoped `.skillspector-baseline.yaml` for the residual dev-only `minimatch@10.2.6` advisories and the intentionally unpinned `@sealit/cli` standalone init/doctor fallback in `sealit/SKILL.md`. Runtime dependencies remain empty.
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

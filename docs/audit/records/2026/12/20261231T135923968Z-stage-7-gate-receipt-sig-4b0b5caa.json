@@ -1,0 +1,113 @@
+{
+  "version": "0.2.0",
+  "id": "20261231T135923968Z-stage-7-gate-receipt-sig-4b0b5caa",
+  "timestamp": "2026-12-31T13:59:23.968Z",
+  "event": "STAGE_7_GATE_RECEIPT_SIGNED",
+  "metadata": {
+    "receiptId": "GATE-RECEIPT-L-34-d009bf38",
+    "version": "0.2.0",
+    "issueId": "L-34",
+    "branch": "fix/L-34-skillspector-supply-chain-remediation",
+    "baseBranch": "develop",
+    "baseSha": "5538fc44279f565e69917ce9cef1e8d302234942",
+    "headSha": "d009bf38ca682d91697ddf8d70a8ec32297967ee",
+    "treeSha": "901f7b46c87e17664c6d3150a6e1638a6b9f240d316b2cb3509710433428472a",
+    "treeDelta": [
+      {
+        "path": ".agent/scripts/lib/workflow.mjs",
+        "meta": "100644 blob 34b5981924d421aa8397a9ee0c321ffe5897e921"
+      },
+      {
+        "path": ".agent/scripts/sealit-engine.mjs",
+        "meta": "100755 blob ddecc67e355c47a8393d8bc42b87ea5f3206359f"
+      },
+      {
+        "path": ".claude-plugin/plugin.json",
+        "meta": "100644 blob f6e4df15e77bf40df3d7648f2b2d5b225141049c"
+      },
+      {
+        "path": ".github/workflows/release.yml",
+        "meta": "100644 blob e1891ee81616ce9a923f73f492b348087a97998a"
+      },
+      {
+        "path": ".github/workflows/sealit-quality-gate.yml",
+        "meta": "100644 blob 73b72392f65c2675333a8c6d41a11a3c3ee39834"
+      },
+      {
+        "path": ".skillspector-baseline.yaml",
+        "meta": "100644 blob 56a671e804dec4538cf1c29b40e2821c8ee04e94"
+      },
+      {
+        "path": "CHANGELOG.md",
+        "meta": "100644 blob 55222bfd2ff1ed738d308f362bde2ef9ab5264f4"
+      },
+      {
+        "path": "CONTRIBUTING.md",
+        "meta": "100644 blob f65704b50ca3345cacf429337c56a810a372d02c"
+      },
+      {
+        "path": "PRODUCT.md",
+        "meta": "100644 blob 4385fa89318dac0973b595e8aac5d0664ee97bc1"
+      },
+      {
+        "path": "docs/adr/ADR-20261231-52d9c4-upgrade-stryker-to-10-3-0-and-baseline-residual-.md",
+        "meta": "100644 blob 5d05a96d7aaa5790f0b50493cf963de130db9659"
+      },
+      {
+        "path": "docs/audit-archive/AUDIT_CHAIN-20261231-135038-166194cc.jsonl",
+        "meta": "100644 blob f066b391e8b52d7e5dc636cf1726a7b79f2f867b"
+      },
+      {
+        "path": "package-lock.json",
+        "meta": "100644 blob 14c19d9802564256954cbabbfd21b8c7c55f3431"
+      },
+      {
+        "path": "package.json",
+        "meta": "100644 blob b907c68c64226cbdc5a572092ef7f0aed7307033"
+      },
+      {
+        "path": "stryker.config.json",
+        "meta": "100644 blob 56774eee73474f2a9175dad9b89bf693f6f4f1f7"
+      },
+      {
+        "path": "tests/helpers/stryker-node-runner.mjs",
+        "meta": "100644 blob 57af206f667f96e89f2ccecc77932e45612ed1bd"
+      },
+      {
+        "path": "tests/unit/cli.test.mjs",
+        "meta": "100644 blob 5915529fc60a528b1cfb112e84ea5acaf2e96fcf"
+      },
+      {
+        "path": "tests/unit/structural-invariants.test.mjs",
+        "meta": "100644 blob b6d27a7ac9a5f73f3c645a98db8bf5457addc487"
+      },
+      {
+        "path": "tests/unit/stryker-runner.test.mjs",
+        "meta": "100644 blob 0b1b01f5d4af256f5761c0a98222519ce47bb251"
+      },
+      {
+        "path": "tests/unit/workflow.test.mjs",
+        "meta": "100644 blob 156dbc4a29f476548e1525d1be1e979865c5ae01"
+      }
+    ],
+    "mode": "code",
+    "specHash": "30bd549cd9198d36a6714d4f2c0d19dd155a8948aeaa90849cce5a5e0c276022",
+    "adrHashes": "26712895d36f7e2215dfdb23704b13d59ec12bf06efa87512d6aad55617f1204",
+    "diffCoveragePct": 100,
+    "mutationPct": 100,
+    "mutationStatus": "measured",
+    "peerReviewApproved": true,
+    "reviewer": "@fmatar",
+    "driftPassed": true,
+    "driftCheckPassed": true,
+    "archPassed": true,
+    "issuedAt": "2026-12-31T13:59:23.948Z",
+    "signature": {
+      "alg": "SSHSIG",
+      "principal": "@fmatar",
+      "keyId": "e5d5d6bb23fb7629",
+      "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgyyXx95o83eq97E6nDnQ3B/DZ+o\nYpeaoh5OVpAjhp31UAAAAOc2VhbGl0LXJlY2VpcHQAAAAAAAAABnNoYTUxMgAAAFMAAAAL\nc3NoLWVkMjU1MTkAAABAOvT9eg6FWwQMskyLQwQzSNzhHFUlRwm8V6iQ8l6K7WwDi6X/vg\n/TkMiYSLvsKmp+Ctbwq3Cdy4dB+L1Ug4FBDw==\n-----END SSH SIGNATURE-----"
+    }
+  },
+  "recordHash": "559331dea8d2fe52420b9fe6cbe66b09fe58b37286cc14ee35dfea5dddbf9106"
+}

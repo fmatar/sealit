@@ -4,7 +4,7 @@ This repository dogfoods its own zero-dependency verification kernel (`.agent/sc
 
 ## Local Setup & Verification
 
-Requires **Node.js >= 22.0.0** and **Git >= 2.38**:
+Requires **Node.js >= 22.0.0** and **Git >= 2.38** (the mutation-testing dev toolchain, Stryker 10 / Babel 8, needs Node `^22.18.0 || >=24.11.0`):
 
 ```bash
 git clone https://github.com/fmatar/sealit.git

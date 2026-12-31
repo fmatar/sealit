@@ -186,6 +186,7 @@ export function buildQualityGateWorkflow({
 `
     : '';
   const installSteps = buildPolyglotInstallSteps(detectedLangs, repoRoot);
+  const lockHashExpr = "${{ hashFiles('package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock*') || 'nolock' }}";
   const strykerRestoreStep = useStrykerCache
     ? `\n\n      - name: Clean Untrusted Stryker Cache
         run: rm -rf reports/stryker*-incremental.json
@@ -194,11 +195,11 @@ export function buildQualityGateWorkflow({
         uses: ${PINNED_GITHUB_ACTIONS.cacheRestore}
         with:
           path: reports/stryker*-incremental.json
-          key: sealit-stryker-\${{ runner.os }}-\${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}-\${{ github.sha }}
+          key: sealit-stryker-\${{ runner.os }}-${lockHashExpr}-\${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}-\${{ github.sha }}
           restore-keys: |
-            sealit-stryker-\${{ runner.os }}-\${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}-
-            sealit-stryker-\${{ runner.os }}-develop-
-            sealit-stryker-\${{ runner.os }}-${primaryBranch}-`
+            sealit-stryker-\${{ runner.os }}-${lockHashExpr}-\${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}-
+            sealit-stryker-\${{ runner.os }}-${lockHashExpr}-develop-
+            sealit-stryker-\${{ runner.os }}-${lockHashExpr}-${primaryBranch}-`
     : '';
   const strykerSaveStep = useStrykerCache
     ? `\n\n      - name: Save Stryker Incremental Cache
@@ -206,7 +207,7 @@ export function buildQualityGateWorkflow({
         uses: ${PINNED_GITHUB_ACTIONS.cacheSave}
         with:
           path: reports/stryker*-incremental.json
-          key: sealit-stryker-\${{ runner.os }}-\${{ github.ref_name }}-\${{ github.sha }}`
+          key: sealit-stryker-\${{ runner.os }}-${lockHashExpr}-\${{ github.ref_name }}-\${{ github.sha }}`
     : '';
   const gateStep = ownerRepo
     ? `      - name: Verify Universal Quality Gate & Hash-Chain Audit Ledger
@@ -374,6 +375,7 @@ function isLegacySealitWorkflow(raw = '', repoRoot = null) {
     SEALIT_UNPINNED_STEP_RE.test(raw) ||
     raw.includes('Verify Env-Isolated Test Suite') ||
     raw.includes('sealit-trusted-verifier') ||
+    (raw.includes('Restore Stryker Incremental Cache') && !raw.includes("hashFiles('package-lock.json'")) ||
     installBeforeVerify ||
     Boolean(consumerMissingTrustedGate)
   );
