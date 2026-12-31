@@ -1,21 +1,23 @@
 # SkillSpector baseline: accepted findings, suppressed on future scans.
 # Usage (baselines are per-skill; --recursive does not accept --baseline):
 #   for s in .agent/skills/*/; do skillspector scan "$s" --no-llm --baseline .skillspector-baseline.yaml --fail-on-findings; done
-# Rules are scoped to rule id + path + exact name==version so they stop matching when versions change.
+# Each message glob pins the exact finding text (SC4: package==version plus the full advisory list and count),
+# so a new advisory, version, or package resurfaces instead of being silently suppressed.
 # Rationale and reversal criteria: docs/adr/ADR-20261231-52d9c4-upgrade-stryker-to-10-3-0-and-baseline-residual-.md
 version: 2
 scanner_version: 2.14.0
 rules:
   - id: "SC4"
-    path: "*package-lock.json"
-    message: "*glob==13.0.7*"
+    path: "package-lock.json"
+    message: "Known Vulnerable Dependency: glob==13.0.7 — 3 advisory(ies): CVE-2026-162270 (*); CVE-2026-137196 (*); CVE-2026-162268 (*)"
     reason: "Dev-only transitive of @stryker-mutator/tap-runner 10.3.0 (requires glob ~13.0.0); only repo-owned patterns reach it. Drop when Stryker accepts glob>=15.0.14."
   - id: "SC4"
-    path: "*package-lock.json"
-    message: "*minimatch==10.2.6*"
+    path: "package-lock.json"
+    message: "Known Vulnerable Dependency: minimatch==10.2.6 — 2 advisory(ies): CVE-2026-140006 (*); CVE-2026-118764 (*)"
     reason: "Dev-only transitive of @stryker-mutator/core 10.3.0 (requires minimatch ~10.2.4); only repo-owned patterns reach it. Drop when Stryker accepts minimatch>=11.0.8."
   - id: "RP1"
+    # Per-skill scans report a bare SKILL.md path, so the path cannot name sealit/; the exact message keeps it narrow.
     path: "*SKILL.md"
-    message: "*@sealit/cli*"
-    reason: "Standalone init/doctor fallback intentionally tracks the latest first-party @sealit/cli release; allowlisted by sealit skill-audit."
+    message: "npx --yes @sealit/cli"
+    reason: "Standalone init/doctor fallback in sealit/SKILL.md intentionally tracks the latest first-party @sealit/cli release; allowlisted by sealit skill-audit (ALLOWED_NPX_SPECS)."
 fingerprints: []
