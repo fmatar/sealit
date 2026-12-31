@@ -2,7 +2,7 @@
   "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
   "packageManager": "npm",
   "testRunner": "sealit-node",
-  "plugins": ["@stryker-mutator/tap-runner", "./tests/helpers/stryker-node-runner.mjs"],
+  "plugins": ["./tests/helpers/stryker-node-runner.mjs"],
   "coverageAnalysis": "perTest",
   "disableTypeChecks": false,
   "mutator": {

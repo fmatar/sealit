@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "id": "20261231T135124591Z-adr-approved-56afe456",
+  "timestamp": "2026-12-31T13:51:24.591Z",
+  "event": "ADR_APPROVED",
+  "metadata": {
+    "id": "ADR-20261231-52d9c4",
+    "status": "accepted",
+    "reviewer": "@fmatar",
+    "decisionAlg": "SSHSIG",
+    "reason": "Approved v0.2.1 supply-chain remediation, lockfile-hashed Stryker CI cache, docs release dispatch, and per-record audit migration",
+    "file": "docs/adr/ADR-20261231-52d9c4-upgrade-stryker-to-10-3-0-and-baseline-residual-.md"
+  },
+  "recordHash": "12a17b24cb6b061d49789d34ab13d7975dd6c9f24fbf6c543aeb3014a7adf65f"
+}

@@ -63,7 +63,7 @@ describe('sealit v0.1.0 Structural & Governance Invariants', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
     assert.equal(pkg.name, '@sealit/cli');
     assert.equal(pkg.publishConfig?.access, 'public');
-    assert.equal(pkg.version, '0.2.0');
+    assert.equal(pkg.version, '0.2.1');
     assert.equal(pkg.homepage, 'https://sealit.dev');
     assert.equal(readPackageVersion('/nonexistent/sealit-missing/scripts'), pkg.version);
     assert.equal(pkg.engines?.node, '>=22.0.0');
@@ -95,7 +95,7 @@ describe('sealit v0.1.0 Structural & Governance Invariants', () => {
 
     const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.claude-plugin/plugin.json'), 'utf8'));
     assert.equal(pluginJson.name, 'sealit');
-    assert.equal(pluginJson.version, '0.2.0');
+    assert.equal(pluginJson.version, '0.2.1');
     assert.deepEqual(pluginJson.skills, CANONICAL_SKILLS.map((s) => `./.agent/skills/${s}`));
     for (const s of CANONICAL_SKILLS) {
       assert.equal(fs.existsSync(path.join(REPO_ROOT, `.agent/skills/${s}/agents/openai.yaml`)), true, `Missing openai.yaml for ${s}`);
@@ -213,7 +213,10 @@ describe('sealit v0.1.0 Structural & Governance Invariants', () => {
     assert.match(publishJob, /package-manager-cache: false/);
     assert.match(publishJob, /node-version: "24"/);
     assert.match(publishJob, /11\.5\.1/);
+    assert.match(beforePublish, /hashFiles\('package-lock\.json'/);
     assert.match(publishJob, /npm publish --access public --provenance/);
+    assert.match(publishJob, /\n  sync-docs:/);
+    assert.match(publishJob, /event_type: 'sealit-release'/);
     assert.doesNotMatch(publishJob, /contents: write/);
     assert.doesNotMatch(publishJob, /registry-url:/);
     assert.doesNotMatch(rel, /NODE_AUTH_TOKEN|secrets\.NPM_TOKEN/);
@@ -241,6 +244,9 @@ describe('sealit v0.1.0 Structural & Governance Invariants', () => {
 
     const chain = verifyAuditChain(REPO_ROOT);
     assert.equal(chain.valid, true, chain.error);
-    assert.ok(chain.gateReceiptsCount >= 40);
+    assert.equal(chain.records[0]?.event, 'EPOCH_CHECKPOINT');
+    assert.equal(chain.records[0]?.metadata?.frozen, true);
+    const archivedReceipts = chain.records[0]?.metadata?.archivedGateReceiptsCount || 0;
+    assert.ok(chain.gateReceiptsCount + archivedReceipts >= 40);
   });
 });

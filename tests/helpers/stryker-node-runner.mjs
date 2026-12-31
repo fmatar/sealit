@@ -342,3 +342,16 @@ export const strykerPlugins = [
   declareClassPlugin(PluginKind.TestRunner, 'sealit-node', SdlcNodeTestRunner),
   declareClassPlugin(PluginKind.TestRunner, 'sdlc-node', SdlcNodeTestRunner)
 ];
+
+export const strykerValidationSchema = {
+  properties: {
+    tap: {
+      type: 'object',
+      properties: {
+        nodeArgs: { type: 'array', items: { type: 'string' } },
+        testFiles: { type: 'array', items: { type: 'string' } },
+        forceBail: { type: 'boolean' }
+      }
+    }
+  }
+};
