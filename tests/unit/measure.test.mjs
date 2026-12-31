@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createTempGitRepo, git } from '../helpers/test-harness.mjs';
+import { resolvePythonBin } from '../../.agent/scripts/lib/stack.mjs';
 import { readChangeSet, resolveRange } from '../../.agent/scripts/lib/git.mjs';
 import { formatMutantIdentity } from '../../.agent/scripts/lib/config.mjs';
 import { readActiveSession, writeActiveSession } from '../../.agent/scripts/lib/receipt.mjs';
@@ -1312,55 +1314,85 @@ describe('Ring 2: lib/measure.mjs', () => {
     assert.deepEqual(fixedJs.mutation.survived, []);
     assert.equal(fixedJs.mutation.score, 100);
 
-    // 2. Fresh zero-config Python repo (real python3 stdlib unittest + trace LCOV + built-in diff mutation)
-    const pyRepo = createTempGitRepo({ withDevelop: false, initialBranch: 'main' });
-    cleanups.push(pyRepo.cleanup);
-    fs.writeFileSync(path.join(pyRepo.dir, 'pyproject.toml'), '[project]\nname = "fresh-py"\nversion = "0.1.0"\n', 'utf8');
-    git(pyRepo.dir, 'add', 'pyproject.toml');
-    git(pyRepo.dir, 'commit', '-qm', 'chore: init python');
-    git(pyRepo.dir, 'checkout', '-q', '-b', 'feat/fake-py');
-    fs.writeFileSync(path.join(pyRepo.dir, 'discount.py'), 'def apply_discount(price):\n    if price >= 100:\n        return price - 20\n    return price\n', 'utf8');
-    fs.writeFileSync(
-      path.join(pyRepo.dir, 'test_discount.py'),
-      'import unittest\nfrom discount import apply_discount\nclass TestDiscount(unittest.TestCase):\n    def test_smoke_no_assert(self):\n        apply_discount(150)\n',
-      'utf8'
-    );
-    git(pyRepo.dir, 'add', 'discount.py', 'test_discount.py');
-    git(pyRepo.dir, 'commit', '-qm', 'feat: python fake test');
+    // 2. Fresh zero-config Python repo (real python3/python stdlib unittest + plain pytest-style def test_* + trace LCOV + built-in diff mutation)
+    if (resolvePythonBin()) {
+      const pyRepo = createTempGitRepo({ withDevelop: false, initialBranch: 'main' });
+      cleanups.push(pyRepo.cleanup);
+      fs.writeFileSync(path.join(pyRepo.dir, 'pyproject.toml'), '[project]\nname = "fresh-py"\nversion = "0.1.0"\n', 'utf8');
+      git(pyRepo.dir, 'add', 'pyproject.toml');
+      git(pyRepo.dir, 'commit', '-qm', 'chore: init python');
+      git(pyRepo.dir, 'checkout', '-q', '-b', 'feat/fake-py');
+      fs.writeFileSync(path.join(pyRepo.dir, 'discount.py'), 'def apply_discount(price):\n    if price >= 100:\n        return price - 20\n    return price\n', 'utf8');
+      fs.writeFileSync(
+        path.join(pyRepo.dir, 'test_discount.py'),
+        'import unittest\nfrom discount import apply_discount\nclass TestDiscount(unittest.TestCase):\n    def test_smoke_no_assert(self):\n        apply_discount(150)\n',
+        'utf8'
+      );
+      git(pyRepo.dir, 'add', 'discount.py', 'test_discount.py');
+      git(pyRepo.dir, 'commit', '-qm', 'feat: python fake test');
 
-    const fakePy = runCheck(pyRepo.dir, { maxMutants: 4 });
-    assert.equal(fakePy.verdict, 'fail');
-    assert.equal(fakePy.exitCode, 1);
-    assert.deepEqual(fakePy.coverage.uncovered, [{ file: 'discount.py', lines: [4] }]);
-    assert.ok(fakePy.mutation.survived.length >= 1, 'expected surviving mutant on assertion-free Python test');
-    assert.equal(git(pyRepo.dir, 'status', '--porcelain').stdout.trim(), '', 'Python runCheck must keep git status clean');
+      const fakePy = runCheck(pyRepo.dir, { maxMutants: 4 });
+      assert.equal(fakePy.verdict, 'fail');
+      assert.equal(fakePy.exitCode, 1);
+      assert.deepEqual(fakePy.coverage.uncovered, [{ file: 'discount.py', lines: [4] }]);
+      assert.ok(fakePy.mutation.survived.length >= 1, 'expected surviving mutant on assertion-free Python test');
+      assert.equal(git(pyRepo.dir, 'status', '--porcelain').stdout.trim(), '', 'Python runCheck must keep git status clean');
+
+      // Function-based pytest style (def test_*) without pytest-cov installed kills all mutants when real assertions exist
+      fs.unlinkSync(path.join(pyRepo.dir, 'test_discount.py'));
+      fs.writeFileSync(
+        path.join(pyRepo.dir, 'test_discount_fn.py'),
+        'from discount import apply_discount\n\ndef test_discount_branches():\n    assert apply_discount(150) == 130\n    assert apply_discount(100) == 80\n    assert apply_discount(50) == 50\n',
+        'utf8'
+      );
+      const passPyFn = runCheck(pyRepo.dir, { maxMutants: 10 });
+      assert.equal(passPyFn.verdict, 'pass', JSON.stringify(passPyFn));
+      assert.equal(passPyFn.exitCode, 0);
+      assert.deepEqual(passPyFn.mutation.survived, []);
+      assert.ok(passPyFn.mutation.measured >= 2);
+    }
+
+    // Re-entrancy guard & path-traversal coverageFile confinement
+    const prevDepth = process.env.SEALIT_CHECK_DEPTH;
+    process.env.SEALIT_CHECK_DEPTH = '2';
+    try {
+      const blocked = runCheck(jsRepo.dir);
+      assert.equal(blocked.exitCode, 0);
+      assert.equal(blocked.mutation.measured, 0);
+    } finally {
+      if (prevDepth === undefined) delete process.env.SEALIT_CHECK_DEPTH;
+      else process.env.SEALIT_CHECK_DEPTH = prevDepth;
+    }
 
     // 3. Fresh zero-config Go repo (real go test -coverprofile + built-in diff mutation)
-    const goRepo = createTempGitRepo({ withDevelop: false, initialBranch: 'main' });
-    cleanups.push(goRepo.cleanup);
-    fs.writeFileSync(path.join(goRepo.dir, 'go.mod'), 'module example.com/freshgo\n\ngo 1.22\n', 'utf8');
-    git(goRepo.dir, 'add', 'go.mod');
-    git(goRepo.dir, 'commit', '-qm', 'chore: init go');
-    git(goRepo.dir, 'checkout', '-q', '-b', 'feat/fake-go');
-    fs.writeFileSync(
-      path.join(goRepo.dir, 'quota.go'),
-      'package freshgo\n\nfunc Allowed(used int) bool {\n\tif used > 10 {\n\t\treturn false\n\t}\n\treturn true\n}\n',
-      'utf8'
-    );
-    fs.writeFileSync(
-      path.join(goRepo.dir, 'quota_test.go'),
-      'package freshgo\n\nimport "testing"\n\nfunc TestAllowedFake(t *testing.T) {\n\t_ = Allowed(20)\n}\n',
-      'utf8'
-    );
-    git(goRepo.dir, 'add', 'quota.go', 'quota_test.go');
-    git(goRepo.dir, 'commit', '-qm', 'feat: go fake test');
+    const hasGo = !spawnSync('go', ['version'], { shell: false, stdio: 'ignore' }).error;
+    if (hasGo) {
+      const goRepo = createTempGitRepo({ withDevelop: false, initialBranch: 'main' });
+      cleanups.push(goRepo.cleanup);
+      fs.writeFileSync(path.join(goRepo.dir, 'go.mod'), 'module example.com/freshgo\n\ngo 1.22\n', 'utf8');
+      git(goRepo.dir, 'add', 'go.mod');
+      git(goRepo.dir, 'commit', '-qm', 'chore: init go');
+      git(goRepo.dir, 'checkout', '-q', '-b', 'feat/fake-go');
+      fs.writeFileSync(
+        path.join(goRepo.dir, 'quota.go'),
+        'package freshgo\n\nfunc Allowed(used int) bool {\n\tif used > 10 {\n\t\treturn false\n\t}\n\treturn true\n}\n',
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(goRepo.dir, 'quota_test.go'),
+        'package freshgo\n\nimport "testing"\n\nfunc TestAllowedFake(t *testing.T) {\n\t_ = Allowed(20)\n}\n',
+        'utf8'
+      );
+      git(goRepo.dir, 'add', 'quota.go', 'quota_test.go');
+      git(goRepo.dir, 'commit', '-qm', 'feat: go fake test');
 
-    const fakeGo = runCheck(goRepo.dir, { maxMutants: 3 });
-    assert.equal(fakeGo.verdict, 'fail');
-    assert.equal(fakeGo.exitCode, 1);
-    assert.ok(fakeGo.coverage.uncovered.some((u) => u.file === 'quota.go'));
-    assert.ok(fakeGo.mutation.survived.length >= 1, 'expected surviving mutant on assertion-free Go test');
-    assert.equal(git(goRepo.dir, 'status', '--porcelain').stdout.trim(), '', 'Go runCheck must keep git status clean');
+      const fakeGo = runCheck(goRepo.dir, { maxMutants: 3 });
+      assert.equal(fakeGo.verdict, 'fail');
+      assert.equal(fakeGo.exitCode, 1);
+      assert.ok(fakeGo.coverage.uncovered.some((u) => u.file === 'quota.go'));
+      assert.ok(fakeGo.mutation.survived.length >= 1, 'expected surviving mutant on assertion-free Go test');
+      assert.equal(git(goRepo.dir, 'status', '--porcelain').stdout.trim(), '', 'Go runCheck must keep git status clean');
+    }
 
     // 4. Configured mutation command (sampling beyond maxMutants), --mutation on without runner, and failing baseline tests
     const genRepo = createTempGitRepo({ withDevelop: false, initialBranch: 'main' });

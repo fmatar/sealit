@@ -122,14 +122,19 @@ const MUTATOR_PHRASES = {
   NumericLiteral: 'the numeric value'
 };
 
-function explainSurvivingMutant(m) {
-  const what = MUTATOR_PHRASES[m.mutator] || `\`${m.mutator || 'expression'}\``;
-  const verb = m.mutator === 'ConditionalExpression' ? 'replacing' : 'changing';
-  const prep = m.mutator === 'ConditionalExpression' ? 'with' : 'to';
-  return `\`${m.file}:${m.line}\`: ${verb} ${what} ${prep} \`${m.replacement}\` didn't fail any test — the test runs this line but never checks its effect.`;
+function sanitizeCodeSpan(raw) {
+  const collapsed = String(raw ?? '').replace(/[\r\n]+/g, ' ').trim();
+  return collapsed.includes('`') ? `\`\` ${collapsed.replace(/``/g, '` `')} \`\`` : `\`${collapsed}\``;
 }
 
-export function formatCheckResult(check = {}, format = 'text') {
+function explainSurvivingMutant(m) {
+  const what = MUTATOR_PHRASES[m.mutator] || sanitizeCodeSpan(m.mutator || 'expression');
+  const verb = m.mutator === 'ConditionalExpression' ? 'replacing' : 'changing';
+  const prep = m.mutator === 'ConditionalExpression' ? 'with' : 'to';
+  return `${sanitizeCodeSpan(`${m.file}:${m.line}`)}: ${verb} ${what} ${prep} ${sanitizeCodeSpan(m.replacement)} didn't fail any test — the test runs this line but never checks its effect.`;
+}
+
+export function formatCheckResult(check = {}, format = 'text', { passed = null } = {}) {
   const payload = {
     base: check.base || 'HEAD',
     head: check.head || 'HEAD',
@@ -162,18 +167,20 @@ export function formatCheckResult(check = {}, format = 'text') {
       lines.push(`**Sealit check passed (${covStr} changed-line coverage, 0 changed-line mutants).**`);
     }
     if (uncov.length > 0) {
-      for (const u of uncov) lines.push(`- Uncovered changed lines in \`${u.file}\`: ${u.lines.join(', ')}`);
+      for (const u of uncov) lines.push(`- Uncovered changed lines in ${sanitizeCodeSpan(u.file)}: ${u.lines.join(', ')}`);
     }
     if (payload.mutation.budgetExhausted) {
       lines.push(`> Note: stopped after ${measured} mutant(s) due to time or mutant budget (partial result).`);
     }
-    lines.push('', `Coverage: ${covStr} · Mutation: ${mutStr} · Range: \`${payload.base}..${String(payload.head).slice(0, 8)}\``);
+    lines.push('', `Coverage: ${covStr} · Mutation: ${mutStr} · Range: ${sanitizeCodeSpan(`${payload.base}..${String(payload.head).slice(0, 8)}`)}`);
     return lines.join('\n');
   }
 
   const headLine = payload.verdict === 'pass'
     ? 'Sealit check: PASS'
-    : `Sealit check: FAIL (${payload.reasons.join('; ') || 'failed'})`;
+    : passed === true
+      ? `Sealit check: PASS (advisory findings: ${payload.reasons.join('; ') || 'see below'})`
+      : `Sealit check: FAIL (${payload.reasons.join('; ') || 'failed'})`;
   const out = [
     headLine,
     `  Coverage : ${covStr}${uncov.length ? ` (uncovered: ${uncov.map((u) => `${u.file}:${u.lines.join(',')}`).join('; ')})` : ''}`,
@@ -192,7 +199,7 @@ export function formatCLIResult(cmd, res = {}) {
 
   switch (res.command || cmd) {
     case 'check':
-      return formatCheckResult(res.check || res, res.format || 'text');
+      return formatCheckResult(res.check || res, res.format || 'text', { passed: typeof res.success === 'boolean' ? res.success : null });
     case 'init':
     case 'install':
       if (res.init?.errors?.length) return `Init failed: ${res.init.errors.join('; ')}`;

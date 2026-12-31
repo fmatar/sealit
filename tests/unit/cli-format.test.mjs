@@ -150,10 +150,19 @@ describe('Ring 3: lib/cli-format.mjs', () => {
     assert.match(asMd, /src\/billing\.ts.*44, 45/);
     assert.match(asMd, /partial result/i);
 
-    const asTxt = formatCLIResult('check', { command: 'check', format: 'text', check: sampleFail });
+    const asTxt = formatCLIResult('check', { command: 'check', format: 'text', success: false, check: sampleFail });
     assert.match(asTxt, /Sealit check: FAIL/);
     assert.match(asTxt, /src\/billing\.ts:52/);
     assert.match(asTxt, /partial/);
+
+    const asAdvisoryTxt = formatCLIResult('check', { command: 'check', format: 'text', success: true, check: sampleFail });
+    assert.match(asAdvisoryTxt, /Sealit check: PASS \(advisory findings:/);
+
+    const backtickMd = formatCheckResult({
+      ...sampleFail,
+      mutation: { ...sampleFail.mutation, survived: [{ file: 'src/tpl.ts', line: 9, mutator: 'EqualityOperator', replacement: '`a`\nb' }] }
+    }, 'markdown');
+    assert.match(backtickMd, /`` `a` b ``/);
 
     const samplePass = {
       base: 'main',

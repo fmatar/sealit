@@ -9,7 +9,7 @@ import {
 } from './git.mjs';
 import { resolveWindowsNodeBin } from './io.mjs';
 import {
-  PYTHON_STDLIB_LCOV_SCRIPT, cloneCheckWorkspace, extractAddedLineNumbers, generateLineMutants, normalizeZeroConfigNodeCmd
+  PYTHON_STDLIB_LCOV_SCRIPT, cloneCheckWorkspace, extractAddedLineNumbers, generateLineMutants, isNestedCheckBlocked, normalizeZeroConfigNodeCmd, resolvePythonBin
 } from './stack.mjs';
 import {
   isEngineOwnerRepo, isVendoredEnginePath, loadConfig, loadEffectivePolicy, matchesMutatePatterns, validateConfigFile
@@ -694,10 +694,10 @@ export function resolveAffectedTests(repoRoot = '.', { baseBranch = null } = {})
   return [...tests].sort();
 }
 
-function execCheckCmd(cmdSpec, cwd, timeoutMs, verbose = false) {
+function execCheckCmd(cmdSpec, cwd, timeoutMs, verbose = false, workspaceRoot = cwd) {
   const parsed = parseCommandArgv(cmdSpec);
   const resolved = resolveWindowsNodeBin(parsed.file, parsed.args, cwd);
-  const env = { ...process.env };
+  const env = { ...process.env, SEALIT_CHECK_WORKSPACE: workspaceRoot, SEALIT_CHECK_DEPTH: String((Number(process.env.SEALIT_CHECK_DEPTH) || 0) + 1) };
   for (const k of ['NODE_TEST_CONTEXT', 'NODE_OPTIONS', 'NODE_V8_COVERAGE']) delete env[k];
   const res = spawnSync(resolved.file, resolved.args, { cwd, env, timeout: Math.max(1, Math.floor(timeoutMs)), maxBuffer: 32 * 1024 * 1024, encoding: 'utf8', stdio: verbose ? 'inherit' : 'pipe' });
   return { ok: !res.error && res.status === 0, timedOut: res.error?.code === 'ETIMEDOUT' || Boolean(res.signal), status: res.status };
@@ -711,7 +711,7 @@ export function runCheck(repoRoot = '.', { baseBranch = null, mutation = 'auto',
   const baseLabel = baseBranch || (hasOriginBase ? `origin/${range.effectiveBase}` : range.effectiveBase);
   const headLabel = range.headSha || 'HEAD';
   const keepEngine = isEngineOwnerRepo({ repoRoot: absRepo, baseSha: cs.baseSha ?? EMPTY_TREE_SHA });
-  const changedSources = cs.entries.filter((e) => e.status !== 'D' && e.newMode !== '160000' && isTrackableSourceFile(e.path) && (keepEngine || !isVendoredEnginePath(e.path))).map((e) => e.path);
+  const changedSources = isNestedCheckBlocked(absRepo) ? [] : cs.entries.filter((e) => e.status !== 'D' && e.newMode !== '160000' && e.newMode !== '120000' && isTrackableSourceFile(e.path) && (keepEngine || !isVendoredEnginePath(e.path))).map((e) => e.path);
 
   if (changedSources.length === 0) {
     return { passed: true, exitCode: 0, base: baseLabel, head: headLabel, coverage: { pct: 100, uncovered: [] }, mutation: { score: null, measured: 0, survived: [], budgetExhausted: false }, verdict: 'pass', reasons: [] };
@@ -726,7 +726,7 @@ export function runCheck(repoRoot = '.', { baseBranch = null, mutation = 'auto',
   const tmpRepo = cloneCheckWorkspace(absRepo);
 
   try {
-    for (const rawMod of cfgLoaded.config.modules) {
+    for (const rawMod of cfgLoaded.config?.modules || []) {
       const modPrefix = rawMod.path && rawMod.path !== '.' ? rawMod.path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '') : '';
       const modSources = changedSources.filter((f) => (!modPrefix ? true : f === modPrefix || f.startsWith(`${modPrefix}/`)));
       if (modSources.length === 0) continue;
@@ -740,13 +740,14 @@ export function runCheck(repoRoot = '.', { baseBranch = null, mutation = 'auto',
 
       if (mod.commands?.coverage && remMs() > 0) {
         if (onProgress) onProgress(`[check] Measuring changed-line coverage (${mod.name})...`);
-        if (mod.commands.coverageFile) fs.mkdirSync(path.dirname(path.resolve(tmpModCwd, mod.commands.coverageFile)), { recursive: true });
-        let covRun = execCheckCmd(mod.commands.coverage, tmpModCwd, remMs(), verbose);
-        if (!covRun.ok && !covRun.timedOut && !cfgLoaded.exists && mod.language === 'python') {
+        if (mod.commands.coverageFile) fs.mkdirSync(path.dirname(resolveInsideRepo(tmpModCwd, mod.commands.coverageFile)), { recursive: true });
+        let covRun = execCheckCmd(mod.commands.coverage, tmpModCwd, remMs(), verbose, tmpRepo);
+        const pyBin = !covRun.ok && !covRun.timedOut && !cfgLoaded.exists && mod.language === 'python' ? resolvePythonBin() : null;
+        if (pyBin) {
           fs.writeFileSync(path.join(tmpModCwd, '.sealit-pycov.py'), PYTHON_STDLIB_LCOV_SCRIPT, 'utf8');
           mod.commands.coverageFile = 'coverage/lcov.info';
-          mod.commands.test = ['python3', '-m', 'unittest', 'discover'];
-          covRun = execCheckCmd(['python3', '.sealit-pycov.py'], tmpModCwd, remMs(), verbose);
+          mod.commands.test = [pyBin.file, ...pyBin.prefixArgs, '.sealit-pycov.py', '--test-only'];
+          covRun = execCheckCmd([pyBin.file, ...pyBin.prefixArgs, '.sealit-pycov.py'], tmpModCwd, remMs(), verbose, tmpRepo);
         }
         if (covRun.timedOut) budgetExhausted = true;
         else if (!covRun.ok) { testsFailed = true; break; }
@@ -766,7 +767,7 @@ export function runCheck(repoRoot = '.', { baseBranch = null, mutation = 'auto',
         if (onProgress) onProgress(`[check] Running configured diff mutation (${mod.name})...`);
         const plan = buildMutationPlan(tmpRepo, mod, { baseBranch: range.effectiveBase, changeSet: cs });
         if (!plan.skip && plan.commandArgv) {
-          const mutRun = execCheckCmd(plan.commandArgv, tmpModCwd, remMs(), verbose);
+          const mutRun = execCheckCmd(plan.commandArgv, tmpModCwd, remMs(), verbose, tmpRepo);
           if (mutRun.timedOut) budgetExhausted = true;
           const mutRep = parseMutationReport(tmpRepo, mod, { targets: plan.diffScoped ? plan.targets : null, exemptions: cfgLoaded.config.exemptions });
           if (mutRep.found && !mutRep.zeroMutants) {
@@ -782,7 +783,7 @@ export function runCheck(repoRoot = '.', { baseBranch = null, mutation = 'auto',
         }
       } else if (mod.commands?.test) {
         const t0 = Date.now();
-        const baseTest = execCheckCmd(mod.commands.test, tmpModCwd, remMs(), false);
+        const baseTest = execCheckCmd(mod.commands.test, tmpModCwd, remMs(), false, tmpRepo);
         if (baseTest.timedOut) { budgetExhausted = true; continue; }
         if (!baseTest.ok) { testsFailed = true; break; }
         const perMutLimit = Math.max(4000, (Date.now() - t0) * 4 + 1500);
@@ -802,7 +803,7 @@ export function runCheck(repoRoot = '.', { baseBranch = null, mutation = 'auto',
           const cand = candidates[idx];
           try {
             fs.writeFileSync(cand.absSrc, cand.mutatedContent, 'utf8');
-            const run = execCheckCmd(mod.commands.test, tmpModCwd, Math.min(remMs(), perMutLimit), false);
+            const run = execCheckCmd(mod.commands.test, tmpModCwd, Math.min(remMs(), perMutLimit), false, tmpRepo);
             if (run.timedOut && remMs() <= 0) { budgetExhausted = true; break; }
             measuredTotal++;
             remainingCap--;

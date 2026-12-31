@@ -85,6 +85,9 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
       });
       if (p.error) return failInvalid(result, p.error, p.exitCode);
       if (p.positionals.length > 0) return failInvalid(result, `Unexpected argument '${p.positionals[0]}'.`, 2);
+      if (p.flags['--base'] !== undefined && (!String(p.flags['--base']).trim() || String(p.flags['--base']).trim().startsWith('-') || /[\r\n\0]/.test(String(p.flags['--base'])))) {
+        return failInvalid(result, `Invalid --base '${p.flags['--base']}': expected a valid Git ref name.`, 2);
+      }
       const format = String(p.flags['--format'] || (jsonMode ? 'json' : 'text')).toLowerCase();
       if (!['text', 'json', 'markdown'].includes(format)) {
         return failInvalid(result, `Invalid --format '${p.flags['--format']}': expected 'text', 'json', or 'markdown'.`, 2);

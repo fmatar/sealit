@@ -740,5 +740,19 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
     assert.deepEqual(pitMut.survivedMutants, [
       { file: 'src/main/java/com/app/Calc.java', line: 3, mutator: 'ConditionalsBoundaryMutator', replacement: 'changed conditional boundary' }
     ]);
+
+    // git mv promoted non-source file uncovered lines
+    const mvRepo = createTempGitRepo();
+    cleanups.push(mvRepo.cleanup);
+    fs.writeFileSync(path.join(mvRepo.dir, 'notes.txt'), 'export const x = 1;\nexport const y = 2;\n', 'utf8');
+    git(mvRepo.dir, 'add', 'notes.txt');
+    git(mvRepo.dir, 'commit', '-qm', 'docs: seed txt');
+    git(mvRepo.dir, 'checkout', '-q', '-b', 'feat/mv', 'develop');
+    git(mvRepo.dir, 'mv', 'notes.txt', 'promoted.mjs');
+    git(mvRepo.dir, 'commit', '-qm', 'feat: promote txt to mjs');
+    fs.mkdirSync(path.join(mvRepo.dir, 'coverage'), { recursive: true });
+    fs.writeFileSync(path.join(mvRepo.dir, 'coverage/lcov.info'), 'SF:promoted.mjs\nDA:1,1\nDA:2,0\nLF:2\nLH:1\nend_of_record\n', 'utf8');
+    const mvCov = parseCoverageReport(mvRepo.dir, { name: 'root', path: '.', commands: { coverageFile: 'coverage/lcov.info' }, thresholds: { diffCoverage: 85 } });
+    assert.deepEqual(mvCov.uncovered, [{ file: 'promoted.mjs', lines: [2] }]);
   });
 });

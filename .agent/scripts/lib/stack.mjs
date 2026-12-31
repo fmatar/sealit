@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileExists, parseCommandArgv, readFileSafe, resolveInsideRepo } from './git.mjs';
 
 export const DEFAULT_QUALITY_THRESHOLDS = Object.freeze({
@@ -394,9 +395,21 @@ export function upgradeConfigToV010(rawCfg) {
 }
 
 export const PYTHON_STDLIB_LCOV_SCRIPT = [
-  'import ast, os, sys, trace, unittest',
+  'import ast, importlib.util, os, sys, trace, unittest',
   'root = os.path.realpath(os.getcwd())',
   'sys.path.insert(0, root)',
+  'def run_plain_funcs():',
+  '    ran = 0',
+  '    for dp, dns, fns in os.walk(root):',
+  '        dns[:] = [d for d in dns if not d.startswith(".") and d not in ("venv", "node_modules", "__pycache__", "coverage")]',
+  '        for f in sorted(fns):',
+  '            if not (f.startswith("test_") or f.endswith("_test.py")) or not f.endswith(".py"): continue',
+  '            sp = importlib.util.spec_from_file_location(f"_t_{ran}", os.path.join(dp, f))',
+  '            mod = importlib.util.module_from_spec(sp)',
+  '            sp.loader.exec_module(mod)',
+  '            for k, v in list(vars(mod).items()):',
+  '                if k.startswith("test_") and callable(v) and not isinstance(v, type): ran += 1; v()',
+  '    return ran',
   'def run_suite():',
   '    try:',
   '        import pytest',
@@ -404,7 +417,12 @@ export const PYTHON_STDLIB_LCOV_SCRIPT = [
   '    except ImportError:',
   '        suite = unittest.defaultTestLoader.discover(root)',
   '        res = unittest.TextTestRunner(stream=open(os.devnull, "w"), verbosity=0).run(suite)',
-  '        return res.wasSuccessful()',
+  '        if not res.wasSuccessful(): return False',
+  '        if suite.countTestCases() == 0:',
+  '            try: run_plain_funcs()',
+  '            except Exception: return False',
+  '        return True',
+  'if "--test-only" in sys.argv[1:]: sys.exit(0 if run_suite() else 1)',
   'tr = trace.Trace(count=1, trace=0)',
   'ok = tr.runfunc(run_suite)',
   'if not ok: sys.exit(1)',
@@ -518,7 +536,7 @@ export function generateLineMutants(relFile, rawContent, changedLines = null, { 
         }
       }
     } else {
-      const cm = /^(\s*(?:else\s+)?if\s*\()(.+)(\)\s*\{?\s*)$/.exec(code);
+      const cm = /^(\s*(?:else\s+)?if\s*\()(.+)(\)\s*\{\s*)$/.exec(code);
       if (cm) {
         for (const lit of ['true', 'false']) {
           if (cm[2].trim() !== lit && pushMutant(idx, `${cm[1]}${lit}${cm[3]}${comment}`, 'ConditionalExpression', lit)) addedOnLine++;
@@ -568,23 +586,70 @@ export function generateLineMutants(relFile, rawContent, changedLines = null, { 
   return { mutants, budgetExhausted };
 }
 
-const SKIP_CHECK_COPY_DIRS = new Set(['node_modules', '.venv', 'venv', 'target', '.stryker-tmp', '.worktrees', 'coverage', 'reports']);
+const ROOT_CHECK_SKIP_DIRS = new Set(['coverage', 'reports', 'target', '.stryker-tmp', '.worktrees']);
+const CHECK_SYMLINK_DIRS = new Set(['node_modules', '.venv', 'venv']);
+
+let cachedPythonBin;
+export function resolvePythonBin() {
+  if (cachedPythonBin !== undefined) return cachedPythonBin;
+  for (const [file, prefixArgs] of [['python3', []], ['python', []], ['py', ['-3']]]) {
+    const r = spawnSync(file, [...prefixArgs, '-c', 'import sys; sys.exit(0)'], { shell: false, stdio: 'ignore' });
+    if (!r.error && r.status === 0) {
+      cachedPythonBin = { file, prefixArgs };
+      return cachedPythonBin;
+    }
+  }
+  cachedPythonBin = null;
+  return null;
+}
+
+export function isNestedCheckBlocked(absRepo, env = process.env) {
+  if ((Number(env.SEALIT_CHECK_DEPTH) || 0) >= 2) return true;
+  if (!env.SEALIT_CHECK_WORKSPACE) return false;
+  const realpath = fs.realpathSync.native || fs.realpathSync;
+  try {
+    return realpath(path.resolve(absRepo)) === realpath(path.resolve(env.SEALIT_CHECK_WORKSPACE));
+  } catch {
+    return path.resolve(absRepo) === path.resolve(env.SEALIT_CHECK_WORKSPACE);
+  }
+}
 
 export function cloneCheckWorkspace(absRepo) {
   const realpath = fs.realpathSync.native || fs.realpathSync;
+  const realSrcRoot = realpath(path.resolve(absRepo));
   const tmpRepo = realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-check-')));
-  fs.cpSync(absRepo, tmpRepo, {
-    recursive: true,
-    filter: (src) => src === absRepo || !SKIP_CHECK_COPY_DIRS.has(path.basename(src))
-  });
-  for (const linkDir of ['node_modules', '.venv', 'venv']) {
-    const srcLink = path.join(absRepo, linkDir);
-    const dstLink = path.join(tmpRepo, linkDir);
-    if (fileExists(srcLink) && !fileExists(dstLink)) {
-      fs.symlinkSync(srcLink, dstLink, process.platform === 'win32' ? 'junction' : 'dir');
+  const linkRels = [];
+  try {
+    fs.cpSync(realSrcRoot, tmpRepo, {
+      recursive: true,
+      verbatimSymlinks: true,
+      filter: (src) => {
+        if (src === realSrcRoot) return true;
+        const rel = path.relative(realSrcRoot, src).replace(/\\/g, '/');
+        const base = path.basename(src);
+        if (!rel.includes('/') && ROOT_CHECK_SKIP_DIRS.has(base)) return false;
+        if (CHECK_SYMLINK_DIRS.has(base)) {
+          linkRels.push(rel);
+          return false;
+        }
+        const st = fs.lstatSync(src, { throwIfNoEntry: false });
+        if (st && (st.isSocket() || st.isFIFO())) return false;
+        return true;
+      }
+    });
+    for (const rel of linkRels) {
+      const srcLink = path.join(realSrcRoot, rel);
+      const dstLink = path.join(tmpRepo, rel);
+      if (fileExists(srcLink) && !fs.lstatSync(dstLink, { throwIfNoEntry: false })) {
+        fs.mkdirSync(path.dirname(dstLink), { recursive: true });
+        fs.symlinkSync(srcLink, dstLink, process.platform === 'win32' ? 'junction' : 'dir');
+      }
     }
+    return tmpRepo;
+  } catch (err) {
+    fs.rmSync(tmpRepo, { recursive: true, force: true });
+    throw err;
   }
-  return tmpRepo;
 }
 
 export function extractAddedLineNumbers(patch = '') {

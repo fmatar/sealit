@@ -13,8 +13,10 @@ import {
   extractAddedLineNumbers,
   generateConfig,
   generateLineMutants,
+  isNestedCheckBlocked,
   migrateConfigObject,
   normalizeZeroConfigNodeCmd,
+  resolvePythonBin,
   upgradeConfigToV010
 } from '../../.agent/scripts/lib/stack.mjs';
 
@@ -260,19 +262,35 @@ describe('Ring 0: lib/stack.mjs — Polyglot Stack Detection & Config Migration'
       'utf8'
     );
     fs.writeFileSync(path.join(pyCovDir, '.sealit-pycov.py'), PYTHON_STDLIB_LCOV_SCRIPT, 'utf8');
-    execFileSync('python3', ['.sealit-pycov.py'], { cwd: pyCovDir, stdio: 'pipe' });
+    const pyBin = resolvePythonBin();
+    assert.ok(pyBin, 'expected python3 or python binary on test runner');
+    execFileSync(pyBin.file, [...pyBin.prefixArgs, '.sealit-pycov.py'], { cwd: pyCovDir, stdio: 'pipe' });
     const lcov = fs.readFileSync(path.join(pyCovDir, 'coverage/lcov.info'), 'utf8');
     assert.match(lcov, /SF:.*calc\.py/);
     assert.match(lcov, /DA:3,1/);
     assert.match(lcov, /DA:4,0/);
+    execFileSync(pyBin.file, [...pyBin.prefixArgs, '.sealit-pycov.py', '--test-only'], { cwd: pyCovDir, stdio: 'pipe' });
 
-    // cloneCheckWorkspace symlinks node_modules while skipping coverage/reports; extractAddedLineNumbers & normalizeZeroConfigNodeCmd
+    // cloneCheckWorkspace preserves nested src/reports, symlinks nested packages/*/node_modules, keeps relative symlinks verbatim, and skips root coverage
     fs.mkdirSync(path.join(pyCovDir, 'node_modules/pkg'), { recursive: true });
     fs.writeFileSync(path.join(pyCovDir, 'node_modules/pkg/index.js'), 'export default 1;\n', 'utf8');
+    fs.mkdirSync(path.join(pyCovDir, 'packages/sub/node_modules/subpkg'), { recursive: true });
+    fs.writeFileSync(path.join(pyCovDir, 'packages/sub/node_modules/subpkg/index.js'), 'export default 2;\n', 'utf8');
+    fs.mkdirSync(path.join(pyCovDir, 'src/reports'), { recursive: true });
+    fs.writeFileSync(path.join(pyCovDir, 'src/reports/ledger.js'), 'export const x = 1;\n', 'utf8');
+    fs.symlinkSync('./reports/ledger.js', path.join(pyCovDir, 'src/alias.js'));
     const cloned = cloneCheckWorkspace(pyCovDir);
     cleanups.push(() => fs.rmSync(cloned, { recursive: true, force: true }));
     assert.equal(fs.lstatSync(path.join(cloned, 'node_modules')).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(path.join(cloned, 'packages/sub/node_modules')).isSymbolicLink(), true);
+    assert.equal(fs.existsSync(path.join(cloned, 'src/reports/ledger.js')), true, 'nested src/reports source dir must not be stripped');
+    assert.equal(fs.readlinkSync(path.join(cloned, 'src/alias.js')), './reports/ledger.js', 'relative symlinks must stay relative inside tmpRepo');
     assert.equal(fs.existsSync(path.join(cloned, 'coverage')), false);
+
+    // Re-entrancy guard blocks same-workspace or depth >= 2 recursion
+    assert.equal(isNestedCheckBlocked(cloned, { SEALIT_CHECK_WORKSPACE: cloned, SEALIT_CHECK_DEPTH: '1' }), true);
+    assert.equal(isNestedCheckBlocked(pyCovDir, { SEALIT_CHECK_WORKSPACE: cloned, SEALIT_CHECK_DEPTH: '2' }), true);
+    assert.equal(isNestedCheckBlocked(pyCovDir, { SEALIT_CHECK_WORKSPACE: cloned, SEALIT_CHECK_DEPTH: '1' }), false);
 
     assert.deepEqual([...extractAddedLineNumbers('diff --git a/a.js b/a.js\n@@ -1,2 +10,3 @@\n ctx\n+added1\n-del\n+added2\n')], [11, 12]);
     assert.equal(normalizeZeroConfigNodeCmd(null, pyCovDir), null);

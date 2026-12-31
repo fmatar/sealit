@@ -488,6 +488,7 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
         ['check', '--max-mutants', '0'],
         ['check', '--max-mutants', '-3'],
         ['check', '--fail-on', 'bogus'],
+        ['check', '--base', '--evil-flag'],
         ['check', 'extra-positional']
       ]) {
         const badRes = await runCLI(badCheck, null, dir);
