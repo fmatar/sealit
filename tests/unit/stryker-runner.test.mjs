@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { INSTRUMENTER_CONSTANTS } from '@stryker-mutator/api/core';
-import { SdlcNodeTestRunner } from '../helpers/stryker-node-runner.mjs';
+import { SdlcNodeTestRunner, strykerValidationSchema } from '../helpers/stryker-node-runner.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const cleanups = [];
@@ -49,6 +49,8 @@ function runParityShard(cfg, testFiles) {
 describe('Stryker in-process node:test runner parity & configuration', () => {
   it('stryker.config.json omits Node-22-incompatible --test-isolation=none and passes full-suite parity under SdlcNodeTestRunner', { timeout: 240_000 }, async () => {
     const cfg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'stryker.config.json'), 'utf8'));
+    assert.equal(strykerValidationSchema?.properties?.tap?.type, 'object');
+    assert.equal((cfg.plugins || []).includes('@stryker-mutator/tap-runner'), false);
     assert.equal((cfg.tap?.nodeArgs || []).includes('--test-isolation=none'), false);
     const allFiles = cfg.tap?.testFiles || [];
     assert.ok(allFiles.length >= 17, `Expected >=17 Stryker test files, got ${allFiles.length}`);

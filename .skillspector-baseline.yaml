@@ -9,10 +9,6 @@ scanner_version: 2.14.0
 rules:
   - id: "SC4"
     path: "package-lock.json"
-    message: "Known Vulnerable Dependency: glob==13.0.7 — 3 advisory(ies): CVE-2026-162270 (*); CVE-2026-137196 (*); CVE-2026-162268 (*)"
-    reason: "Dev-only transitive of @stryker-mutator/tap-runner 10.3.0 (requires glob ~13.0.0); only repo-owned patterns reach it. Drop when Stryker accepts glob>=15.0.14."
-  - id: "SC4"
-    path: "package-lock.json"
     message: "Known Vulnerable Dependency: minimatch==10.2.6 — 2 advisory(ies): CVE-2026-140006 (*); CVE-2026-118764 (*)"
     reason: "Dev-only transitive of @stryker-mutator/core 10.3.0 (requires minimatch ~10.2.4); only repo-owned patterns reach it. Drop when Stryker accepts minimatch>=11.0.8."
   - id: "RP1"

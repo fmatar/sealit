@@ -145,8 +145,17 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
     assert.throws(() => installCIWorkflow({ repoRoot: glDir, provider: 'jenkins' }), /Unsupported CI provider/);
     assert.match(strykerYaml, /uses: actions\/cache\/restore@[0-9a-f]{40} # v4/);
     assert.match(strykerYaml, /uses: actions\/cache\/save@[0-9a-f]{40} # v4/);
+    assert.match(
+      strykerYaml,
+      /key: sealit-stryker-\$\{\{ runner\.os \}\}-\$\{\{ hashFiles\('package-lock\.json', 'pnpm-lock\.yaml', 'yarn\.lock', 'bun\.lock\*'\) \|\| 'nolock' \}\}-/
+    );
     assert.match(strykerYaml, /if: github\.event_name == 'push' && \(github\.ref == 'refs\/heads\/develop' \|\| github\.ref == 'refs\/heads\/main'\)/);
     assert.equal(workflowNeedsUpgrade(strykerYaml, strykerDir), false);
+    const unhashedCacheKeyYaml = strykerYaml.replaceAll(
+      "${{ hashFiles('package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock*') || 'nolock' }}-",
+      ''
+    );
+    assert.equal(workflowNeedsUpgrade(unhashedCacheKeyYaml, strykerDir), true);
 
     // Pre-verify cache restore triggers workflowNeedsUpgrade
     const badCacheOrder = strykerYaml

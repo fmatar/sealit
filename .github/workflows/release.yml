@@ -24,6 +24,8 @@ jobs:
     outputs:
       npm_published: ${{ steps.version_check.outputs.npm_published }}
       is_private: ${{ steps.version_check.outputs.is_private }}
+      version: ${{ steps.version_check.outputs.version }}
+      tag: ${{ steps.version_check.outputs.tag }}
 
     steps:
       - name: Require Self-Hosted Runner Policy
@@ -80,10 +82,10 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: reports/stryker*-incremental.json
-          key: sealit-stryker-${{ runner.os }}-main-${{ github.sha }}
+          key: sealit-stryker-${{ runner.os }}-${{ hashFiles('package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock*') || 'nolock' }}-main-${{ github.sha }}
           restore-keys: |
-            sealit-stryker-${{ runner.os }}-main-
-            sealit-stryker-${{ runner.os }}-develop-
+            sealit-stryker-${{ runner.os }}-${{ hashFiles('package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock*') || 'nolock' }}-main-
+            sealit-stryker-${{ runner.os }}-${{ hashFiles('package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock*') || 'nolock' }}-develop-
 
       - name: Verify Develop Push Gate Status
         env:
@@ -315,3 +317,62 @@ jobs:
         run: |
           echo "Publishing package to npm registry via OIDC Trusted Publishing..."
           npm publish --access public --provenance
+
+  sync-docs:
+    name: Trigger sealit.dev Docs Rebuild
+    needs: [release, publish-npm]
+    if: always() && needs.release.result == 'success' && (needs.publish-npm.result == 'success' || needs.publish-npm.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Dispatch sealit-release Event to fmatar/sealit.dev
+        env:
+          DOCS_DISPATCH_TOKEN: ${{ secrets.DOCS_DISPATCH_TOKEN || secrets.SEALIT_DOCS_DISPATCH_TOKEN }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          if [ -z "$DOCS_DISPATCH_TOKEN" ]; then
+            echo "::notice::DOCS_DISPATCH_TOKEN secret is not configured; skipping automatic fmatar/sealit.dev repository_dispatch."
+            exit 0
+          fi
+          node -e "
+            const https = require('node:https');
+            const payload = JSON.stringify({
+              event_type: 'sealit-release',
+              client_payload: {
+                ref: process.env.RELEASE_TAG || 'main',
+                version: process.env.RELEASE_VERSION || ''
+              }
+            });
+            const req = https.request({
+              hostname: 'api.github.com',
+              path: '/repos/fmatar/sealit.dev/dispatches',
+              method: 'POST',
+              headers: {
+                'User-Agent': 'sealit-release-docs-sync',
+                'Accept': 'application/vnd.github+json',
+                'Authorization': 'Bearer ' + process.env.DOCS_DISPATCH_TOKEN,
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(payload)
+              }
+            }, (res) => {
+              let body = '';
+              res.on('data', (c) => (body += c));
+              res.on('end', () => {
+                if (res.statusCode >= 200 && res.statusCode < 300) {
+                  console.log('Triggered fmatar/sealit.dev sealit-release dispatch for ' + process.env.RELEASE_TAG);
+                  process.exit(0);
+                }
+                console.warn('Docs dispatch returned HTTP ' + res.statusCode + ': ' + body);
+                process.exit(0);
+              });
+            });
+            req.on('error', (err) => {
+              console.warn('Docs dispatch network warning: ' + err.message);
+              process.exit(0);
+            });
+            req.write(payload);
+            req.end();
+          "
