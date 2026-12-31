@@ -1,0 +1,61 @@
+{
+  "version": "0.2.0",
+  "id": "20261231T185447309Z-stage-7-gate-receipt-sig-468d7985",
+  "timestamp": "2026-12-31T18:54:47.309Z",
+  "event": "STAGE_7_GATE_RECEIPT_SIGNED",
+  "metadata": {
+    "receiptId": "GATE-RECEIPT-L-36-848f0856",
+    "version": "0.2.0",
+    "issueId": "L-36",
+    "branch": "docs/L-36-phase-0-adoption-ladder-foundations",
+    "baseBranch": "develop",
+    "baseSha": "efa3c55f60ba7b02b14e6f90d11480cf83f98cdb",
+    "headSha": "848f085697028035ba649d0168e899055fc4dc00",
+    "treeSha": "8975913518becc4e6e37dd8d6689c2f3b786addf0ed4d066a6d6bb68204903b4",
+    "treeDelta": [
+      {
+        "path": "GLOSSARY.md",
+        "meta": "100644 blob 8fb2bbf6fefeb7d8c67e26ce06bae632182b8839"
+      },
+      {
+        "path": "PRODUCT.md",
+        "meta": "100644 blob 4345281a485a31dae8a5ed2942491557e5435df7"
+      },
+      {
+        "path": "docs/adr/ADR-20261231-c98050-adoption-ladder-lead-with-sealit-check-and-make-.md",
+        "meta": "100644 blob 2741303876ec27cc3c897d9ec6f6af5793edba5f"
+      },
+      {
+        "path": "docs/adr/ADR-20261231-dc46d3-kernel-boundary-keep-the-19-file-zero-dependency.md",
+        "meta": "100644 blob 3328d1cc0001e09db7d36a6e29eed91b15362d81"
+      },
+      {
+        "path": "docs/roadmap/04-adoption-ladder.md",
+        "meta": "100644 blob 8b0c1ce9a7d22f69be8d000dd9c9cea734026eac"
+      },
+      {
+        "path": "docs/roadmap/README.md",
+        "meta": "100644 blob 9cc93a107abe2248ae652aa4e769eb493dacb8cd"
+      }
+    ],
+    "mode": "code",
+    "specHash": "a71e75181e29278ab89586368f17da4b941e640a9cdac74d0c3216ff2a850b02",
+    "adrHashes": "bdaefa1e754fd18c5937bbb69649efc067083fce39e3a3b98c4debf29842d4be",
+    "diffCoveragePct": 100,
+    "mutationPct": null,
+    "mutationStatus": "diff-no-mutated-sources",
+    "peerReviewApproved": true,
+    "reviewer": "@fmatar",
+    "driftPassed": true,
+    "driftCheckPassed": true,
+    "archPassed": true,
+    "issuedAt": "2026-12-31T18:54:47.290Z",
+    "signature": {
+      "alg": "SSHSIG",
+      "principal": "@fmatar",
+      "keyId": "e5d5d6bb23fb7629",
+      "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgyyXx95o83eq97E6nDnQ3B/DZ+o\nYpeaoh5OVpAjhp31UAAAAOc2VhbGl0LXJlY2VpcHQAAAAAAAAABnNoYTUxMgAAAFMAAAAL\nc3NoLWVkMjU1MTkAAABAi3bvIwiLUJV0kbm7z65pNx7k0xybGWbfAlw9qFuCVy/BiZ8Qt1\nYEwtYBFTGdIVHPG7nd1wDVx0X6UCxP6cMNCg==\n-----END SSH SIGNATURE-----"
+    }
+  },
+  "recordHash": "885544cc4490cecfcdd89b3ad0647a19676aa7e10cd013ee9599606f0ff4438c"
+}

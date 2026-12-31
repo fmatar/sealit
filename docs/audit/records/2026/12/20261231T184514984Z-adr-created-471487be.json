@@ -1,0 +1,18 @@
+{
+  "version": "0.2.0",
+  "id": "20261231T184514984Z-adr-created-471487be",
+  "timestamp": "2026-12-31T18:45:14.984Z",
+  "event": "ADR_CREATED",
+  "metadata": {
+    "id": "ADR-20261231-dc46d3",
+    "title": "Kernel boundary: keep the 19-file zero-dependency engine fixed and ship companions as separate packages",
+    "scope": "architectural",
+    "status": "pending_approval",
+    "ticket": "L-36",
+    "files": [
+      "PRODUCT.md"
+    ],
+    "file": "docs/adr/ADR-20261231-dc46d3-kernel-boundary-keep-the-19-file-zero-dependency.md"
+  },
+  "recordHash": "5e63f5d511b5168f8866f7db05a238e82f822c4035717aa431cbe94df631529a"
+}
