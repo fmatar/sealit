@@ -1,0 +1,41 @@
+{
+  "version": "0.2.0",
+  "id": "20261231T165642249Z-stage-7-gate-receipt-sig-31bd2f36",
+  "timestamp": "2026-12-31T16:56:42.249Z",
+  "event": "STAGE_7_GATE_RECEIPT_SIGNED",
+  "metadata": {
+    "receiptId": "GATE-RECEIPT-L-35-ba9afdef",
+    "version": "0.2.0",
+    "issueId": "L-35",
+    "branch": "docs/L-35-add-live-npm-package-badge-to-readme",
+    "baseBranch": "develop",
+    "baseSha": "b14ce2a7417bd5133b2ae5712a4da2b44a8f86e5",
+    "headSha": "ba9afdef0f8f69bf5de4f448ef27d83ed28c3711",
+    "treeSha": "a0a67a469cfda51a14a0483bea13d798c3e2bede65579f7e15b75a9d86578a7a",
+    "treeDelta": [
+      {
+        "path": "README.md",
+        "meta": "100644 blob ed66dcca261a66ea826ff604e11cc2905dcc4488"
+      }
+    ],
+    "mode": "docs-only",
+    "specHash": "30bd549cd9198d36a6714d4f2c0d19dd155a8948aeaa90849cce5a5e0c276022",
+    "adrHashes": "26712895d36f7e2215dfdb23704b13d59ec12bf06efa87512d6aad55617f1204",
+    "diffCoveragePct": null,
+    "mutationPct": null,
+    "mutationStatus": "docs-only",
+    "peerReviewApproved": true,
+    "reviewer": "@fmatar",
+    "driftPassed": true,
+    "driftCheckPassed": true,
+    "archPassed": true,
+    "issuedAt": "2026-12-31T16:56:42.224Z",
+    "signature": {
+      "alg": "SSHSIG",
+      "principal": "@fmatar",
+      "keyId": "e5d5d6bb23fb7629",
+      "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgyyXx95o83eq97E6nDnQ3B/DZ+o\nYpeaoh5OVpAjhp31UAAAAOc2VhbGl0LXJlY2VpcHQAAAAAAAAABnNoYTUxMgAAAFMAAAAL\nc3NoLWVkMjU1MTkAAABAv8bGlQRqEGYMa9p84aISabN/Wm7cpyc8vymyK+xRFJrn8r0Jpx\nCjn0U2VMseR14xm+K/heNUFM626WZhGWrFCg==\n-----END SSH SIGNATURE-----"
+    }
+  },
+  "recordHash": "2879198bd13ea95b96271204969ade56b2a81de1e793311c6c6fba549ba065a5"
+}
