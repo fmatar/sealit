@@ -8,9 +8,10 @@
   <p><strong>AI coding agents love saying <em>"all tests pass."</em> <code>sealit</code> makes them prove it before merge.</strong></p>
 
   <p>
+    <a href="https://www.npmjs.com/package/@sealit/cli"><img src="https://img.shields.io/npm/v/@sealit/cli.svg?label=%40sealit%2Fcli&color=dc2626" alt="@sealit/cli on npm" /></a>
     <a href="https://github.com/fmatar/sealit/actions/workflows/sealit-quality-gate.yml"><img src="https://github.com/fmatar/sealit/actions/workflows/sealit-quality-gate.yml/badge.svg" alt="Sealit Quality Gate" /></a>
     <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D22.0.0-0d9488.svg" alt="Node >= 22" /></a>
-    <a href="./package.json"><img src="https://img.shields.io/badge/dependencies-0-dc2626.svg" alt="Zero Dependencies" /></a>
+    <a href="./package.json"><img src="https://img.shields.io/badge/dependencies-0-1e293b.svg" alt="Zero Dependencies" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-475569.svg" alt="License: Apache-2.0" /></a>
   </p>
 
