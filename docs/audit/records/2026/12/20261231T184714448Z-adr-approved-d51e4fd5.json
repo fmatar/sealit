@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "id": "20261231T184714448Z-adr-approved-d51e4fd5",
+  "timestamp": "2026-12-31T18:47:14.448Z",
+  "event": "ADR_APPROVED",
+  "metadata": {
+    "id": "ADR-20261231-dc46d3",
+    "status": "accepted",
+    "reviewer": "@fmatar",
+    "decisionAlg": "SSHSIG",
+    "reason": "Approved kernel boundary: 19-file zero-dependency engine stays fixed; companions ship as separate packages",
+    "file": "docs/adr/ADR-20261231-dc46d3-kernel-boundary-keep-the-19-file-zero-dependency.md"
+  },
+  "recordHash": "5a3988fa499d940b68875d3508cb2237e4a1c6c5bc87be558449980655b54186"
+}

@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "id": "20261231T185257463Z-adr-approved-b5e98c17",
+  "timestamp": "2026-12-31T18:52:57.463Z",
+  "event": "ADR_APPROVED",
+  "metadata": {
+    "id": "ADR-20261231-dc46d3",
+    "status": "accepted",
+    "reviewer": "@fmatar",
+    "decisionAlg": "SSHSIG",
+    "reason": "Approved kernel boundary (adds lib export, provenance pinning, Action event model, and CI attestation scope)",
+    "file": "docs/adr/ADR-20261231-dc46d3-kernel-boundary-keep-the-19-file-zero-dependency.md"
+  },
+  "recordHash": "b055c1a9c5d1803c3737683a64563c1c7403a8e07aaea0acddbaa49e71f44f66"
+}

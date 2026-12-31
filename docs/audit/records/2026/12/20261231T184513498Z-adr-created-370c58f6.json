@@ -1,0 +1,18 @@
+{
+  "version": "0.2.0",
+  "id": "20261231T184513498Z-adr-created-370c58f6",
+  "timestamp": "2026-12-31T18:45:13.498Z",
+  "event": "ADR_CREATED",
+  "metadata": {
+    "id": "ADR-20261231-c98050",
+    "title": "Adoption ladder: lead with sealit check and make branch guards and signed receipts a Level 3 opt-in",
+    "scope": "product",
+    "status": "pending_approval",
+    "ticket": "L-36",
+    "files": [
+      "PRODUCT.md"
+    ],
+    "file": "docs/adr/ADR-20261231-c98050-adoption-ladder-lead-with-sealit-check-and-make-.md"
+  },
+  "recordHash": "22c14bdb153d2517b4bb897c7d223937653a9e9324877640bb20b21afc57990d"
+}

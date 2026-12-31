@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "id": "20261231T184714302Z-adr-approved-30cab9b5",
+  "timestamp": "2026-12-31T18:47:14.302Z",
+  "event": "ADR_APPROVED",
+  "metadata": {
+    "id": "ADR-20261231-c98050",
+    "status": "accepted",
+    "reviewer": "@fmatar",
+    "decisionAlg": "SSHSIG",
+    "reason": "Approved adoption ladder: lead with sealit check, four levels on one engine, trunk default, plain names with aliases",
+    "file": "docs/adr/ADR-20261231-c98050-adoption-ladder-lead-with-sealit-check-and-make-.md"
+  },
+  "recordHash": "ca2ac44de25ae8dda8680d3509f96fdd62e3983579aa049dab3747287a929f76"
+}

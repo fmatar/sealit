@@ -21,3 +21,18 @@ Canonical terminology for the Sealit Alignment + Proof Kernel ([sealit.dev](http
 - **Stage 7 Gate Receipt (`GATE-RECEIPT-*`)**: A versioned (`0.2.0`), dual-mode `SSHSIG` or `HMAC-SHA256` signed audit record stored per-file under `docs/audit/records/YYYY/MM/<id>.json` (or legacy `docs/AUDIT_CHAIN.jsonl`) binding `headSha`, `baseSha`, `treeSha`, `treeDelta`, `specHash`, `adrHashes`, measured scores, and cold reviewer sign-off.
   _Avoid_: unsigned badge, CI artifact log.
 - **Merge Danger (`One-Way` vs. `Two-Way` Door)**: Risk classification of a pull request: `One-Way` when `INV-03` contract, schema, dependency, or policy triggers fire; `Two-Way` when changes remain reversible behind existing module seams.
+
+## Plain Names
+
+User-facing text (CLI output, skills, README, sealit.dev) uses the plain name. The canonical term stays valid as a permanent alias, and stored event names, JSON fields, and receipt formats do not change ([ADR-20261231-c98050](./docs/adr/ADR-20261231-c98050-adoption-ladder-lead-with-sealit-check-and-make-.md)).
+
+| Canonical term | Plain name |
+| :--- | :--- |
+| Stage 7 Gate Receipt | merge receipt |
+| `INV-01` … `INV-04` | the four rules: protected branches, session and one gate, approved decisions, no shell |
+| `CAP-01` … `CAP-06` | feature specs, named by what they do |
+| Concentric Ring | layer rule |
+| `EPOCH_CHECKPOINT` / frozen ledger | archived history |
+| `One-Way` / `Two-Way` Door | hard-to-undo / easy-to-undo change |
+| 2-axis cold review | two independent reviews (spec and security) |
+| Proof Kernel | Sealit engine |
