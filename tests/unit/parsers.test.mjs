@@ -663,4 +663,82 @@ describe('Ring 1: lib/parsers.mjs — Polyglot Per-Line Diff Coverage & Mutation
     assert.equal(pyTxtRes.diffScopedUnsupported, true);
     assert.ok(pyTxtRes.warnings.some((w) => /mutmut summary reports lack line coordinates/i.test(w)));
   });
+
+  it('v0.3.0: parseCoverageReport extracts uncovered line numbers and parseMutationReport extracts survivedMutants coordinates across runners', () => {
+    const dir = setupBranchWithFile('src/billing.ts', 'export function charge(x: number) {\n  if (x <= 0) {\n    return 0;\n  }\n  return x * 2;\n}\n');
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src/untracked_mod.ts'), '// comment\nexport const tax = (v: number) => v * 0.1;\n', 'utf8');
+    fs.mkdirSync(path.join(dir, 'coverage'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'coverage/lcov.info'),
+      'SF:src/billing.ts\nDA:1,1\nDA:2,1\nDA:3,0\nDA:5,1\nLF:4\nLH:3\nend_of_record\n',
+      'utf8'
+    );
+    const cov = parseCoverageReport(dir, { name: 'root', path: '.', commands: { coverageFile: 'coverage/lcov.info' }, thresholds: { diffCoverage: 85 } });
+    assert.deepEqual(cov.uncovered, [
+      { file: 'src/billing.ts', lines: [3] },
+      { file: 'src/untracked_mod.ts', lines: [2] }
+    ]);
+
+    // Stryker survivedMutants
+    fs.mkdirSync(path.join(dir, 'reports/mutation'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'reports/mutation/mutation.json'),
+      JSON.stringify({
+        files: {
+          'src/billing.ts': {
+            mutants: [
+              { id: '1', mutatorName: 'ConditionalExpression', replacement: 'true', location: { start: { line: 2, column: 6 }, end: { line: 2, column: 12 } }, status: 'Survived' },
+              { id: '2', mutatorName: 'ArithmeticOperator', replacement: 'x / 2', location: { start: { line: 5, column: 9 }, end: { line: 5, column: 14 } }, status: 'Killed' }
+            ]
+          }
+        }
+      }),
+      'utf8'
+    );
+    const strykerMut = parseMutationReport(dir, { path: '.', thresholds: { mutationScore: 80 } }, { targets: ['src/billing.ts:1-6'] });
+    assert.deepEqual(strykerMut.survivedMutants, [
+      { file: 'src/billing.ts', line: 2, mutator: 'ConditionalExpression', replacement: 'true' }
+    ]);
+
+    // cargo-mutants survivedMutants
+    const rustDir = setupBranchWithFile('src/lib.rs', 'pub fn ok(x: i32) -> bool { x > 0 }\n');
+    fs.mkdirSync(path.join(rustDir, 'mutants.out'), { recursive: true });
+    fs.writeFileSync(
+      path.join(rustDir, 'mutants.out/outcomes.json'),
+      JSON.stringify({
+        outcomes: [
+          { summary: 'MissedMutant', scenario: { Mutant: { file: 'src/lib.rs', replacement: 'true', span: { start: { line: 1, column: 29 }, end: { line: 1, column: 34 } } } } },
+          { summary: 'CaughtMutant', scenario: { Mutant: { file: 'src/lib.rs', replacement: 'false', span: { start: { line: 1, column: 29 }, end: { line: 1, column: 34 } } } } }
+        ]
+      }),
+      'utf8'
+    );
+    const cargoMut = parseMutationReport(rustDir, { path: '.', thresholds: { mutationScore: 80 } }, { targets: ['src/lib.rs:1-1'] });
+    assert.deepEqual(cargoMut.survivedMutants, [
+      { file: 'src/lib.rs', line: 1, mutator: 'CargoMutant', replacement: 'true' }
+    ]);
+
+    // go-mutesting survivedMutants
+    const goDir = setupBranchWithFile('calc.go', 'package main\nfunc Pos(x int) bool { return x > 0 }\n');
+    fs.mkdirSync(path.join(goDir, 'reports/mutation'), { recursive: true });
+    fs.writeFileSync(path.join(goDir, 'reports/mutation/go-mutesting.txt'), 'FAIL "calc.go:2:10" > -> >=\nPASS "calc.go:2:10" > -> <\n', 'utf8');
+    const goMut = parseMutationReport(goDir, { path: '.', thresholds: { mutationScore: 80 } }, { targets: ['calc.go:1-2'] });
+    assert.deepEqual(goMut.survivedMutants, [
+      { file: 'calc.go', line: 2, mutator: 'GoMutant', replacement: 'FAIL "calc.go:2:10" > -> >=' }
+    ]);
+
+    // PITest XML survivedMutants + git mv promoted non-source uncovered lines
+    const javaDir = setupBranchWithFile('src/main/java/com/app/Calc.java', 'package com.app;\npublic class Calc {\n  public boolean pos(int x) { return x > 0; }\n}\n');
+    fs.mkdirSync(path.join(javaDir, 'target/pit-reports'), { recursive: true });
+    fs.writeFileSync(
+      path.join(javaDir, 'target/pit-reports/mutations.xml'),
+      '<mutations><mutation detected="false" status="SURVIVED"><sourceFile>Calc.java</sourceFile><mutatedClass>com.app.Calc</mutatedClass><mutatedMethod>pos</mutatedMethod><lineNumber>3</lineNumber><mutator>org.pitest.mutationtest.engine.gregor.mutators.ConditionalsBoundaryMutator</mutator><description>changed conditional boundary</description></mutation></mutations>',
+      'utf8'
+    );
+    const pitMut = parseMutationReport(javaDir, { path: '.', thresholds: { mutationScore: 80 } }, { targets: ['src/main/java/com/app/Calc.java:1-4'] });
+    assert.deepEqual(pitMut.survivedMutants, [
+      { file: 'src/main/java/com/app/Calc.java', line: 3, mutator: 'ConditionalsBoundaryMutator', replacement: 'changed conditional boundary' }
+    ]);
+  });
 });

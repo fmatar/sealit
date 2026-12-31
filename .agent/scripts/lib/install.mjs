@@ -29,7 +29,7 @@ const LEGACY_CLAUDE_WILDCARDS = new Set([`Bash(${SEALIT_ENGINE_CMD} *)`, 'Bash(n
 // Read/measure commands only. Approve/sign/exempt/install/write commands (adr decide, review record, receipt,
 // guard receipt, audit reindex --write, exemption add, protect, init, hooks, ci-workflow, doctor --fix) always prompt a human.
 const CLAUDE_EXACT_ONLY = ['status', 'doctor', 'skill-audit', 'config check', 'session status', 'audit reindex'];
-const CLAUDE_WITH_FLAGS = ['drift', 'test', 'coverage', 'mutation', 'gate', 'verify', 'guard verify', 'audit verify', 'review plan', 'review pr-body', 'pr-body', 'adr list', 'adr create', 'begin', 'end'];
+const CLAUDE_WITH_FLAGS = ['check', 'drift', 'test', 'coverage', 'mutation', 'gate', 'verify', 'guard verify', 'audit verify', 'review plan', 'review pr-body', 'pr-body', 'adr list', 'adr create', 'begin', 'end'];
 export function buildClaudeAllowRules(engineCmd = SEALIT_ENGINE_CMD) {
   return Object.freeze([
     ...CLAUDE_EXACT_ONLY.flatMap((c) => [`Bash(${engineCmd} ${c})`, `Bash(${engineCmd} ${c} --json)`]),

@@ -6,7 +6,7 @@ import { fileExists, resolveGitToplevel, resolveInsideRepo, runConfiguredCommand
 import { ENGINE_OWNER_NAMES, addExemption, listExemptions, loadConfig, validateConfigFile } from './lib/config.mjs';
 import { checkpointAuditChain, issueGateReceipt, mergeAuditChainFiles, migrateAuditChainToRecords, readActiveSession, reindexAuditChain, verifyAuditChain, verifyGateReceipt } from './lib/receipt.mjs';
 import { buildProductAdrIndexMarkdown, checkArchRings, checkSpecDrift, createADR, decideADR, listADRs, syncProductAdrIndex } from './lib/drift.mjs';
-import { measureModuleCoverage, measureModuleMutation, resolveAffectedTests, runGate } from './lib/measure.mjs';
+import { measureModuleCoverage, measureModuleMutation, resolveAffectedTests, runCheck, runGate } from './lib/measure.mjs';
 import {
   applyBranchProtection, beginSession, buildPrSummary, buildReviewPlan, commitAndVerifyAuditReceipt,
   endSession, getSessionStatus, installHooks, postMergeCleanup, recordReviewVerdict,
@@ -25,7 +25,7 @@ import {
 export { cliExitCode, extractGlobalFlags, formatCLIResult, parseFlags };
 
 const ENGINE_FILE = fileURLToPath(import.meta.url);
-const ENGINE_VERSION = '0.2.1';
+const ENGINE_VERSION = '0.3.0';
 const ENGINE_DIR = path.dirname(ENGINE_FILE);
 
 export function readPackageVersion(engineDir = ENGINE_DIR) {
@@ -78,6 +78,56 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
     case 'help':
       result.help = buildHelpText();
       return result;
+
+    case 'check': {
+      const p = parseFlags(cmdArgs, {
+        values: ['--base', '--format', '--mutation', '--budget', '--max-mutants', '--fail-on']
+      });
+      if (p.error) return failInvalid(result, p.error, p.exitCode);
+      if (p.positionals.length > 0) return failInvalid(result, `Unexpected argument '${p.positionals[0]}'.`, 2);
+      const format = String(p.flags['--format'] || (jsonMode ? 'json' : 'text')).toLowerCase();
+      if (!['text', 'json', 'markdown'].includes(format)) {
+        return failInvalid(result, `Invalid --format '${p.flags['--format']}': expected 'text', 'json', or 'markdown'.`, 2);
+      }
+      const mutation = String(p.flags['--mutation'] || 'auto').toLowerCase();
+      if (!['auto', 'on', 'off'].includes(mutation)) {
+        return failInvalid(result, `Invalid --mutation '${p.flags['--mutation']}': expected 'auto', 'on', or 'off'.`, 2);
+      }
+      const failOn = String(p.flags['--fail-on'] || 'survived').toLowerCase();
+      if (!['survived', 'coverage', 'any', 'none'].includes(failOn)) {
+        return failInvalid(result, `Invalid --fail-on '${p.flags['--fail-on']}': expected 'survived', 'coverage', 'any', or 'none'.`, 2);
+      }
+      const budgetSeconds = p.flags['--budget'] !== undefined ? Number(p.flags['--budget']) : 180;
+      if (!Number.isFinite(budgetSeconds) || budgetSeconds <= 0) {
+        return failInvalid(result, `Invalid --budget '${p.flags['--budget']}': expected a positive number of seconds.`, 2);
+      }
+      const maxMutants = p.flags['--max-mutants'] !== undefined ? Number(p.flags['--max-mutants']) : 60;
+      if (!Number.isInteger(maxMutants) || maxMutants <= 0) {
+        return failInvalid(result, `Invalid --max-mutants '${p.flags['--max-mutants']}': expected a positive integer.`, 2);
+      }
+      const chk = runCheck(repoRoot, {
+        baseBranch: p.flags['--base'] || null,
+        mutation,
+        budgetSeconds,
+        maxMutants,
+        failOn,
+        verbose: verbose && !jsonMode && format === 'text',
+        onProgress: format === 'text' ? progressFn : null
+      });
+      return {
+        ...result,
+        format,
+        success: chk.passed,
+        exitCode: chk.exitCode,
+        base: chk.base,
+        head: chk.head,
+        coverage: chk.coverage,
+        mutation: chk.mutation,
+        verdict: chk.verdict,
+        reasons: chk.reasons,
+        check: { base: chk.base, head: chk.head, coverage: chk.coverage, mutation: chk.mutation, verdict: chk.verdict, reasons: chk.reasons }
+      };
+    }
 
     case 'init':
     case 'install': {
@@ -685,7 +735,7 @@ export async function runCliEntrypoint({
     } else {
       for (const w of res.warnings || []) stderr.write(`Warning: ${w}\n`);
       const text = formatCLIResult(res.command, res);
-      if (code === 0) stdout.write(`${text}\n`);
+      if (code === 0 || (res.command === 'check' && !res.error)) stdout.write(`${text}\n`);
       else stderr.write(`${text}\n`);
     }
     exit(code);

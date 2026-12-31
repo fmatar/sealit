@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "id": "20261231T225626700Z-adr-approved-7a075b0e",
+  "timestamp": "2026-12-31T22:56:26.700Z",
+  "event": "ADR_APPROVED",
+  "metadata": {
+    "id": "ADR-20261231-463d17",
+    "status": "accepted",
+    "reviewer": "@fmatar",
+    "decisionAlg": "SSHSIG",
+    "reason": "Approved Phase 1 kernel implementation, plain-language CLI display, CI timeout hardening, and sealit-action execution model",
+    "file": "docs/adr/ADR-20261231-463d17-phase-1-v0-3-0-engine-implementation-plain-langu.md"
+  },
+  "recordHash": "5689472244bf0bca3af5b7fa2dd42627085909df7f1536d0ce12d360f93ef2ab"
+}

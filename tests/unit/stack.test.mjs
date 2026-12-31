@@ -6,10 +6,15 @@ import path from 'node:path';
 import {
   DEFAULT_CI_RUNS_ON,
   DEFAULT_QUALITY_GATE_CHECK,
+  PYTHON_STDLIB_LCOV_SCRIPT,
+  cloneCheckWorkspace,
   detectStack,
   detectWorkspaceModules,
+  extractAddedLineNumbers,
   generateConfig,
+  generateLineMutants,
   migrateConfigObject,
+  normalizeZeroConfigNodeCmd,
   upgradeConfigToV010
 } from '../../.agent/scripts/lib/stack.mjs';
 
@@ -190,5 +195,91 @@ describe('Ring 0: lib/stack.mjs — Polyglot Stack Detection & Config Migration'
     fs.symlinkSync(symTarget, path.join(deepMono, 'packages/group/sym'));
     const deepMods = detectWorkspaceModules(deepMono);
     assert.deepEqual(deepMods.map((m) => m.path), ['packages/a', 'packages/group/api', 'packages/group/sub/worker']);
+  });
+
+  it('v0.3.0: generateLineMutants mutates changed executable lines safely across JS/TS, Python, and Go, skips strings/comments, and enforces maxMutants cap', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const tsSrc = [
+      '// header comment',
+      'import { helper } from "./h.js";',
+      'export function charge(amount, active) {',
+      '  const label = "a === b && true + 1"; // inline === comment',
+      '  if (amount > 0 && active === true) {',
+      '    return amount * 2;',
+      '  }',
+      '  return 42;',
+      '}'
+    ].join('\n');
+
+    const tsRes = generateLineMutants('src/billing.ts', tsSrc, [1, 2, 4, 5, 6, 8], { maxMutants: 60 });
+    assert.equal(tsRes.budgetExhausted, false);
+    assert.equal(tsRes.mutants.some((m) => m.line === 1 || m.line === 2 || m.line === 4), false, 'must not mutate comments, imports, or string literals');
+    assert.ok(tsRes.mutants.some((m) => m.line === 5 && m.mutator === 'ConditionalExpression' && m.replacement === 'true'));
+    assert.ok(tsRes.mutants.some((m) => m.line === 5 && m.mutator === 'EqualityOperator'));
+    assert.ok(tsRes.mutants.some((m) => m.line === 5 && m.mutator === 'LogicalOperator'));
+    assert.ok(tsRes.mutants.some((m) => m.line === 6 && m.mutator === 'ArithmeticOperator'));
+    assert.ok(tsRes.mutants.some((m) => m.line === 8 && m.mutator === 'NumericLiteral' && m.replacement === '0'));
+
+    // Cap enforcement sets budgetExhausted: true
+    const capped = generateLineMutants('src/billing.ts', tsSrc, [5, 6, 8], { maxMutants: 2 });
+    assert.equal(capped.mutants.length, 2);
+    assert.equal(capped.budgetExhausted, true);
+
+    // Python and Go syntax-safe mutations (including Python inline # comment)
+    const pyRes = generateLineMutants('billing.py', 'def ok(x, flag):\n    if x >= 10 and flag: # inline == comment\n        return True\n    return False\n', [2, 3]);
+    assert.ok(pyRes.mutants.some((m) => m.line === 2 && m.mutator === 'ConditionalExpression' && m.replacement === 'True'));
+    assert.ok(pyRes.mutants.some((m) => m.line === 2 && m.mutator === 'LogicalOperator' && m.mutatedContent.includes('# inline == comment')));
+    assert.equal(pyRes.mutants.some((m) => m.line === 2 && m.replacement === '!='), false);
+    assert.ok(pyRes.mutants.some((m) => m.line === 3 && m.mutator === 'BooleanLiteral' && m.replacement === 'False'));
+
+    const goRes = generateLineMutants('calc.go', 'package calc\nfunc Check(x int) int {\n\tif err := f(); err != nil {\n\t\treturn 0\n\t}\n\tif x > 0 {\n\t\treturn x - 1\n\t}\n\treturn 0\n}\n', [3, 4, 6, 7]);
+    assert.equal(goRes.mutants.some((m) => m.line === 3 && m.mutator === 'ConditionalExpression'), false, 'Go init-statement if must not replace whole header with bool');
+    assert.ok(goRes.mutants.some((m) => m.line === 3 && m.mutator === 'EqualityOperator' && m.replacement === '=='));
+    assert.ok(goRes.mutants.some((m) => m.line === 4 && m.mutator === 'NumericLiteral' && m.replacement === '1'));
+    assert.ok(goRes.mutants.some((m) => m.line === 6 && m.mutator === 'ConditionalExpression'));
+    assert.ok(goRes.mutants.some((m) => m.line === 7 && m.mutator === 'ArithmeticOperator' && m.replacement === '+'));
+
+    // CRLF preservation, escaped quotes, ==, !==, <=, <, ||, +
+    const crlfSrc = 'const s = "escaped \\" === quote";\r\nif (a !== b || c <= 5 || d < 3 || e == 1) {\r\n  return c + d;\r\n}\r\n';
+    const crlfRes = generateLineMutants('src/ops.js', crlfSrc);
+    assert.equal(crlfRes.mutants.some((m) => m.line === 1), false, 'escaped quote string must not mutate');
+    assert.ok(crlfRes.mutants.every((m) => m.mutatedContent.includes('\r\n')), 'must preserve CRLF line endings');
+    assert.ok(crlfRes.mutants.some((m) => m.replacement === '==='));
+    assert.ok(crlfRes.mutants.some((m) => m.replacement === '&&'));
+    assert.ok(crlfRes.mutants.some((m) => m.replacement === '>'));
+    assert.ok(crlfRes.mutants.some((m) => m.replacement === '>='));
+    assert.ok(crlfRes.mutants.some((m) => m.replacement === '!='));
+    assert.ok(crlfRes.mutants.some((m) => m.line === 3 && m.replacement === '-'));
+
+    // Zero-dependency Python stdlib LCOV tracer emits hit and missed DA lines
+    const pyCovDir = makeTmpDir();
+    fs.writeFileSync(path.join(pyCovDir, 'calc.py'), 'def classify(x):\n    if x > 0:\n        return "pos"\n    return "nonpos"\n', 'utf8');
+    fs.writeFileSync(
+      path.join(pyCovDir, 'test_calc.py'),
+      'import unittest\nfrom calc import classify\nclass T(unittest.TestCase):\n    def test_pos(self):\n        self.assertEqual(classify(5), "pos")\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(pyCovDir, '.sealit-pycov.py'), PYTHON_STDLIB_LCOV_SCRIPT, 'utf8');
+    execFileSync('python3', ['.sealit-pycov.py'], { cwd: pyCovDir, stdio: 'pipe' });
+    const lcov = fs.readFileSync(path.join(pyCovDir, 'coverage/lcov.info'), 'utf8');
+    assert.match(lcov, /SF:.*calc\.py/);
+    assert.match(lcov, /DA:3,1/);
+    assert.match(lcov, /DA:4,0/);
+
+    // cloneCheckWorkspace symlinks node_modules while skipping coverage/reports; extractAddedLineNumbers & normalizeZeroConfigNodeCmd
+    fs.mkdirSync(path.join(pyCovDir, 'node_modules/pkg'), { recursive: true });
+    fs.writeFileSync(path.join(pyCovDir, 'node_modules/pkg/index.js'), 'export default 1;\n', 'utf8');
+    const cloned = cloneCheckWorkspace(pyCovDir);
+    cleanups.push(() => fs.rmSync(cloned, { recursive: true, force: true }));
+    assert.equal(fs.lstatSync(path.join(cloned, 'node_modules')).isSymbolicLink(), true);
+    assert.equal(fs.existsSync(path.join(cloned, 'coverage')), false);
+
+    assert.deepEqual([...extractAddedLineNumbers('diff --git a/a.js b/a.js\n@@ -1,2 +10,3 @@\n ctx\n+added1\n-del\n+added2\n')], [11, 12]);
+    assert.equal(normalizeZeroConfigNodeCmd(null, pyCovDir), null);
+    assert.deepEqual(normalizeZeroConfigNodeCmd('pytest -q', pyCovDir), ['pytest', '-q']);
+    assert.deepEqual(normalizeZeroConfigNodeCmd('node --test "missing/**/*.test.mjs"', pyCovDir), ['node', '--test']);
+    fs.mkdirSync(path.join(pyCovDir, 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(pyCovDir, 'tests/ok.test.mjs'), '', 'utf8');
+    assert.deepEqual(normalizeZeroConfigNodeCmd('node --test "tests/**/*.test.mjs"', pyCovDir), ['node', '--test', 'tests/**/*.test.mjs']);
   });
 });

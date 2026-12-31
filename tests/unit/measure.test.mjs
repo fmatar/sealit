@@ -17,6 +17,7 @@ import {
   measureModuleCoverage,
   measureModuleMutation,
   resolveAffectedTests,
+  runCheck,
   runGate
 } from '../../.agent/scripts/lib/measure.mjs';
 import { buildReviewPlan } from '../../.agent/scripts/lib/guard.mjs';
@@ -1237,5 +1238,178 @@ describe('Ring 2: lib/measure.mjs', () => {
     assert.equal(gateRes.lastGate.modules[0].mutationStatus, 'diff-ignored-mutants');
     assert.equal(twoSessions.sessions.B.lastGate?.mutationStatus, 'diff-ignored-mutants', 'must persist lastGate to store.activeSessionId');
     assert.equal(twoSessions.sessions.A.lastGate, null);
+  });
+
+  it('v0.3.0: runCheck works with zero config across fresh JS, Python, and Go repos, enforces budgets and --fail-on, and keeps git status clean', { timeout: 120_000 }, () => {
+    // 1. Fresh zero-config JS repo: fake test runs code without asserting + leaves one branch uncovered
+    const jsRepo = createTempGitRepo({ withDevelop: false, initialBranch: 'main' });
+    cleanups.push(jsRepo.cleanup);
+    fs.writeFileSync(path.join(jsRepo.dir, 'package.json'), JSON.stringify({ name: 'fresh-js', type: 'module' }, null, 2) + '\n', 'utf8');
+    git(jsRepo.dir, 'add', 'package.json');
+    git(jsRepo.dir, 'commit', '-qm', 'chore: add package.json');
+    git(jsRepo.dir, 'checkout', '-q', '-b', 'feat/fake-js');
+
+    // Docs-only fast path before adding source files
+    fs.writeFileSync(path.join(jsRepo.dir, 'README.md'), '# Updated docs\n', 'utf8');
+    git(jsRepo.dir, 'add', 'README.md');
+    git(jsRepo.dir, 'commit', '-qm', 'docs: update readme');
+    const docsRes = runCheck(jsRepo.dir);
+    assert.equal(docsRes.verdict, 'pass');
+    assert.equal(docsRes.exitCode, 0);
+    assert.equal(docsRes.mutation.measured, 0);
+
+    fs.writeFileSync(
+      path.join(jsRepo.dir, 'billing.mjs'),
+      'export function charge(amount) {\n  if (amount <= 0) {\n    return 0;\n  }\n  return amount * 2;\n}\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(jsRepo.dir, 'billing.test.mjs'),
+      'import { test } from "node:test";\nimport { charge } from "./billing.mjs";\ntest("fake test with no assertion", () => {\n  charge(10);\n});\n',
+      'utf8'
+    );
+    git(jsRepo.dir, 'add', 'billing.mjs', 'billing.test.mjs');
+    git(jsRepo.dir, 'commit', '-qm', 'feat: billing with fake test');
+
+    const fakeJs = runCheck(jsRepo.dir);
+    assert.equal(fakeJs.verdict, 'fail');
+    assert.equal(fakeJs.exitCode, 1);
+    assert.ok(fakeJs.coverage.pct < 100);
+    assert.deepEqual(fakeJs.coverage.uncovered, [{ file: 'billing.mjs', lines: [3, 4] }]);
+    assert.ok(fakeJs.mutation.survived.length >= 1, 'expected surviving mutants on assertion-free JS test');
+    assert.equal(fakeJs.mutation.survived[0].file, 'billing.mjs');
+    assert.ok(fakeJs.reasons.some((r) => /survived on changed lines/.test(r)));
+    assert.equal(git(jsRepo.dir, 'status', '--porcelain').stdout.trim(), '', 'runCheck must leave git status completely clean');
+
+    // --fail-on coverage & --fail-on any trigger on low coverage even with --mutation off
+    const covFail = runCheck(jsRepo.dir, { failOn: 'coverage', mutation: 'off' });
+    assert.equal(covFail.exitCode, 1);
+    assert.equal(covFail.passed, false);
+    assert.ok(covFail.reasons.some((r) => /Changed-line coverage/.test(r)));
+    assert.equal(runCheck(jsRepo.dir, { failOn: 'any', mutation: 'off' }).exitCode, 1);
+
+    // --fail-on none reports verdict: fail while returning exitCode: 0 (comment-only mode)
+    const commentOnly = runCheck(jsRepo.dir, { failOn: 'none', mutation: 'off' });
+    assert.equal(commentOnly.exitCode, 0);
+    assert.equal(commentOnly.passed, true);
+    assert.equal(commentOnly.mutation.measured, 0);
+
+    // --max-mutants cap sets budgetExhausted: true and stops at cap
+    const cappedJs = runCheck(jsRepo.dir, { maxMutants: 1, failOn: 'none' });
+    assert.equal(cappedJs.mutation.measured, 1);
+    assert.equal(cappedJs.mutation.budgetExhausted, true);
+
+    // Fix the JS test with real assertions covering both branches -> verdict: pass!
+    fs.writeFileSync(
+      path.join(jsRepo.dir, 'billing.test.mjs'),
+      'import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { charge } from "./billing.mjs";\ntest("real assertions kill all mutants", () => {\n  assert.equal(charge(0), 0);\n  assert.equal(charge(-5), 0);\n  assert.equal(charge(10), 20);\n});\n',
+      'utf8'
+    );
+    const fixedJs = runCheck(jsRepo.dir);
+    assert.equal(fixedJs.verdict, 'pass', JSON.stringify(fixedJs));
+    assert.equal(fixedJs.exitCode, 0);
+    assert.equal(fixedJs.coverage.pct, 100);
+    assert.deepEqual(fixedJs.mutation.survived, []);
+    assert.equal(fixedJs.mutation.score, 100);
+
+    // 2. Fresh zero-config Python repo (real python3 stdlib unittest + trace LCOV + built-in diff mutation)
+    const pyRepo = createTempGitRepo({ withDevelop: false, initialBranch: 'main' });
+    cleanups.push(pyRepo.cleanup);
+    fs.writeFileSync(path.join(pyRepo.dir, 'pyproject.toml'), '[project]\nname = "fresh-py"\nversion = "0.1.0"\n', 'utf8');
+    git(pyRepo.dir, 'add', 'pyproject.toml');
+    git(pyRepo.dir, 'commit', '-qm', 'chore: init python');
+    git(pyRepo.dir, 'checkout', '-q', '-b', 'feat/fake-py');
+    fs.writeFileSync(path.join(pyRepo.dir, 'discount.py'), 'def apply_discount(price):\n    if price >= 100:\n        return price - 20\n    return price\n', 'utf8');
+    fs.writeFileSync(
+      path.join(pyRepo.dir, 'test_discount.py'),
+      'import unittest\nfrom discount import apply_discount\nclass TestDiscount(unittest.TestCase):\n    def test_smoke_no_assert(self):\n        apply_discount(150)\n',
+      'utf8'
+    );
+    git(pyRepo.dir, 'add', 'discount.py', 'test_discount.py');
+    git(pyRepo.dir, 'commit', '-qm', 'feat: python fake test');
+
+    const fakePy = runCheck(pyRepo.dir, { maxMutants: 4 });
+    assert.equal(fakePy.verdict, 'fail');
+    assert.equal(fakePy.exitCode, 1);
+    assert.deepEqual(fakePy.coverage.uncovered, [{ file: 'discount.py', lines: [4] }]);
+    assert.ok(fakePy.mutation.survived.length >= 1, 'expected surviving mutant on assertion-free Python test');
+    assert.equal(git(pyRepo.dir, 'status', '--porcelain').stdout.trim(), '', 'Python runCheck must keep git status clean');
+
+    // 3. Fresh zero-config Go repo (real go test -coverprofile + built-in diff mutation)
+    const goRepo = createTempGitRepo({ withDevelop: false, initialBranch: 'main' });
+    cleanups.push(goRepo.cleanup);
+    fs.writeFileSync(path.join(goRepo.dir, 'go.mod'), 'module example.com/freshgo\n\ngo 1.22\n', 'utf8');
+    git(goRepo.dir, 'add', 'go.mod');
+    git(goRepo.dir, 'commit', '-qm', 'chore: init go');
+    git(goRepo.dir, 'checkout', '-q', '-b', 'feat/fake-go');
+    fs.writeFileSync(
+      path.join(goRepo.dir, 'quota.go'),
+      'package freshgo\n\nfunc Allowed(used int) bool {\n\tif used > 10 {\n\t\treturn false\n\t}\n\treturn true\n}\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(goRepo.dir, 'quota_test.go'),
+      'package freshgo\n\nimport "testing"\n\nfunc TestAllowedFake(t *testing.T) {\n\t_ = Allowed(20)\n}\n',
+      'utf8'
+    );
+    git(goRepo.dir, 'add', 'quota.go', 'quota_test.go');
+    git(goRepo.dir, 'commit', '-qm', 'feat: go fake test');
+
+    const fakeGo = runCheck(goRepo.dir, { maxMutants: 3 });
+    assert.equal(fakeGo.verdict, 'fail');
+    assert.equal(fakeGo.exitCode, 1);
+    assert.ok(fakeGo.coverage.uncovered.some((u) => u.file === 'quota.go'));
+    assert.ok(fakeGo.mutation.survived.length >= 1, 'expected surviving mutant on assertion-free Go test');
+    assert.equal(git(goRepo.dir, 'status', '--porcelain').stdout.trim(), '', 'Go runCheck must keep git status clean');
+
+    // 4. Configured mutation command (sampling beyond maxMutants), --mutation on without runner, and failing baseline tests
+    const genRepo = createTempGitRepo({ withDevelop: false, initialBranch: 'main' });
+    cleanups.push(genRepo.cleanup);
+    git(genRepo.dir, 'checkout', '-q', '-b', 'feat/gen');
+    fs.writeFileSync(path.join(genRepo.dir, 'orphan.rs'), 'pub fn f() -> i32 { 1 }\n', 'utf8');
+    const noRunner = runCheck(genRepo.dir, { mutation: 'on' });
+    assert.equal(noRunner.verdict, 'fail');
+    assert.equal(noRunner.exitCode, 1);
+    assert.ok(noRunner.reasons.some((r) => /--mutation on/.test(r)));
+
+    fs.mkdirSync(path.join(genRepo.dir, '.agent'), { recursive: true });
+    fs.writeFileSync(
+      path.join(genRepo.dir, '.agent/sealit-config.json'),
+      JSON.stringify({
+        version: '0.1.0',
+        modules: [{
+          name: 'root', path: '.', language: 'javascript',
+          commands: {
+            test: `${process.execPath} -e "process.exit(0)"`,
+            mutation: `${process.execPath} -e "const fs=require('node:fs');fs.mkdirSync('reports/mutation',{recursive:true});fs.writeFileSync('reports/mutation/mutation.json',JSON.stringify({files:{'orphan.rs':{mutants:[{id:'1',mutatorName:'M',replacement:'0',location:{start:{line:1}},status:'Survived'},{id:'2',mutatorName:'M',replacement:'2',location:{start:{line:1}},status:'Killed'},{id:'3',mutatorName:'M',replacement:'3',location:{start:{line:1}},status:'Killed'}]}}}))"`
+          },
+          thresholds: { diffCoverage: null, mutationScore: 80 }
+        }]
+      }),
+      'utf8'
+    );
+    const cfgCapped = runCheck(genRepo.dir, { maxMutants: 2, failOn: 'survived' });
+    assert.equal(cfgCapped.mutation.measured, 2);
+    assert.equal(cfgCapped.mutation.budgetExhausted, true);
+    assert.equal(cfgCapped.mutation.survived.length, 1);
+    assert.equal(cfgCapped.exitCode, 1);
+
+    const cfgFull = runCheck(genRepo.dir, { maxMutants: 10, failOn: 'survived' });
+    assert.equal(cfgFull.mutation.measured, 3);
+    assert.equal(cfgFull.mutation.budgetExhausted, false);
+
+    // Failing baseline test reports 'Tests failed on current changes'
+    fs.writeFileSync(
+      path.join(genRepo.dir, '.agent/sealit-config.json'),
+      JSON.stringify({
+        version: '0.1.0',
+        modules: [{ name: 'root', path: '.', language: 'javascript', commands: { test: `${process.execPath} -e "process.exit(1)"` }, thresholds: { diffCoverage: null, mutationScore: null } }]
+      }),
+      'utf8'
+    );
+    const brokenTests = runCheck(genRepo.dir);
+    assert.equal(brokenTests.verdict, 'fail');
+    assert.equal(brokenTests.exitCode, 1);
+    assert.ok(brokenTests.reasons.includes('Tests failed on current changes'));
   });
 });

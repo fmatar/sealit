@@ -3,13 +3,13 @@
 Output docs/demo.gif
 Set FontSize 15
 Set Width 940
-Set Height 440
+Set Height 420
 Set Padding 24
 Set TypingSpeed 40ms
 
-Type "npx --yes @sealit/cli init --sshsig --agents antigravity,claude,cursor --yes"
+Type "npm test"
 Enter
-Sleep 3s
-Type "node .agent/scripts/sealit-engine.mjs doctor"
+Sleep 2s
+Type "npx --yes @sealit/cli check"
 Enter
 Sleep 4s

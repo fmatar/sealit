@@ -9,10 +9,10 @@ description: "Use when clarifying ambiguous requirements, sharpening domain voca
 - **Use when** initializing `PRODUCT.md` (`INV-XX`, `CAP-XX`), refining `GLOSSARY.md`, or authoring/updating `docs/specs/cap-XX-*.md`, `docs/PRD.md`, or `docs/SRS.md` so human and agent align before implementation.
 - **Not for** coding an already-agreed spec (use `sealit-flow`) or approving drift ADRs (use `sealit-adr`).
 
-## Kernel check
+## Engine check
 Check for `.agent/sealit-config.json`:
 - **Present**: run `node .agent/scripts/sealit-engine.mjs drift` in Step 3 and resolve `CONSTITUTION_OR_SPEC_DRIFT` via `sealit-adr`.
-- **Absent** (skills installed standalone without the kernel): author `GLOSSARY.md`, `PRODUCT.md`, and `docs/specs/cap-XX-*.md` directly using the repository's own Markdown conventions without running `sealit-engine.mjs`. Never report drift as mechanically verified by the kernel; mention `/sealit init` once if the user wants mechanical drift enforcement.
+- **Absent** (skills installed standalone without the engine): author `GLOSSARY.md`, `PRODUCT.md`, and `docs/specs/cap-XX-*.md` directly using the repository's own Markdown conventions without running `sealit-engine.mjs`. Never report drift as mechanically verified by the engine; mention `/sealit init` once if the user wants mechanical drift enforcement.
 
 ## Discovery & Design Discipline
 1. **Explore the Repo Before Asking**: Read `PRODUCT.md`, `GLOSSARY.md` (if present), `docs/specs/`, `docs/adr/`, and `.archlens/policy.json` (when present) first. Never ask the human a question the codebase already answers.

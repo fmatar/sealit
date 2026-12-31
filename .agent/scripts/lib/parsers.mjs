@@ -416,6 +416,7 @@ export function parseCoverageReport(repoRoot = '.', mod = {}, { baseBranch = nul
   }
 
   let diffLineCoverage = fileLineHits && sourceModFiles.length === 0 ? 100 : repoLineCoverage;
+  const uncovered = [];
   if (fileLineHits && sourceModFiles.length > 0) {
     const diffMap = new Map([...cs.patches.entries()].filter(([k]) => sourceSet.has(k)));
     const addedByFile = extractAddedLinesByFile(diffMap);
@@ -426,18 +427,22 @@ export function parseCoverageReport(repoRoot = '.', mod = {}, { baseBranch = nul
       const reported = fileLineHits.get(file);
       const renamedFrom = cs.renames?.get(file) || null;
       const promotedFromNonSource = Boolean(renamedFrom && !isTrackableSourceFile(renamedFrom));
+      const missedLines = [];
       if (promotedFromNonSource) {
         if (reported && reported.size > 0) {
-          for (const hits of reported.values()) {
+          for (const [ln, hits] of reported.entries()) {
             diffTotal++;
             if (hits > 0) diffHit++;
+            else missedLines.push(ln);
           }
         } else {
           const fullText = readFileSafe(path.resolve(absRepo, file)) || '';
-          for (const text of fullText.replace(/\r\n/g, '\n').split('\n')) {
-            if (isExecutableSourceLine(text)) diffTotal++;
+          const lines = fullText.replace(/\r\n/g, '\n').split('\n');
+          for (let i = 0; i < lines.length; i++) {
+            if (isExecutableSourceLine(lines[i])) { diffTotal++; missedLines.push(i + 1); }
           }
         }
+        if (missedLines.length > 0) uncovered.push({ file, lines: missedLines.sort((a, b) => a - b) });
         continue;
       }
       const addedLines = addedByFile.get(file);
@@ -447,20 +452,22 @@ export function parseCoverageReport(repoRoot = '.', mod = {}, { baseBranch = nul
           if (reported.has(ln)) {
             diffTotal++;
             if (reported.get(ln) > 0) diffHit++;
+            else missedLines.push(ln);
           }
         }
       } else {
-        for (const [, text] of addedLines.entries()) {
-          if (isExecutableSourceLine(text)) diffTotal++;
+        for (const [ln, text] of addedLines.entries()) {
+          if (isExecutableSourceLine(text)) { diffTotal++; missedLines.push(ln); }
         }
       }
+      if (missedLines.length > 0) uncovered.push({ file, lines: missedLines.sort((a, b) => a - b) });
     }
     diffLineCoverage = diffTotal > 0 ? Number(((diffHit / diffTotal) * 100).toFixed(2)) : 100;
   }
 
   const passed = threshold === null ? true : diffLineCoverage >= threshold;
   const reason = passed ? null : `Diff line coverage ${diffLineCoverage.toFixed(1)}% is below threshold ${threshold}%.`;
-  return { found: true, passed, file: relFound, threshold, repoLineCoverage, diffLineCoverage, formatted: `${diffLineCoverage.toFixed(1)}%`, reason };
+  return { found: true, passed, file: relFound, threshold, repoLineCoverage, diffLineCoverage, uncovered, formatted: `${diffLineCoverage.toFixed(1)}%`, reason };
 }
 
 export function extractChangedHunkRanges(diffText = '', { maxGapLines = 5, maxRanges = 25 } = {}) {
@@ -553,6 +560,7 @@ function parsePitestXml(xml, { absRepo, modCwd, rangeFilter, exemptSet }) {
   let survived = 0;
   let exempted = 0;
   let unmatchedCount = 0;
+  const survivedMutants = [];
   let m;
 
   while ((m = re.exec(cleanXml)) !== null) {
@@ -602,9 +610,13 @@ function parsePitestXml(xml, { absRepo, modCwd, rangeFilter, exemptSet }) {
     }
 
     if (detected === 'true') killed++;
-    else survived++;
+    else {
+      survived++;
+      const shortMut = (mutatorRaw.split('.').pop() || 'PitMutator').replace(/[^A-Za-z0-9_-]/g, '') || 'PitMutator';
+      survivedMutants.push({ file: relFile || sfName || '', line: lineNo, mutator: shortMut, replacement: parseXmlTagText(body, 'description') || mutMethod });
+    }
   }
-  return { killed, survived, exempted, unmatchedCount };
+  return { killed, survived, exempted, unmatchedCount, survivedMutants };
 }
 
 function parseCargoMutantsJson(parsed, { absRepo, modCwd, rangeFilter, exemptSet }) {
@@ -614,6 +626,7 @@ function parseCargoMutantsJson(parsed, { absRepo, modCwd, rangeFilter, exemptSet
   let survived = 0;
   let exempted = 0;
   let ignored = 0;
+  const survivedMutants = [];
 
   for (const o of outcomes) {
     const sum = String(o.summary || o.outcome || '').toLowerCase();
@@ -644,9 +657,12 @@ function parseCargoMutantsJson(parsed, { absRepo, modCwd, rangeFilter, exemptSet
     }
 
     if (isKilled) killed++;
-    else survived++;
+    else {
+      survived++;
+      survivedMutants.push({ file: relFile || rawFile, line: lineNo, mutator: 'CargoMutant', replacement: String(mut?.replacement ?? '') });
+    }
   }
-  return { killed, survived, exempted, ignored };
+  return { killed, survived, exempted, ignored, survivedMutants };
 }
 
 function parseGoMutestingText(txt, { absRepo, modCwd, rangeFilter, exemptSet = new Set() }) {
@@ -655,6 +671,7 @@ function parseGoMutestingText(txt, { absRepo, modCwd, rangeFilter, exemptSet = n
   let survived = 0;
   let exempted = 0;
   let unmatchedCount = 0;
+  const survivedMutants = [];
   for (const line of String(txt || '').replace(/\r\n/g, '\n').split('\n')) {
     const trimmed = line.trim();
     const isPass = /^PASS\b/.test(trimmed);
@@ -677,9 +694,12 @@ function parseGoMutestingText(txt, { absRepo, modCwd, rangeFilter, exemptSet = n
       if (mutId && exemptSet.has(`${relFile}::${mutId}`)) { exempted++; continue; }
     }
     if (isPass) killed++;
-    else survived++;
+    else {
+      survived++;
+      survivedMutants.push({ file: relFile || (coord ? coord[1] : ''), line: lineNo, mutator: 'GoMutant', replacement: trimmed });
+    }
   }
-  return { killed, survived, exempted, unmatchedCount };
+  return { killed, survived, exempted, unmatchedCount, survivedMutants };
 }
 
 export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, exemptions = null, strykerConfig = null } = {}) {
@@ -707,16 +727,16 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
     } catch { return null; }
   };
 
-  const finalize = ({ relFile, killed, survived, exempted = 0, ignored = 0, unmatchedCount = 0, diffScopedUnsupported = false, extraWarnings = [] }) => {
+  const finalize = ({ relFile, killed, survived, exempted = 0, ignored = 0, unmatchedCount = 0, survivedMutants = [], diffScopedUnsupported = false, extraWarnings = [] }) => {
     const allWarnings = extraWarnings.length > 0 ? [...warnings, ...extraWarnings] : warnings;
     const denom = killed + survived;
     if (denom === 0 && exempted === 0) {
-      return { found: true, passed: false, zeroMutants: true, ignored, unmatchedCount, ...(diffScopedUnsupported ? { diffScopedUnsupported: true } : {}), file: relFile, threshold, warnings: allWarnings, score: 0, formatted: '0.0%', reason: 'EMPTY_REPORT: 0 evaluable mutants found.' };
+      return { found: true, passed: false, zeroMutants: true, ignored, unmatchedCount, survivedMutants: [], ...(diffScopedUnsupported ? { diffScopedUnsupported: true } : {}), file: relFile, threshold, warnings: allWarnings, score: 0, formatted: '0.0%', reason: 'EMPTY_REPORT: 0 evaluable mutants found.' };
     }
     const score = denom === 0 ? 100 : Number(((killed / denom) * 100).toFixed(2));
     const passed = threshold === null ? true : score >= threshold;
     const reason = passed ? null : `Mutation score ${score.toFixed(1)}% is below threshold ${threshold}%.`;
-    return { found: true, passed, zeroMutants: false, ignored, unmatchedCount, ...(diffScopedUnsupported ? { diffScopedUnsupported: true } : {}), file: relFile, threshold, warnings: allWarnings, killed, survived, exempted, total: denom + exempted, score, formatted: `${score.toFixed(1)}%`, reason };
+    return { found: true, passed, zeroMutants: false, ignored, unmatchedCount, survivedMutants, ...(diffScopedUnsupported ? { diffScopedUnsupported: true } : {}), file: relFile, threshold, warnings: allWarnings, killed, survived, exempted, total: denom + exempted, score, formatted: `${score.toFixed(1)}%`, reason };
   };
 
   const strykerAbs = safeModReportPath(strykerRel);
@@ -726,6 +746,7 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
     let survived = 0;
     let exempted = 0;
     let ignored = 0;
+    const survivedMutants = [];
 
     for (const [rawFile, fileObj] of Object.entries(parsed.files || {})) {
       const relFile = normalizeReportPathToRepoRel(rawFile, absRepo, modCwd);
@@ -757,10 +778,18 @@ export function parseMutationReport(repoRoot = '.', mod = {}, { targets = null, 
           continue;
         }
         if (status === 'Killed' || status === 'Timeout') killed++;
-        else if (status === 'Survived' || status === 'NoCoverage' || status === 'RuntimeError') survived++;
+        else if (status === 'Survived' || status === 'NoCoverage' || status === 'RuntimeError') {
+          survived++;
+          survivedMutants.push({
+            file: relFile,
+            line: Number(mut?.location?.start?.line || 0),
+            mutator: String(mut.mutatorName || 'Mutant'),
+            replacement: String(mut.replacement ?? '')
+          });
+        }
       }
     }
-    return finalize({ relFile: strykerRel, killed, survived, exempted, ignored });
+    return finalize({ relFile: strykerRel, killed, survived, exempted, ignored, survivedMutants });
   }
 
   const pitAbs = pitRel ? safeModReportPath(pitRel) : null;

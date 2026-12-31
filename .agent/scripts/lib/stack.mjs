@@ -1,6 +1,7 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { fileExists, readFileSafe, resolveInsideRepo } from './git.mjs';
+import { fileExists, parseCommandArgv, readFileSafe, resolveInsideRepo } from './git.mjs';
 
 export const DEFAULT_QUALITY_THRESHOLDS = Object.freeze({
   diffCoverage: 85,
@@ -390,4 +391,224 @@ export function upgradeConfigToV010(rawCfg) {
     modules: cleanModules,
     exemptions: Array.isArray(config.exemptions) ? config.exemptions : []
   };
+}
+
+export const PYTHON_STDLIB_LCOV_SCRIPT = [
+  'import ast, os, sys, trace, unittest',
+  'root = os.path.realpath(os.getcwd())',
+  'sys.path.insert(0, root)',
+  'def run_suite():',
+  '    try:',
+  '        import pytest',
+  '        return pytest.main(["-q"]) == 0',
+  '    except ImportError:',
+  '        suite = unittest.defaultTestLoader.discover(root)',
+  '        res = unittest.TextTestRunner(stream=open(os.devnull, "w"), verbosity=0).run(suite)',
+  '        return res.wasSuccessful()',
+  'tr = trace.Trace(count=1, trace=0)',
+  'ok = tr.runfunc(run_suite)',
+  'if not ok: sys.exit(1)',
+  'counts = {}',
+  'for (fn, ln), c in tr.results().counts.items():',
+  '    rf = os.path.realpath(fn)',
+  '    if rf.startswith(root + os.sep) and not os.path.basename(rf).startswith(".sealit-"):',
+  '        counts.setdefault(rf, {})[ln] = counts.get(rf, {}).get(ln, 0) + c',
+  'os.makedirs("coverage", exist_ok=True)',
+  'with open("coverage/lcov.info", "w", encoding="utf-8") as out:',
+  '    for dirpath, dirnames, filenames in os.walk(root):',
+  '        dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in ("venv", "node_modules", "__pycache__", "coverage")]',
+  '        for f in sorted(filenames):',
+  '            if not f.endswith(".py") or f.startswith("test_") or f.endswith("_test.py") or f == "conftest.py": continue',
+  '            af = os.path.realpath(os.path.join(dirpath, f))',
+  '            try: tree = ast.parse(open(af, "r", encoding="utf-8").read(), filename=af)',
+  '            except Exception: continue',
+  '            stmts = sorted({n.lineno for n in ast.walk(tree) if isinstance(n, ast.stmt) and hasattr(n, "lineno") and not (isinstance(n, ast.Expr) and isinstance(getattr(n, "value", None), ast.Constant) and isinstance(n.value.value, str))})',
+  '            if not stmts: continue',
+  '            rel = os.path.relpath(af, root).replace(os.sep, "/")',
+  '            out.write(f"SF:{rel}\\n")',
+  '            fc = counts.get(af, {})',
+  '            lh = 0',
+  '            for ln in stmts:',
+  '                h = fc.get(ln, 0)',
+  '                if h > 0: lh += 1',
+  '                out.write(f"DA:{ln},{h}\\n")',
+  '            out.write(f"LF:{len(stmts)}\\nLH:{lh}\\nend_of_record\\n")'
+].join('\n');
+
+function maskStringsAndSplitComment(line, isPy) {
+  let masked = '';
+  let quote = '';
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < line.length) {
+        masked += '__';
+        i++;
+        continue;
+      }
+      if (ch === quote) {
+        quote = '';
+        masked += ch;
+      } else {
+        masked += '_';
+      }
+      continue;
+    }
+    if (!isPy && ch === '/' && line[i + 1] === '/') {
+      return { code: line.slice(0, i), maskedCode: masked, comment: line.slice(i) };
+    }
+    if (isPy && ch === '#') {
+      return { code: line.slice(0, i), maskedCode: masked, comment: line.slice(i) };
+    }
+    if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+    masked += ch;
+  }
+  return { code: line, maskedCode: masked, comment: '' };
+}
+
+export function generateLineMutants(relFile, rawContent, changedLines = null, { maxMutants = 60 } = {}) {
+  const eol = String(rawContent || '').includes('\r\n') ? '\r\n' : '\n';
+  const lines = String(rawContent || '').replace(/\r\n/g, '\n').split('\n');
+  const lineFilter = Array.isArray(changedLines) ? new Set(changedLines) : changedLines instanceof Set ? changedLines : null;
+  const isPy = /\.py$/i.test(relFile);
+  const isGoOrRs = /\.(?:go|rs)$/i.test(relFile);
+  const cap = Number.isInteger(maxMutants) && maxMutants > 0 ? maxMutants : 60;
+  const mutants = [];
+  const seen = new Set();
+  let budgetExhausted = false;
+
+  const pushMutant = (idx, nextLine, mutator, replacement) => {
+    if (nextLine === lines[idx]) return false;
+    const copy = [...lines];
+    copy[idx] = nextLine;
+    const mutatedContent = copy.join(eol);
+    if (seen.has(mutatedContent)) return false;
+    if (mutants.length >= cap) {
+      budgetExhausted = true;
+      return false;
+    }
+    seen.add(mutatedContent);
+    mutants.push({ file: relFile, line: idx + 1, mutator, replacement, mutatedContent });
+    return true;
+  };
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const lineNo = idx + 1;
+    if (lineFilter && !lineFilter.has(lineNo)) continue;
+    const trimmed = lines[idx].trim();
+    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('/*') || trimmed.startsWith('*') || trimmed.startsWith('@')) continue;
+    if (/^(?:import\b|from\s+\S+\s+import\b|package\s+\w+|(?:export\s+)?(?:type|interface)\s+\w+)/.test(trimmed)) continue;
+
+    const { code, maskedCode, comment } = maskStringsAndSplitComment(lines[idx], isPy);
+    if (!code.trim()) continue;
+    let addedOnLine = 0;
+
+    if (isPy) {
+      const cm = /^(\s*(?:if|elif)\s+)(.+?)(:\s*)$/.exec(code);
+      if (cm) {
+        for (const lit of ['True', 'False']) {
+          if (cm[2].trim() !== lit && pushMutant(idx, `${cm[1]}${lit}${cm[3]}${comment}`, 'ConditionalExpression', lit)) addedOnLine++;
+        }
+      }
+    } else if (isGoOrRs) {
+      const cm = /^(\s*(?:else\s+)?if\s+)(.+?)(\s*\{\s*)$/.exec(code);
+      if (cm && !maskedCode.includes(';') && !maskedCode.includes(':=') && !/\blet\b/.test(maskedCode)) {
+        for (const lit of ['true', 'false']) {
+          if (cm[2].trim() !== lit && pushMutant(idx, `${cm[1]}${lit}${cm[3]}${comment}`, 'ConditionalExpression', lit)) addedOnLine++;
+        }
+      }
+    } else {
+      const cm = /^(\s*(?:else\s+)?if\s*\()(.+)(\)\s*\{?\s*)$/.exec(code);
+      if (cm) {
+        for (const lit of ['true', 'false']) {
+          if (cm[2].trim() !== lit && pushMutant(idx, `${cm[1]}${lit}${cm[3]}${comment}`, 'ConditionalExpression', lit)) addedOnLine++;
+        }
+      }
+    }
+
+    const eqPairs = [['===', '!=='], ['!==', '==='], ['>=', '<'], ['<=', '>'], [' > ', ' <= '], [' < ', ' >= ']];
+    for (const [from, to] of eqPairs) {
+      const pos = maskedCode.indexOf(from);
+      if (pos !== -1 && pushMutant(idx, `${code.slice(0, pos)}${to}${code.slice(pos + from.length)}${comment}`, 'EqualityOperator', to.trim())) addedOnLine++;
+    }
+    const dblEq = /(?<![=!])==(?!=)/.exec(maskedCode);
+    if (dblEq && pushMutant(idx, `${code.slice(0, dblEq.index)}!=${code.slice(dblEq.index + 2)}${comment}`, 'EqualityOperator', '!=')) addedOnLine++;
+    const notEq = /!=(?!=)/.exec(maskedCode);
+    if (notEq && pushMutant(idx, `${code.slice(0, notEq.index)}==${code.slice(notEq.index + 2)}${comment}`, 'EqualityOperator', '==')) addedOnLine++;
+
+    const logPairs = isPy ? [[' and ', ' or '], [' or ', ' and ']] : [[' && ', ' || '], [' || ', ' && ']];
+    for (const [from, to] of logPairs) {
+      const pos = maskedCode.indexOf(from);
+      if (pos !== -1 && pushMutant(idx, `${code.slice(0, pos)}${to}${code.slice(pos + from.length)}${comment}`, 'LogicalOperator', to.trim())) addedOnLine++;
+    }
+
+    const boolRe = isPy ? /\b(True|False)\b/ : /\b(true|false)\b/;
+    const bm = boolRe.exec(maskedCode);
+    if (bm) {
+      const nextBool = isPy ? (bm[1] === 'True' ? 'False' : 'True') : (bm[1] === 'true' ? 'false' : 'true');
+      if (pushMutant(idx, `${code.slice(0, bm.index)}${nextBool}${code.slice(bm.index + bm[1].length)}${comment}`, 'BooleanLiteral', nextBool)) addedOnLine++;
+    }
+
+    const arithPairs = [[' * ', ' / '], [' - ', ' + '], ...(!/['"`]/.test(code) ? [[' + ', ' - ']] : [])];
+    for (const [from, to] of arithPairs) {
+      const pos = maskedCode.indexOf(from);
+      if (pos !== -1 && pushMutant(idx, `${code.slice(0, pos)}${to}${code.slice(pos + from.length)}${comment}`, 'ArithmeticOperator', to.trim())) addedOnLine++;
+    }
+
+    if (addedOnLine === 0) {
+      const nm = /\b(\d+)\b/.exec(maskedCode);
+      if (nm) {
+        const rep = nm[1] === '0' ? '1' : '0';
+        pushMutant(idx, `${code.slice(0, nm.index)}${rep}${code.slice(nm.index + nm[1].length)}${comment}`, 'NumericLiteral', rep);
+      }
+    }
+    if (budgetExhausted) break;
+  }
+
+  return { mutants, budgetExhausted };
+}
+
+const SKIP_CHECK_COPY_DIRS = new Set(['node_modules', '.venv', 'venv', 'target', '.stryker-tmp', '.worktrees', 'coverage', 'reports']);
+
+export function cloneCheckWorkspace(absRepo) {
+  const realpath = fs.realpathSync.native || fs.realpathSync;
+  const tmpRepo = realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-check-')));
+  fs.cpSync(absRepo, tmpRepo, {
+    recursive: true,
+    filter: (src) => src === absRepo || !SKIP_CHECK_COPY_DIRS.has(path.basename(src))
+  });
+  for (const linkDir of ['node_modules', '.venv', 'venv']) {
+    const srcLink = path.join(absRepo, linkDir);
+    const dstLink = path.join(tmpRepo, linkDir);
+    if (fileExists(srcLink) && !fileExists(dstLink)) {
+      fs.symlinkSync(srcLink, dstLink, process.platform === 'win32' ? 'junction' : 'dir');
+    }
+  }
+  return tmpRepo;
+}
+
+export function extractAddedLineNumbers(patch = '') {
+  const out = new Set();
+  let ln = 0;
+  let inHunk = false;
+  for (const line of String(patch || '').replace(/\r\n/g, '\n').split('\n')) {
+    if (line.startsWith('diff --git ')) { inHunk = false; continue; }
+    const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (m) { ln = Number(m[1]); inHunk = true; continue; }
+    if (!inHunk) continue;
+    if (line.startsWith('+')) out.add(ln++);
+    else if (line.startsWith(' ')) ln++;
+  }
+  return out;
+}
+
+export function normalizeZeroConfigNodeCmd(cmdSpec, cwd) {
+  if (!cmdSpec) return cmdSpec;
+  const parsed = parseCommandArgv(cmdSpec);
+  if (parsed.file !== 'node' || !parsed.args.includes('--test')) return [parsed.file, ...parsed.args];
+  const globs = parsed.args.filter((a) => !a.startsWith('-') && /[?*]/.test(a));
+  if (globs.length > 0 && globs.every((g) => fs.globSync(g, { cwd }).length === 0)) {
+    return [parsed.file, ...parsed.args.filter((a) => !globs.includes(a))];
+  }
+  return [parsed.file, ...parsed.args];
 }
