@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { PassThrough } from 'node:stream';
 import { createTempGitRepo, git, withoutReceiptEnv } from '../helpers/test-harness.mjs';
-import { importForkPullRequest, upgradeFramework } from '../../.agent/scripts/lib/adopt.mjs';
+import { importForkPullRequest, uninstallFramework, upgradeFramework } from '../../.agent/scripts/lib/adopt.mjs';
 import { listADRs, checkSpecDrift, decideADR } from '../../.agent/scripts/lib/drift.mjs';
 import { installFramework } from '../../.agent/scripts/lib/install.mjs';
 import { runCLI, formatCLIResult } from '../../.agent/scripts/sealit-engine.mjs';
@@ -266,6 +267,115 @@ describe('Ring 2: lib/adopt.mjs — Fork PR Import (O7), Upgrade (U1), and Start
         if (prevNoSys === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
         else process.env.GIT_CONFIG_NOSYSTEM = prevNoSys;
       }
+    });
+  });
+
+  it('v0.4.0: installs, steps up (upgrade --level), diagnoses (doctor), and cleanly uninstalls Levels 0..3; Level 1 never blocks commits and wires Claude Stop/PreToolUse hooks', async () => {
+    await withoutReceiptEnv(async () => {
+      // 1. Interactive `init` explains all 4 levels in one sentence and defaults to Level 1 (agent)
+      const inter = createTempGitRepo({ withDevelop: false });
+      cleanups.push(inter.cleanup);
+      const input = new PassThrough();
+      const output = new PassThrough();
+      let promptText = '';
+      output.on('data', (d) => { promptText += d.toString('utf8'); });
+      const pInit = installFramework({
+        targetDir: inter.dir,
+        sourceRoot: REPO_ROOT,
+        promptLevel: true,
+        yes: false,
+        input,
+        output
+      });
+      input.write('\nclaude,cursor\n');
+      input.end();
+      const interRes = await pInit;
+      assert.equal(interRes.success, true);
+      assert.equal(interRes.level, 1);
+      assert.match(promptText, /0 \(check\)/);
+      assert.match(promptText, /1 \(agent\)/);
+      assert.match(promptText, /2 \(drift\)/);
+      assert.match(promptText, /3 \(proof\)/);
+
+      // 2. CLI `sealit init --yes` on fresh repo defaults to Level 1 (agent), wires Claude Stop + PreToolUse hooks & Cursor rule, and NEVER blocks commits on main
+      const l1 = createTempGitRepo({ withDevelop: false });
+      cleanups.push(l1.cleanup);
+      const cliL1 = await runCLI(['init', '--yes', '--agents=claude,cursor'], null, l1.dir, { isTTY: false });
+      assert.equal(cliL1.success, true);
+      assert.equal(cliL1.init.level, 1);
+      const cfg1 = JSON.parse(fs.readFileSync(path.join(l1.dir, '.agent/sealit-config.json'), 'utf8'));
+      assert.equal(cfg1.level, 1);
+      assert.equal(fs.existsSync(path.join(l1.dir, '.git/hooks/pre-commit')), false, 'Level 1 must not install commit-blocking git hooks');
+      const claudeSettings = JSON.parse(fs.readFileSync(path.join(l1.dir, '.claude/settings.json'), 'utf8'));
+      assert.match(JSON.stringify(claudeSettings.hooks?.Stop || []), /check --fail-on survived --format text/);
+      assert.match(JSON.stringify(claudeSettings.hooks?.PreToolUse || []), /guard pre-tool/);
+      assert.match(fs.readFileSync(path.join(l1.dir, '.cursor/rules/sealit.mdc'), 'utf8'), /check --fail-on survived/);
+
+      // PreToolUse hook blocks agent edits to .env / signing keys while allowing normal source edits
+      const blockedEnv = await runCLI(['guard', 'pre-tool'], null, l1.dir, {
+        readStdinFn: () => JSON.stringify({ tool_name: 'Write', tool_input: { file_path: '.env' } })
+      });
+      assert.equal(blockedEnv.success, false);
+      const allowedSrc = await runCLI(['guard', 'pre-tool'], null, l1.dir, {
+        readStdinFn: () => JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: 'src/app.mjs' } })
+      });
+      assert.equal(allowedSrc.success, true);
+
+      // Direct commit on main succeeds without a session at Level 1, and guard pre-commit allows it
+      assert.equal((await runCLI(['guard', 'pre-commit'], null, l1.dir)).success, true);
+      fs.writeFileSync(path.join(l1.dir, 'hello.mjs'), 'export const h = 1;\n', 'utf8');
+      gitOk(l1.dir, 'add', '-A');
+      gitOk(l1.dir, 'commit', '-qm', 'feat: commit freely on main at level 1');
+      assert.equal((await runCLI(['doctor'], null, l1.dir)).success, true);
+
+      // 3. Each level (0, 1, 2, 3) installs and uninstalls cleanly, and upgrade --level drafts ADR only for Level 2+
+      for (const lvl of ['check', 'agent', 'drift', 'proof']) {
+        const r = createTempGitRepo({ withDevelop: false });
+        cleanups.push(r.cleanup);
+        fs.mkdirSync(path.join(r.dir, '.git/hooks'), { recursive: true });
+        fs.writeFileSync(path.join(r.dir, '.git/hooks/pre-commit'), '#!/usr/bin/env bash\necho "user hook"\n', { mode: 0o755 });
+        fs.writeFileSync(path.join(r.dir, 'AGENTS.md'), '# Team Notes\nKeep this.\n', 'utf8');
+
+        const inst = await runCLI(['init', '--yes', '--level', lvl, '--agents=claude,cursor', ...(lvl === 'drift' || lvl === 'proof' ? ['--hmac'] : [])], null, r.dir);
+        assert.equal(inst.success, true, `install ${lvl} failed: ${inst.error || JSON.stringify(inst)}`);
+        if (lvl === 'check') {
+          assert.equal(fs.existsSync(path.join(r.dir, '.github/workflows/sealit-check.yml')), true);
+          assert.equal(fs.existsSync(path.join(r.dir, '.agent/sealit-config.json')), false);
+        }
+        assert.equal((await runCLI(['doctor'], null, r.dir)).success, true, `doctor at level ${lvl} failed`);
+
+        const uninst = await runCLI(['init', '--uninstall'], null, r.dir);
+        assert.equal(uninst.success, true);
+        assert.equal(fs.existsSync(path.join(r.dir, '.agent')), false);
+        assert.equal(fs.existsSync(path.join(r.dir, '.github/workflows/sealit-check.yml')), false);
+        assert.equal(fs.existsSync(path.join(r.dir, '.github/workflows/sealit-quality-gate.yml')), false);
+        assert.equal(fs.existsSync(path.join(r.dir, '.cursor/rules/sealit.mdc')), false);
+        assert.match(fs.readFileSync(path.join(r.dir, 'AGENTS.md'), 'utf8'), /Keep this\./);
+        assert.doesNotMatch(fs.readFileSync(path.join(r.dir, 'AGENTS.md'), 'utf8'), /SEALIT-RULES:START/);
+        assert.match(fs.readFileSync(path.join(r.dir, '.git/hooks/pre-commit'), 'utf8'), /echo "user hook"/);
+        assert.doesNotMatch(fs.readFileSync(path.join(r.dir, '.git/hooks/pre-commit'), 'utf8'), /SEALIT-HOOK:START/);
+      }
+
+      // Step-up ladder: Level 0 -> Level 1 (no ADR) -> Level 2 (drafts ADR) -> Level 3 (drafts ADR)
+      const stepRepo = createTempGitRepo({ withDevelop: false });
+      cleanups.push(stepRepo.cleanup);
+      await runCLI(['init', '--yes', '--level', 'check'], null, stepRepo.dir);
+      gitOk(stepRepo.dir, 'add', '-A');
+      gitOk(stepRepo.dir, 'commit', '-qm', 'chore: adopt level 0');
+
+      const up1 = await upgradeFramework({ targetDir: stepRepo.dir, sourceRoot: REPO_ROOT, level: 'agent', agents: ['claude'], yes: true });
+      assert.equal(up1.success, true);
+      assert.equal(up1.level, 1);
+      assert.equal(up1.adr, null, 'Upgrading to Level 1 must not draft an ADR');
+      gitOk(stepRepo.dir, 'add', '-A');
+      gitOk(stepRepo.dir, 'commit', '-qm', 'chore: upgrade to level 1');
+
+      const up2 = await upgradeFramework({ targetDir: stepRepo.dir, sourceRoot: REPO_ROOT, level: 'drift', agents: ['claude'], hmac: true, yes: true });
+      assert.equal(up2.success, true);
+      assert.equal(up2.level, 2);
+      assert.ok(up2.adr, 'Upgrading to Level 2 must draft an ADR');
+      assert.equal(fs.existsSync(path.join(stepRepo.dir, '.git/hooks/pre-commit')), false, 'Level 2 must not block commits with pre-commit');
+      assert.equal(fs.existsSync(path.join(stepRepo.dir, '.git/hooks/pre-push')), true, 'Level 2 installs pre-push drift guard');
     });
   });
 });

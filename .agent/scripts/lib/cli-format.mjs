@@ -1,4 +1,4 @@
-export function buildHelpText(version = '0.3.0') {
+export function buildHelpText(version = '0.4.0') {
   return `Sealit v${version} — catches when your AI agent fakes its tests
 
 Usage:
@@ -8,8 +8,8 @@ Quick Check (zero config):
   check [--base <ref>] [--format text|json|markdown] [--mutation auto|on|off] [--budget <seconds>] [--max-mutants <n>] [--fail-on survived|coverage|any|none]
 
 Onboarding & Health:
-  init [--agents antigravity,claude,cursor,codex,copilot] [--sshsig] [--ssh-key <pub>] [--hmac] [--global] [--yes] [--force]
-  upgrade [--create-adr] [--force]                      Upgrade vendored engine, skills & workflow and draft ADR
+  init [--level check|agent|drift|proof] [--agents antigravity,claude,cursor,codex,copilot] [--sshsig] [--ssh-key <pub>] [--hmac] [--uninstall] [--global] [--yes] [--force]
+  upgrade [--create-adr] [--level check|agent|drift|proof] [--force]  Upgrade engine/level, skills & workflow
   doctor [--fix]                                        Verify Node >=22, config, hooks, key & skills
   config check                                          Validate .agent/sealit-config.json
   hooks install                                         Install/chain Git hooks
@@ -42,7 +42,7 @@ export const VALUE_TAKING_FLAGS = new Set([
   '--agents', '--agent', '--target', '--home', '--ssh-key', '--provider', '--issue', '--title', '--type', '--branch', '--base', '--worktree',
   '--ticket', '--scope', '--supersedes', '--files', '--context', '--decision', '--consequences', '--id', '--status',
   '--by', '--reviewer', '--reason', '--mutant', '--file', '--verdict', '--pr', '--notes', '--peer-review',
-  '--arch-review', '--sha', '--approvals', '--keep', '--remote', '--format', '--mutation', '--budget', '--max-mutants', '--fail-on'
+  '--arch-review', '--sha', '--approvals', '--keep', '--remote', '--format', '--mutation', '--budget', '--max-mutants', '--fail-on', '--level'
 ]);
 
 export function extractGlobalFlags(rawArgs = []) {
@@ -202,8 +202,11 @@ export function formatCLIResult(cmd, res = {}) {
       return formatCheckResult(res.check || res, res.format || 'text', { passed: typeof res.success === 'boolean' ? res.success : null });
     case 'init':
     case 'install':
+    case 'uninstall':
+      if (res.init?.uninstalled) return res.init.message || 'Uninstalled sealit.';
       if (res.init?.errors?.length) return `Init failed: ${res.init.errors.join('; ')}`;
-      return `Initialized sealit (${(res.init?.agents || []).join(', ')})${res.init?.allowedSignersCreated ? '; created .agent/allowed_signers (SSHSIG, zero CI secret).' : res.init?.receiptKeyCreated ? '; created .agent/.receipt-key (gitignored). Store it as CI secret SEALIT_RECEIPT_KEY.' : ''}${res.init?.seededAdr ? `; seeded ${res.init.seededAdr}.` : ''}`;
+      if (res.init?.level === 0) return `Initialized sealit level 0 (check): wrote ${res.init.workflowPath}.`;
+      return `Initialized sealit${typeof res.init?.level === 'number' ? ` level ${res.init.level} (${res.init.levelName})` : ''} (${(res.init?.agents || []).join(', ')})${res.init?.allowedSignersCreated ? '; created .agent/allowed_signers (SSHSIG, zero CI secret).' : res.init?.receiptKeyCreated ? '; created .agent/.receipt-key (gitignored). Store it as CI secret SEALIT_RECEIPT_KEY.' : ''}${res.init?.seededAdr ? `; seeded ${res.init.seededAdr}.` : ''}`;
     case 'upgrade':
       return res.upgrade?.message || (res.success ? 'Upgraded sealit.' : 'Upgrade failed.');
     case 'fork-pr':

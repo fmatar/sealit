@@ -162,4 +162,70 @@ describe('Ring 1: lib/session.mjs', () => {
     assert.equal(Boolean(pruned.entries['root:newest-hash']), true);
     assert.equal(Boolean(pruned.entries['root:h0']), false);
   });
+
+  it('v0.4.0: computeTreeHash reuses identical hash across audit-only receipt commits and protected-branch merge commits while runGate rejects git-tracked gate-cache.json', async () => {
+    const { runGate } = await import('../../.agent/scripts/lib/measure.mjs');
+    const { dir, cleanup } = createTempGitRepo({ withDevelop: true });
+    cleanups.push(cleanup);
+
+    fs.mkdirSync(path.join(dir, '.agent'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, '.agent/sealit-config.json'),
+      JSON.stringify({
+        version: '0.1.0',
+        archlens: { enabled: false, policyPath: '.archlens/policy.json' },
+        modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }],
+        exemptions: []
+      }, null, 2) + '\n',
+      'utf8'
+    );
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'chore: baseline');
+    git(dir, 'branch', '-f', 'main', 'develop');
+
+    const pol = { commands: { test: 'npm test' }, thresholds: { diffCoverage: 85, mutationScore: 80 } };
+    git(dir, 'checkout', '-q', '-b', 'feat/tree-reuse', 'develop');
+    fs.writeFileSync(path.join(dir, 'app.mjs'), 'export const x = 1;\n', 'utf8');
+    git(dir, 'add', 'app.mjs');
+    git(dir, 'commit', '-qm', 'feat: add app');
+    const hBeforeReceipt = computeTreeHash({ repoRoot: dir, modulePath: '.', checkType: 'gate', baseBranch: 'develop', modulePolicy: pol });
+    assert.equal(hBeforeReceipt.cacheable, true);
+
+    // 1. Audit-only receipt commit changes headSha, NOT content tree -> computeTreeHash MUST match!
+    fs.mkdirSync(path.join(dir, 'docs/audit/records/2027/01'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'docs/audit/records/2027/01/20270101T000000000Z-receipt-11223344.json'), '{"ok":true}\n', 'utf8');
+    git(dir, 'add', 'docs/audit/records');
+    git(dir, 'commit', '-qm', 'chore(audit): seal receipt');
+    const hAfterReceipt = computeTreeHash({ repoRoot: dir, modulePath: '.', checkType: 'gate', baseBranch: 'develop', modulePolicy: pol });
+    assert.equal(hAfterReceipt.hash, hBeforeReceipt.hash, 'Audit-only receipt commit must preserve computeTreeHash');
+
+    // 2. Merging feat/tree-reuse -> develop and opening develop -> main PR (or merging into main) preserves (baseTreeSha, treeSha) -> computeTreeHash MUST match!
+    git(dir, 'checkout', '-q', 'develop');
+    git(dir, 'merge', '--no-ff', '-qm', 'Merge feat/tree-reuse', 'feat/tree-reuse');
+    const hOnDevelop = computeTreeHash({ repoRoot: dir, modulePath: '.', checkType: 'gate', baseBranch: 'main', modulePolicy: pol });
+    assert.equal(hOnDevelop.hash, hBeforeReceipt.hash, 'develop push against main with identical trees must reuse computeTreeHash');
+
+    git(dir, 'checkout', '-q', 'main');
+    git(dir, 'merge', '--no-ff', '-qm', 'Release to main', 'develop');
+    const hOnMain = computeTreeHash({ repoRoot: dir, modulePath: '.', checkType: 'gate', modulePolicy: pol });
+    assert.equal(hOnMain.hash, hBeforeReceipt.hash, 'main merge commit with identical base/head content trees must reuse computeTreeHash');
+
+    // 3. Changing source content invalidates immediately
+    git(dir, 'checkout', '-q', '-b', 'feat/changed', 'main');
+    fs.writeFileSync(path.join(dir, 'app.mjs'), 'export const x = 2;\n', 'utf8');
+    git(dir, 'add', 'app.mjs');
+    git(dir, 'commit', '-qm', 'feat: edit app');
+    const hEdited = computeTreeHash({ repoRoot: dir, modulePath: '.', checkType: 'gate', baseBranch: 'main', modulePolicy: pol });
+    assert.notEqual(hEdited.hash, hBeforeReceipt.hash);
+
+    // 4. Security: git-tracked .agent/.cache/gate-cache.json is ignored by readGateCache and rejected fail-closed by runGate!
+    writeGateCache(dir, 'root', hEdited.hash, { passed: true, diffCoveragePct: 100, mutationPct: 100 });
+    assert.equal(readGateCache(dir, 'root', hEdited.hash)?.passed, true);
+    git(dir, 'add', '-f', '.agent/.cache/gate-cache.json');
+    git(dir, 'commit', '-qm', 'evil: commit poisoned gate-cache.json');
+    assert.equal(readGateCache(dir, 'root', hEdited.hash), null, 'Git-tracked gate-cache.json must never be trusted');
+    const poisonedGate = runGate(dir, { baseBranch: 'main' });
+    assert.equal(poisonedGate.passed, false);
+    assert.match(poisonedGate.reason || '', /gate-cache\.json/i);
+  });
 });

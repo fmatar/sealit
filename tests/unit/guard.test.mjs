@@ -947,4 +947,103 @@ describe('Ring 2: lib/guard.mjs', () => {
       assert.match(r.prompt, /truncated at 32kB; inspect omitted modifiedFiles directly/i);
     }
   });
+
+  it('v0.4.0: trunk-by-default merges pure docs-only PRs directly to main without a signed receipt (unless receipts.requireForDocsOnly=true) while failing closed on secrets or code/spec drift', async () => {
+    const { runCLI } = await import('../../.agent/scripts/sealit-engine.mjs');
+    const { dir, cleanup } = createTempGitRepo({ withDevelop: false });
+    cleanups.push(cleanup);
+
+    await withoutReceiptEnv(async () => {
+      process.env.SEALIT_RECEIPT_KEY = 'trunk-docs-key';
+      try {
+        fs.mkdirSync(path.join(dir, '.agent'), { recursive: true });
+        fs.writeFileSync(
+          path.join(dir, '.agent/sealit-config.json'),
+          JSON.stringify(
+            {
+              version: '0.1.0',
+              level: 3,
+              branching: 'trunk',
+              receipts: { requireForDocsOnly: false },
+              archlens: { enabled: false, policyPath: '.archlens/policy.json' },
+              modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }],
+              exemptions: []
+            },
+            null,
+            2
+          ) + '\n',
+          'utf8'
+        );
+        fs.writeFileSync(path.join(dir, 'README.md'), '# App\n', 'utf8');
+        fs.writeFileSync(path.join(dir, 'PRODUCT.md'), '# Product\n', 'utf8');
+        git(dir, 'add', '-A');
+        git(dir, 'commit', '-qm', 'chore: trunk baseline');
+
+        // 1. Pure docs-only badge edit on trunk feature branch -> 1 PR to main, zero receipt signing!
+        const s1 = beginSession({ issueId: 'DOC-1', title: 'add badge', type: 'docs', branch: 'docs/badge', checkout: true, repoRoot: dir });
+        assert.equal(s1.success, true);
+        assert.equal(s1.session.baseBranch, 'main');
+        fs.writeFileSync(path.join(dir, 'README.md'), '# App\n\n![Sealit](https://img.shields.io/badge/sealit-checked-green)\n', 'utf8');
+        git(dir, 'add', 'README.md');
+        git(dir, 'commit', '-qm', 'docs: add badge');
+        const docsSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+
+        // Standalone `sealit verify` stays strict on cryptographic receipts
+        const strictVer = await runCLI(['verify', '--sha', docsSha, '--branch', 'docs/badge'], null, dir, { isTTY: false });
+        assert.equal(strictVer.success, false);
+
+        // `sealit guard verify` and `verifyMergeGuard` permit pure docs-only PRs without a receipt
+        const guardVer = await runCLI(['guard', 'verify', '--sha', docsSha, '--branch', 'docs/badge'], null, dir, { isTTY: false });
+        assert.equal(guardVer.success, true, guardVer.error);
+        assert.equal(guardVer.verify?.docsOnlyBypass, true);
+
+        git(dir, 'checkout', '-q', 'main');
+        const mg = verifyMergeGuard({ targetBranch: 'main', sourceBranch: 'docs/badge', sourceSha: docsSha, repoRoot: dir });
+        assert.equal(mg.allowed, true, mg.message);
+        assert.equal(mg.docsOnlyBypass, true);
+
+        git(dir, 'merge', '--no-ff', '-qm', 'Merge docs/badge into main', 'docs/badge');
+        const mainAfterDocs = git(dir, 'rev-parse', 'main').stdout.trim();
+        const postMergeVer = await runCLI(['guard', 'verify', '--sha', mainAfterDocs], null, dir, { isTTY: false });
+        assert.equal(postMergeVer.success, true, postMergeVer.error);
+
+        // 2. Secret leaked inside README.md MUST fail closed
+        beginSession({ issueId: 'DOC-2', title: 'leak secret', type: 'docs', branch: 'docs/leak', checkout: true, repoRoot: dir });
+        fs.writeFileSync(path.join(dir, 'README.md'), `# App\ntoken = ghp_${'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'}\n`, 'utf8');
+        git(dir, 'add', 'README.md');
+        git(dir, 'commit', '-qm', 'docs: leak');
+        const leakSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+        git(dir, 'checkout', '-q', 'main');
+        assert.equal(verifyMergeGuard({ targetBranch: 'main', sourceBranch: 'docs/leak', sourceSha: leakSha, repoRoot: dir }).allowed, false);
+        assert.equal((await runCLI(['guard', 'verify', '--sha', leakSha, '--branch', 'docs/leak'], null, dir, { isTTY: false })).success, false);
+
+        // 3. PRODUCT.md / code changes are NOT docs-only and MUST fail closed without a signed receipt
+        beginSession({ issueId: 'DOC-3', title: 'product edit', type: 'docs', branch: 'docs/prod', checkout: true, repoRoot: dir });
+        fs.writeFileSync(path.join(dir, 'PRODUCT.md'), '# Product v2\n', 'utf8');
+        git(dir, 'add', 'PRODUCT.md');
+        git(dir, 'commit', '-qm', 'docs: prod');
+        const prodSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+        git(dir, 'checkout', '-q', 'main');
+        assert.equal(verifyMergeGuard({ targetBranch: 'main', sourceBranch: 'docs/prod', sourceSha: prodSha, repoRoot: dir }).allowed, false);
+
+        // 4. When receipts.requireForDocsOnly is true on main, unsigned docs-only merges are blocked
+        const cfg = JSON.parse(fs.readFileSync(path.join(dir, '.agent/sealit-config.json'), 'utf8'));
+        cfg.receipts = { requireForDocsOnly: true };
+        fs.writeFileSync(path.join(dir, '.agent/sealit-config.json'), JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+        git(dir, 'add', '.agent/sealit-config.json');
+        git(dir, 'commit', '-qm', 'chore: require docs receipts');
+
+        beginSession({ issueId: 'DOC-4', title: 'strict docs', type: 'docs', branch: 'docs/strict', checkout: true, repoRoot: dir });
+        fs.writeFileSync(path.join(dir, 'README.md'), '# App strict\n', 'utf8');
+        git(dir, 'add', 'README.md');
+        git(dir, 'commit', '-qm', 'docs: strict');
+        const strictSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+        git(dir, 'checkout', '-q', 'main');
+        assert.equal(verifyMergeGuard({ targetBranch: 'main', sourceBranch: 'docs/strict', sourceSha: strictSha, repoRoot: dir }).allowed, false);
+        assert.equal((await runCLI(['guard', 'verify', '--sha', strictSha, '--branch', 'docs/strict'], null, dir, { isTTY: false })).success, false);
+      } finally {
+        delete process.env.SEALIT_RECEIPT_KEY;
+      }
+    });
+  });
 });

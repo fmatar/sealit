@@ -158,13 +158,25 @@ export function hasBranch(branchName, repoRoot = '.', refsMap = null) {
   return false;
 }
 
+export function readConfiguredBranching(repoRoot = '.') {
+  try {
+    const raw = readFileSafe(path.resolve(repoRoot, '.agent/sealit-config.json'));
+    if (!raw) return null;
+    const b = JSON.parse(raw)?.branching;
+    return b === 'trunk' || b === 'gitflow' ? b : null;
+  } catch {
+    return null;
+  }
+}
+
 export function hasDevelopBranch(repoRoot = '.') {
+  if (readConfiguredBranching(repoRoot) === 'trunk') return false;
   return hasBranch('develop', repoRoot);
 }
 
 export function resolveDefaultBaseBranch(repoRoot = '.', refsMap = null) {
   const refs = refsMap || readGitRefsMap(repoRoot);
-  if (hasBranch('develop', repoRoot, refs)) return 'develop';
+  if (readConfiguredBranching(repoRoot) !== 'trunk' && hasBranch('develop', repoRoot, refs)) return 'develop';
   if (hasBranch('main', repoRoot, refs)) return 'main';
   if (refs.has('refs/remotes/origin/HEAD')) {
     const originHead = (gitOutput(['symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD'], repoRoot) || '').trim();

@@ -363,4 +363,25 @@ describe('Ring 2: lib/workflow.mjs — Polyglot CI Workflow Generation & Pre-Ins
       "Expected unpinned 'Setup Bun' step to require upgrade"
     );
   });
+
+  it('v0.4.0: fetches refs/notes/sealit in GitHub/GitLab CI, syncs notes in pre-push hook, and caches .agent/.cache/gate-cache.json for tree-hash gate reuse', async () => {
+    const { buildManagedHookBlock } = await import('../../.agent/scripts/lib/hooks.mjs');
+    const dir = makeTmpDir();
+    fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"stryker-notes"}\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'stryker.config.json'), '{"incremental":true}\n', 'utf8');
+
+    const ghYaml = buildQualityGateWorkflow({ repoRoot: dir });
+    assert.match(ghYaml, /refs\/notes\/sealit:refs\/notes\/sealit/);
+    assert.match(ghYaml, /\.agent\/\.cache\/gate-cache\.json/);
+    assert.doesNotMatch(ghYaml, /gate --no-cache/);
+    assert.match(ghYaml, /\bgate\b/);
+
+    const glYaml = buildGitLabCIWorkflow({ repoRoot: dir });
+    assert.match(glYaml, /refs\/notes\/sealit:refs\/notes\/sealit/);
+    assert.doesNotMatch(glYaml, /gate --no-cache/);
+
+    const prePushHook = buildManagedHookBlock('pre-push');
+    assert.match(prePushHook, /SEALIT_NOTES_SYNCING/);
+    assert.match(prePushHook, /refs\/notes\/sealit:refs\/notes\/sealit/);
+  });
 });

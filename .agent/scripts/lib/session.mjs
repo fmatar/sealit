@@ -3,9 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  EMPTY_TREE_SHA,
   computeContentTreeSha,
   fileExists,
   getCurrentGitBranch,
+  gitOutput,
   hasDirtyNonGovernanceFiles,
   normalizeTicketId,
   resolveGitCommonRepoRoot,
@@ -119,7 +121,8 @@ export function computeTreeHash({
   const hash = crypto.createHash('sha256');
   const kernelDigest = computeKernelDigest(kernelDir);
   const policySig = modulePolicy ? stableJson(modulePolicy) : '';
-  hash.update(`kernel:${kernelDigest}\nmodule:${modulePath}\nnode:${process.version}\ncheckType:${checkType}\nbase:${baseBranch || ''}\npolicy:${policySig}\n`);
+  const nodeMajor = String(process.versions?.node || process.version || '').replace(/^v/, '').split('.')[0] || '';
+  hash.update(`kernel:${kernelDigest}\nmodule:${modulePath}\nnodeMajor:${nodeMajor}\ncheckType:${checkType}\npolicy:${policySig}\n`);
 
   const range = precomputed?.range || resolveRange({ baseBranch, head: 'HEAD', repoRoot: absRoot });
   const dirty = precomputed?.cleanTree === true ? false : hasDirtyNonGovernanceFiles(absRoot, { allowAuditChain: true });
@@ -127,8 +130,11 @@ export function computeTreeHash({
     return { hash: hash.digest('hex'), cacheable: false };
   }
   const treeSha = precomputed?.treeSha || computeContentTreeSha(range.headSha, absRoot);
-  if (!treeSha) return { hash: hash.digest('hex'), cacheable: false };
-  hash.update(`head:${range.headSha}\nmb:${range.baseSha}\ntree:${treeSha}\n`);
+  const baseTreeSha =
+    precomputed?.baseTreeSha ||
+    (!range.baseSha || range.baseSha === EMPTY_TREE_SHA ? 'empty' : computeContentTreeSha(range.baseSha, absRoot));
+  if (!treeSha || !baseTreeSha) return { hash: hash.digest('hex'), cacheable: false };
+  hash.update(`baseTree:${baseTreeSha}\ntree:${treeSha}\n`);
   return { hash: hash.digest('hex'), cacheable: true };
 }
 
@@ -140,8 +146,13 @@ function resolveGateCachePaths(repoRoot = '.') {
   };
 }
 
+export function isTrackedGateCache(repoRoot = '.') {
+  const absRoot = path.resolve(repoRoot);
+  return Boolean((gitOutput(['ls-files', '--', '.agent/.cache'], absRoot) || '').trim());
+}
+
 export function readGateCache(repoRoot = '.', moduleName = 'root', treeHash = '') {
-  if (!treeHash) return null;
+  if (!treeHash || isTrackedGateCache(repoRoot)) return null;
   const { cachePath } = resolveGateCachePaths(repoRoot);
   if (!fileExists(cachePath)) return null;
   try {

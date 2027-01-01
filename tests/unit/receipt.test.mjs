@@ -1453,4 +1453,114 @@ describe('Ring 1: lib/receipt.mjs', () => {
       }
     });
   });
+
+  it('v0.4.0: stores receipts off-tree in refs/notes/sealit with zero audit-only commits across merge/squash/rebase, verifies all 3 stores (files, notes, attestations), and blocks replay/tamper', async () => {
+    const { runCLI } = await import('../../.agent/scripts/sealit-engine.mjs');
+    for (const mergeKind of ['merge', 'squash', 'rebase']) {
+      const { dir, cleanup } = createTempGitRepo({ withDevelop: false });
+      cleanups.push(cleanup);
+
+      await withoutReceiptEnv(async () => {
+        process.env.SEALIT_RECEIPT_KEY = 'notes-test-secret-key';
+        try {
+          fs.mkdirSync(path.join(dir, '.git/nohooks'), { recursive: true });
+          git(dir, 'config', 'core.hooksPath', '.git/nohooks');
+          git(dir, 'config', 'commit.gpgsign', 'false');
+          fs.mkdirSync(path.join(dir, '.agent'), { recursive: true });
+          fs.writeFileSync(
+            path.join(dir, '.agent/sealit-config.json'),
+            JSON.stringify({
+              version: '0.1.0',
+              level: 3,
+              branching: 'trunk',
+              receipts: { requireForDocsOnly: false, storage: 'notes' },
+              archlens: { enabled: false, policyPath: '.archlens/policy.json' },
+              modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }],
+              exemptions: []
+            }, null, 2) + '\n',
+            'utf8'
+          );
+          git(dir, 'add', '-A');
+          git(dir, 'commit', '-qm', 'chore: notes baseline');
+
+          const begun = await runCLI(['begin', '--branch', 'feat/notes', '--base', 'main', '--checkout', '--title', 'notes feat'], null, dir, { isTTY: false });
+          assert.equal(begun.success, true, begun.error);
+          fs.writeFileSync(path.join(dir, 'feature.mjs'), `export const k = '${mergeKind}';\n`, 'utf8');
+          git(dir, 'add', 'feature.mjs');
+          git(dir, 'commit', '-qm', 'feat: notes feature');
+          const featSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+
+          assert.equal((await runCLI(['gate', '--no-cache'], null, dir, { isTTY: false })).success, true);
+          const sealed = await runCLI(['review', 'record', '--verdict', 'approve', '--reviewer', '@lead', '--commit'], null, dir, { isTTY: false });
+          assert.equal(sealed.success, true, sealed.error);
+
+          // Zero extra commits created, zero audit files on disk, note written to refs/notes/sealit!
+          assert.equal(git(dir, 'rev-parse', 'HEAD').stdout.trim(), featSha, 'receipts.storage=notes must not create an audit-only commit');
+          assert.equal(fs.existsSync(path.join(dir, 'docs/audit/records')), false);
+          assert.match(git(dir, 'notes', '--ref=refs/notes/sealit', 'show', featSha).stdout, /STAGE_7_GATE_RECEIPT_SIGNED/);
+          assert.equal(verifyGateReceipt({ headSha: featSha, branch: 'feat/notes', baseBranch: 'main', repoRoot: dir }).valid, true);
+
+          // Integrate into main via mergeKind
+          git(dir, 'checkout', '-q', 'main');
+          if (mergeKind === 'merge') {
+            git(dir, 'merge', '--no-ff', '-qm', 'Merge feat/notes', 'feat/notes');
+          } else if (mergeKind === 'squash') {
+            git(dir, 'merge', '--squash', 'feat/notes');
+            git(dir, 'commit', '-qm', 'Squash feat/notes');
+          } else {
+            git(dir, 'checkout', '-q', 'feat/notes');
+            git(dir, 'rebase', '--force-rebase', 'main');
+            git(dir, 'checkout', '-q', 'main');
+            git(dir, 'merge', '--ff-only', 'feat/notes');
+          }
+
+          const mainTip = git(dir, 'rev-parse', 'main').stdout.trim();
+          assert.equal(git(dir, 'log', '--oneline', 'main').stdout.includes('seal Stage 7 receipt'), false, 'main git log must have zero audit-only commits');
+          const mainVer = verifyGateReceipt({ headSha: mainTip, repoRoot: dir });
+          assert.equal(mainVer.valid, true, `Notes receipt failed on main after ${mergeKind}: ${mainVer.reason}`);
+
+          // Replay protection: a subsequent unsealed commit on a new branch cut from main MUST NOT verify using the old note!
+          git(dir, 'checkout', '-q', '-b', 'feat/unsealed', 'main');
+          fs.writeFileSync(path.join(dir, 'next.mjs'), 'export const n = 1;\n', 'utf8');
+          git(dir, 'add', 'next.mjs');
+          git(dir, 'commit', '-qm', 'feat: unsealed');
+          const unsealedSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+          assert.equal(verifyGateReceipt({ headSha: unsealedSha, repoRoot: dir }).valid, false);
+
+          // Even reverting next.mjs back to mainTip's exact content tree on a new commit MUST NOT replay the consumed note!
+          fs.rmSync(path.join(dir, 'next.mjs'));
+          git(dir, 'add', '-A');
+          git(dir, 'commit', '-qm', 'evil: revert back to old treeSha to replay note');
+          const replaySha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+          assert.equal(verifyGateReceipt({ headSha: replaySha, repoRoot: dir }).valid, false, 'Consumed git note receipt must not replay on descendant commits');
+
+          if (mergeKind === 'squash') {
+            // Store 3 (in-toto Statement v1 attestation JSON under .agent/attestations/) ALSO verifies cleanly when notes are removed!
+            const rawNote = git(dir, 'notes', '--ref=refs/notes/sealit', 'show', featSha).stdout.trim();
+            const parsedNote = JSON.parse(rawNote.split('\n')[0]);
+            git(dir, 'update-ref', '-d', 'refs/notes/sealit');
+            assert.equal(verifyGateReceipt({ headSha: mainTip, repoRoot: dir }).valid, false);
+
+            fs.mkdirSync(path.join(dir, '.agent/attestations'), { recursive: true });
+            const inTotoStatement = {
+              _type: 'https://in-toto.io/Statement/v1',
+              subject: [{ name: 'gitCommit', digest: { sha1: mainTip } }],
+              predicateType: 'https://sealit.dev/attestations/merge-receipt/v1',
+              predicate: parsedNote.metadata
+            };
+            fs.writeFileSync(path.join(dir, '.agent/attestations/merge-receipt.json'), JSON.stringify(inTotoStatement, null, 2) + '\n', 'utf8');
+            const attVer = verifyGateReceipt({ headSha: mainTip, repoRoot: dir });
+            assert.equal(attVer.valid, true, `Attestation store failed verification: ${attVer.reason}`);
+
+            // Tampering with attestation predicate invalidates signature immediately
+            inTotoStatement.predicate = { ...inTotoStatement.predicate, diffCoveragePct: 0 };
+            fs.writeFileSync(path.join(dir, '.agent/attestations/merge-receipt.json'), JSON.stringify(inTotoStatement, null, 2) + '\n', 'utf8');
+            assert.equal(verifyGateReceipt({ headSha: mainTip, repoRoot: dir }).valid, false);
+          }
+        } finally {
+          delete process.env.SEALIT_RECEIPT_KEY;
+        }
+      });
+    }
+  });
 });

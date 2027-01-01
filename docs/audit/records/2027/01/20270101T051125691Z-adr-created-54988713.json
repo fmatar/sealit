@@ -1,0 +1,18 @@
+{
+  "version": "0.2.0",
+  "id": "20270101T051125691Z-adr-created-54988713",
+  "timestamp": "2027-01-01T05:11:25.691Z",
+  "event": "ADR_CREATED",
+  "metadata": {
+    "id": "ADR-20270101-d56b0d",
+    "title": "Off-tree merge receipts in refs/notes/sealit and squash/rebase continuity across EPOCH_CHECKPOINT",
+    "scope": "contract",
+    "status": "pending_approval",
+    "ticket": "L-39",
+    "files": [
+      "docs/specs/cap-05-cryptographic-merge-receipts.md"
+    ],
+    "file": "docs/adr/ADR-20270101-d56b0d-off-tree-merge-receipts-in-refs-notes-sealit-and.md"
+  },
+  "recordHash": "9f78feb219e38c91a07e9cf9426e36675c986804e09f61769ddba7604545a784"
+}

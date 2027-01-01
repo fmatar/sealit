@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileExists, parseCommandArgv, readFileSafe, resolveInsideRepo } from './git.mjs';
+import { fileExists, hasBranch, parseCommandArgv, readFileSafe, resolveInsideRepo } from './git.mjs';
 
 export const DEFAULT_QUALITY_THRESHOLDS = Object.freeze({
   diffCoverage: 85,
@@ -16,8 +16,28 @@ const LEGACY_CI_RUNS_ON = new Set(["${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}"
 export const LEGACY_TOP_KEYS = Object.freeze(['gates', 'testing', 'lanes', 'projectManagement', 'profile', 'generatedAt']);
 export const COMMAND_KEYS = Object.freeze(['lint', 'build', 'test', 'coverage', 'mutation']);
 
+export const ADOPTION_LEVEL_NAMES = Object.freeze(['check', 'agent', 'drift', 'proof']);
+export const ADOPTION_LEVEL_DESCRIPTIONS = Object.freeze({
+  0: '0 (check) — GitHub Action only: changed-line coverage and mutation check on pull requests.',
+  1: '1 (agent) — Agent rules & skills: AI agent runs sealit check before finishing; never blocks commits.',
+  2: '2 (drift) — Drift guard: spec, dependency, and API contract changes require a signed ADR.',
+  3: '3 (proof) — Full merge proof: protected branches, two independent reviews, and signed merge receipts.'
+});
+
+export function parseAdoptionLevel(raw) {
+  if (raw === 0 || raw === 1 || raw === 2 || raw === 3) return raw;
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim().toLowerCase();
+  if (s === '0' || s === 'check') return 0;
+  if (s === '1' || s === 'agent') return 1;
+  if (s === '2' || s === 'drift') return 2;
+  if (s === '3' || s === 'proof') return 3;
+  return null;
+}
+
 export const CONFIG_SCHEMA_KEYS = Object.freeze({
-  root: Object.freeze(['$schema', 'version', 'ci', 'archlens', 'modules', 'exemptions', ...LEGACY_TOP_KEYS]),
+  root: Object.freeze(['$schema', 'version', 'level', 'branching', 'receipts', 'ci', 'archlens', 'modules', 'exemptions', ...LEGACY_TOP_KEYS]),
+  receipts: Object.freeze(['requireForDocsOnly', 'storage']),
   ci: Object.freeze(['runsOn', 'checkName']),
   archlens: Object.freeze(['enabled', 'policyPath']),
   module: Object.freeze(['name', 'path', 'language', 'stack', 'commands', 'thresholds']),
@@ -339,11 +359,17 @@ export function detectWorkspaceModules(repoRoot = '.') {
   });
 }
 
-export function generateConfig(repoRoot = '.') {
+export function generateConfig(repoRoot = '.', { level = null, branching = null, receipts = null } = {}) {
   const modules = detectWorkspaceModules(repoRoot);
+  const parsedLevel = level !== null && level !== undefined ? parseAdoptionLevel(level) : null;
+  const hasGit = fileExists(path.resolve(repoRoot, '.git'));
+  const inferredBranching = branching || (hasGit && !hasBranch('develop', repoRoot) ? 'trunk' : null);
   return {
     $schema: './schemas/sealit-config.schema.json',
     version: '0.1.0',
+    ...(parsedLevel !== null ? { level: parsedLevel } : {}),
+    ...(inferredBranching ? { branching: inferredBranching } : {}),
+    ...(receipts && typeof receipts === 'object' ? { receipts: { ...receipts } } : {}),
     ci: {
       runsOn: DEFAULT_CI_RUNS_ON,
       checkName: DEFAULT_QUALITY_GATE_CHECK
@@ -381,6 +407,9 @@ export function upgradeConfigToV010(rawCfg) {
   return {
     $schema: './schemas/sealit-config.schema.json',
     version: '0.1.0',
+    ...(Number.isInteger(config.level) && config.level >= 0 && config.level <= 3 ? { level: config.level } : {}),
+    ...(config.branching === 'trunk' || config.branching === 'gitflow' ? { branching: config.branching } : {}),
+    ...(config.receipts && typeof config.receipts === 'object' && !Array.isArray(config.receipts) ? { receipts: config.receipts } : {}),
     ci: {
       runsOn: !rawRunsOn || LEGACY_CI_RUNS_ON.has(rawRunsOn) ? DEFAULT_CI_RUNS_ON : rawRunsOn,
       checkName: config.ci?.checkName || DEFAULT_QUALITY_GATE_CHECK

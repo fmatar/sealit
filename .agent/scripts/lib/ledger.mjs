@@ -5,6 +5,7 @@ import {
   AUDIT_RECORD_FILE_RE,
   assertNoSymlinkAncestors,
   fileExists,
+  gitExec,
   gitOutput,
   listTree,
   readBlobs,
@@ -19,6 +20,8 @@ import {
 export const AUDIT_LEDGER_FILE = 'docs/AUDIT_CHAIN.jsonl';
 export const AUDIT_ARCHIVE_DIR = 'docs/audit-archive';
 export const AUDIT_RECORDS_DIR = 'docs/audit/records';
+export const SEALIT_NOTES_REF = 'refs/notes/sealit';
+export const ATTESTATION_DIRS = Object.freeze(['.agent/attestations', 'docs/audit/attestations']);
 export const GENESIS_HASH = '0000000000000000000000000000000000000000000000000000000000000000';
 export const CURRENT_RECORD_VERSION = '0.2.0';
 export const SUPPORTED_RECORD_VERSIONS = Object.freeze(new Set(['0.1.0', '0.2.0']));
@@ -262,27 +265,102 @@ export function verifyAuditChain(repoRoot = '.') {
   };
 }
 
-export function appendAuditRecord({ event, metadata = {}, repoRoot = '.' } = {}) {
+function buildStandaloneAuditRecord(event, metadata) {
+  const timestamp = new Date().toISOString();
+  const compactTs = timestamp.replace(/[-:.]/g, '');
+  const slug = String(event || 'event').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'event';
+  const nonce = crypto.randomBytes(4).toString('hex');
+  const shortDigest = crypto.createHash('sha256').update(`${timestamp}\0${event}\0${nonce}\0${canonicalJSON(metadata)}`, 'utf8').digest('hex').slice(0, 8);
+  const id = `${compactTs}-${slug}-${shortDigest}`;
+  const version = CURRENT_RECORD_VERSION;
+  const recordHash = calculateStandaloneRecordHash({ version, id, timestamp, event, metadata });
+  return { fileRecord: { version, id, timestamp, event, metadata, recordHash }, yyyy: timestamp.slice(0, 4), mm: timestamp.slice(5, 7) };
+}
+
+export function readExternalReceiptRecords(repoRoot = '.', targetSha = null) {
+  const absRoot = path.resolve(repoRoot);
+  const records = [];
+  const rawNotesList = (gitOutput(['notes', `--ref=${SEALIT_NOTES_REF}`, 'list'], absRoot) || '').trim();
+  if (rawNotesList) {
+    const pairs = rawNotesList.split(/\r?\n/).map((l) => l.trim().split(/\s+/)).filter((p) => p.length >= 2);
+    const blobs = readBlobs(pairs.map((p) => p[0]), absRoot);
+    for (const [blobSha, objSha] of pairs) {
+      const content = blobs.get(blobSha);
+      if (!content) continue;
+      for (const line of content.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+        const ver = verifyStandaloneRecordContent(line, `${SEALIT_NOTES_REF}:${objSha}`);
+        if (!ver.valid) return { valid: false, error: ver.error, records: [] };
+        records.push({ ...ver.record, _fromExternal: true, _fromNotes: true, _noteObjectSha: objSha });
+      }
+    }
+  }
+  const parseAttestation = (raw, rel) => {
+    let parsed;
+    try { parsed = JSON.parse(String(raw || '')); } catch (err) { return { valid: false, error: `Malformed attestation JSON '${rel}': ${err.message}` }; }
+    if (parsed?._type === 'https://in-toto.io/Statement/v1') {
+      if (parsed.predicateType !== 'https://sealit.dev/attestations/merge-receipt/v1' || !parsed.predicate || typeof parsed.predicate !== 'object' || Array.isArray(parsed.predicate)) {
+        return { valid: false, error: `Unsupported in-toto predicate in '${rel}'.` };
+      }
+      const subj = Array.isArray(parsed.subject) ? parsed.subject[0]?.digest : null;
+      const subjSha = subj?.gitCommit || subj?.sha1 || subj?.sha256 || null;
+      return { valid: true, record: { version: CURRENT_RECORD_VERSION, id: parsed.predicate.receiptId || rel, timestamp: parsed.predicate.issuedAt || '', event: 'STAGE_7_GATE_RECEIPT_SIGNED', metadata: parsed.predicate, currentHash: GENESIS_HASH, _fromExternal: true, _fromAttestation: true, _attestationSubjectSha: subjSha } };
+    }
+    const ver = verifyStandaloneRecordContent(raw, rel);
+    return ver.valid ? { valid: true, record: { ...ver.record, _fromExternal: true, _fromAttestation: true } } : ver;
+  };
+  for (const relDir of ATTESTATION_DIRS) {
+    const dirAbs = path.join(absRoot, relDir);
+    if (fileExists(dirAbs)) {
+      try {
+        assertNoSymlinkAncestors(absRoot, dirAbs);
+        if (fs.lstatSync(dirAbs).isSymbolicLink()) return { valid: false, error: `Refusing symlink at '${relDir}'.`, records: [] };
+        for (const ent of fs.readdirSync(dirAbs, { withFileTypes: true })) {
+          if (ent.isSymbolicLink()) return { valid: false, error: `Refusing symlinked attestation '${relDir}/${ent.name}'.`, records: [] };
+          if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
+          const ver = parseAttestation(fs.readFileSync(path.join(dirAbs, ent.name), 'utf8'), `${relDir}/${ent.name}`);
+          if (!ver.valid) return { valid: false, error: ver.error, records: [] };
+          records.push(ver.record);
+        }
+      } catch (err) { return { valid: false, error: err.message, records: [] }; }
+    }
+    if (targetSha) {
+      const treeFiles = listTree(targetSha, relDir, absRoot).filter((f) => f.endsWith('.json'));
+      const blobs = readBlobs(treeFiles.map((f) => `${targetSha}:${f}`), absRoot);
+      for (const rel of treeFiles) {
+        const raw = blobs.get(`${targetSha}:${rel}`);
+        if (!raw) continue;
+        const ver = parseAttestation(raw, rel);
+        if (!ver.valid) return { valid: false, error: ver.error, records: [] };
+        records.push(ver.record);
+      }
+    }
+  }
+  return { valid: true, records };
+}
+
+export function appendAuditRecord({ event, metadata = {}, storage = null, targetSha = 'HEAD', repoRoot = '.' } = {}) {
   const absRoot = path.resolve(repoRoot);
   const lockPath = path.join(resolveGitCommonRepoRoot(absRoot), '.agent', '.audit-chain.lock');
   return withFileLock(lockPath, () => {
+    const wantNotes = storage === 'notes' || storage === 'both';
+    let built = null;
+    if (wantNotes) {
+      built = buildStandaloneAuditRecord(event, metadata);
+      const nRes = gitExec(['notes', `--ref=${SEALIT_NOTES_REF}`, 'append', '-m', JSON.stringify(built.fileRecord), targetSha || 'HEAD'], absRoot);
+      if (nRes.error || nRes.status !== 0) {
+        throw new Error(`Failed to write receipt to ${SEALIT_NOTES_REF}: ${nRes.stderr || nRes.error?.message}`);
+      }
+      if (storage === 'notes') {
+        return { success: true, storage: 'notes', record: { ...built.fileRecord, currentHash: built.fileRecord.recordHash, _fromNotes: true }, notesRef: SEALIT_NOTES_REF };
+      }
+    }
     if (usesPerRecordAuditStore(absRoot)) {
-      const timestamp = new Date().toISOString();
-      const yyyy = timestamp.slice(0, 4);
-      const mm = timestamp.slice(5, 7);
-      const compactTs = timestamp.replace(/[-:.]/g, '');
-      const slug = String(event || 'event').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'event';
-      const nonce = crypto.randomBytes(4).toString('hex');
-      const shortDigest = crypto.createHash('sha256').update(`${timestamp}\0${event}\0${nonce}\0${canonicalJSON(metadata)}`, 'utf8').digest('hex').slice(0, 8);
-      const id = `${compactTs}-${slug}-${shortDigest}`;
-      const version = CURRENT_RECORD_VERSION;
-      const recordHash = calculateStandaloneRecordHash({ version, id, timestamp, event, metadata });
-      const relPath = `${AUDIT_RECORDS_DIR}/${yyyy}/${mm}/${id}.json`;
+      const { fileRecord, yyyy, mm } = built || buildStandaloneAuditRecord(event, metadata);
+      const relPath = `${AUDIT_RECORDS_DIR}/${yyyy}/${mm}/${fileRecord.id}.json`;
       const absPath = resolveInsideRepo(absRoot, relPath);
       assertNoSymlinkAncestors(absRoot, path.dirname(absPath));
-      const fileRecord = { version, id, timestamp, event, metadata, recordHash };
       writeFileAtomic(absPath, `${JSON.stringify(fileRecord, null, 2)}\n`);
-      return { success: true, storage: 'records', record: { ...fileRecord, currentHash: recordHash }, auditPath: absPath, relAuditPath: relPath };
+      return { success: true, storage: wantNotes ? 'both' : 'records', record: { ...fileRecord, currentHash: fileRecord.recordHash }, auditPath: absPath, relAuditPath: relPath };
     }
 
     const auditPath = assertSafeAuditPath(absRoot);

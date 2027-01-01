@@ -3,17 +3,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileExists, resolveGitToplevel, resolveInsideRepo, runConfiguredCommand } from './lib/git.mjs';
-import { ENGINE_OWNER_NAMES, addExemption, listExemptions, loadConfig, validateConfigFile } from './lib/config.mjs';
+import { ENGINE_OWNER_NAMES, addExemption, listExemptions, loadConfig, parseAdoptionLevel, validateConfigFile } from './lib/config.mjs';
 import { checkpointAuditChain, issueGateReceipt, mergeAuditChainFiles, migrateAuditChainToRecords, readActiveSession, reindexAuditChain, verifyAuditChain, verifyGateReceipt } from './lib/receipt.mjs';
 import { buildProductAdrIndexMarkdown, checkArchRings, checkSpecDrift, createADR, decideADR, listADRs, syncProductAdrIndex } from './lib/drift.mjs';
 import { measureModuleCoverage, measureModuleMutation, resolveAffectedTests, runCheck, runGate } from './lib/measure.mjs';
 import {
   applyBranchProtection, beginSession, buildPrSummary, buildReviewPlan, commitAndVerifyAuditReceipt,
   endSession, getSessionStatus, installHooks, postMergeCleanup, recordReviewVerdict,
-  verifyCommitGuard, verifyMergeGuard, verifyPushGuard
+  verifyCommitGuard, verifyGuardTarget, verifyMergeGuard, verifyPreToolGuard, verifyPushGuard
 } from './lib/guard.mjs';
 import { auditSkills, installCIWorkflow, installFramework, runDoctor } from './lib/install.mjs';
-import { importForkPullRequest, upgradeFramework } from './lib/adopt.mjs';
+import { importForkPullRequest, uninstallFramework, upgradeFramework } from './lib/adopt.mjs';
 import {
   buildHelpText as formatHelpText,
   cliExitCode,
@@ -25,7 +25,7 @@ import {
 export { cliExitCode, extractGlobalFlags, formatCLIResult, parseFlags };
 
 const ENGINE_FILE = fileURLToPath(import.meta.url);
-const ENGINE_VERSION = '0.3.0';
+const ENGINE_VERSION = '0.4.0';
 const ENGINE_DIR = path.dirname(ENGINE_FILE);
 
 export function readPackageVersion(engineDir = ENGINE_DIR) {
@@ -64,7 +64,7 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
   if (rest.length === 0) {
     const cfgExists = fileExists(path.resolve(repoRoot, '.agent/sealit-config.json')) || fileExists(path.resolve(repoRoot, '.agent/sdlc-config.json'));
     if (!cfgExists && isTTY && !jsonMode) {
-      const initRes = await installFramework({ targetDir: repoRoot, yes: false });
+      const initRes = await installFramework({ targetDir: repoRoot, promptLevel: true, yes: false });
       return { command: 'init', success: initRes.success, init: initRes, warnings: initRes.warnings };
     }
     return { command: 'help', success: true, help: buildHelpText() };
@@ -132,22 +132,47 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
       };
     }
 
+    case 'uninstall': {
+      const p = parseFlags(cmdArgs, { values: ['--target'] });
+      if (p.error) return failInvalid(result, p.error, p.exitCode);
+      result.init = uninstallFramework({ targetDir: p.flags['--target'] || repoRoot });
+      return result;
+    }
+
     case 'init':
     case 'install': {
       const p = parseFlags(cmdArgs, {
-        bools: ['--global', '--yes', '-y', '--force', '--sshsig', '--hmac'],
-        values: ['--agents', '--agent', '--target', '--home', '--ssh-key'],
+        bools: ['--global', '--yes', '-y', '--force', '--sshsig', '--hmac', '--uninstall'],
+        values: ['--agents', '--agent', '--target', '--home', '--ssh-key', '--level'],
         deprecatedBools: ['--with-hooks', '--with-ci', '--with-archlens', '--non-interactive']
       });
       if (p.error) return failInvalid(result, p.error, p.exitCode);
+      const targetRoot = p.flags['--target'] || repoRoot;
+      if (p.flags['--uninstall']) {
+        result.init = uninstallFramework({ targetDir: targetRoot });
+        return result;
+      }
       if (p.flags['--hmac'] && (p.flags['--sshsig'] || p.flags['--ssh-key'])) {
         return failInvalid(result, 'Cannot combine --hmac with --sshsig or --ssh-key.', 2);
       }
+      let explicitLevel = null;
+      if (p.flags['--level'] !== undefined) {
+        explicitLevel = parseAdoptionLevel(p.flags['--level']);
+        if (explicitLevel === null) {
+          return failInvalid(result, `Invalid --level '${p.flags['--level']}'. Expected 'check' (0), 'agent' (1), 'drift' (2), or 'proof' (3).`, 2);
+        }
+        if (explicitLevel < 2 && (p.flags['--hmac'] || p.flags['--sshsig'] || p.flags['--ssh-key'])) {
+          return failInvalid(result, `Signing flags (--hmac/--sshsig/--ssh-key) require --level drift (2) or proof (3), got '${p.flags['--level']}'.`, 2);
+        }
+      }
       result.warnings.push(...p.warnings);
+      const hasSigningFlags = Boolean(p.flags['--hmac'] || p.flags['--sshsig'] || p.flags['--ssh-key']);
       const initRes = await installFramework({
-        targetDir: p.flags['--target'] || repoRoot,
+        targetDir: targetRoot,
         agents: p.flags['--agents'] || p.flags['--agent'] || null,
         globalMode: Boolean(p.flags['--global']),
+        level: explicitLevel,
+        promptLevel: explicitLevel === null && !hasSigningFlags && !p.flags['--global'],
         homeDir: p.flags['--home'] || null,
         force: Boolean(p.flags['--force']),
         sshsig: Boolean(p.flags['--sshsig'] || p.flags['--ssh-key']),
@@ -158,17 +183,26 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
       result.init = initRes;
       result.warnings.push(...(initRes.warnings || []));
       result.success = initRes.success;
+      if (!initRes.success && initRes.errors?.length) result.error = initRes.errors.join('; ');
       return result;
     }
 
     case 'upgrade': {
       const p = parseFlags(cmdArgs, {
-        bools: ['--force', '--no-adr', '--create-adr', '--yes', '-y'],
-        values: ['--agents', '--agent', '--target']
+        bools: ['--force', '--no-adr', '--create-adr', '--yes', '-y', '--hmac', '--sshsig'],
+        values: ['--agents', '--agent', '--target', '--level', '--ssh-key', '--home']
       });
       if (p.error) return failInvalid(result, p.error, p.exitCode);
+      if (p.flags['--level'] !== undefined && parseAdoptionLevel(p.flags['--level']) === null) {
+        return failInvalid(result, `Invalid --level '${p.flags['--level']}'. Expected 'check' (0), 'agent' (1), 'drift' (2), or 'proof' (3).`, 2);
+      }
       const up = await upgradeFramework({
         targetDir: p.flags['--target'] || repoRoot,
+        level: p.flags['--level'] !== undefined ? p.flags['--level'] : null,
+        hmac: Boolean(p.flags['--hmac']),
+        sshsig: Boolean(p.flags['--sshsig'] || p.flags['--ssh-key']),
+        sshKey: p.flags['--ssh-key'] || null,
+        homeDir: p.flags['--home'] || null,
         agents: p.flags['--agents'] || p.flags['--agent'] || null,
         createAdr: !p.flags['--no-adr'],
         force: Boolean(p.flags['--force']),
@@ -493,9 +527,12 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
       if (sub === 'record') {
         const p = parseFlags(subArgs, {
           bools: ['--commit'],
-          values: ['--verdict', '--reviewer', '--pr', '--notes', '--peer-review', '--arch-review']
+          values: ['--verdict', '--reviewer', '--pr', '--notes', '--peer-review', '--arch-review', '--storage']
         });
         if (p.error) return failInvalid(result, p.error, p.exitCode);
+        if (p.flags['--storage'] && !['notes', 'records', 'both'].includes(p.flags['--storage'])) {
+          return failInvalid(result, `Invalid --storage '${p.flags['--storage']}'. Expected 'notes', 'records', or 'both'.`, 2);
+        }
         const rec = recordReviewVerdict({
           verdict: p.flags['--verdict'],
           reviewer: p.flags['--reviewer'] || '@sealit-gate',
@@ -504,6 +541,7 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
           peerReview: p.flags['--peer-review'] || '',
           archReview: p.flags['--arch-review'] || '',
           commit: Boolean(p.flags['--commit']),
+          storageOverride: p.flags['--storage'] || null,
           repoRoot
         });
         result.review = rec;
@@ -529,12 +567,16 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
     }
 
     case 'receipt': {
-      const p = parseFlags(cmdArgs, { bools: ['--docs-only', '--commit'] });
+      const p = parseFlags(cmdArgs, { bools: ['--docs-only', '--commit', '--notes'], values: ['--storage'] });
       if (p.error) return failInvalid(result, p.error, p.exitCode);
-      const issued = issueGateReceipt({ repoRoot, docsOnly: Boolean(p.flags['--docs-only']) });
+      if (p.flags['--storage'] && !['notes', 'records', 'both'].includes(p.flags['--storage'])) {
+        return failInvalid(result, `Invalid --storage '${p.flags['--storage']}'. Expected 'notes', 'records', or 'both'.`, 2);
+      }
+      const storageOverride = p.flags['--storage'] || (p.flags['--notes'] ? 'notes' : null);
+      const issued = issueGateReceipt({ repoRoot, docsOnly: Boolean(p.flags['--docs-only']), storageOverride });
       if (issued.success && p.flags['--commit']) {
-        const committed = commitAndVerifyAuditReceipt({ receiptId: issued.receipt?.receiptId, branch: issued.receipt?.branch || null, repoRoot });
-        result.receipt = { ...issued, committed: committed.success, commitSha: committed.commitSha || null, verified: Boolean(committed.verify?.valid), prBody: committed.prBody || null };
+        const committed = commitAndVerifyAuditReceipt({ receiptId: issued.receipt?.receiptId, branch: issued.receipt?.branch || null, storage: issued.storage, repoRoot });
+        result.receipt = { ...issued, committed: Boolean(committed.success && !committed.storedInNotes), storedInNotes: Boolean(committed.storedInNotes), commitSha: committed.commitSha || null, verified: Boolean(committed.verify?.valid), prBody: committed.prBody || null };
         result.success = committed.success;
         if (!committed.success) result.error = committed.reason;
         return result;
@@ -666,11 +708,42 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
         result.guard = postMergeCleanup({ repoRoot });
         return result;
       }
+      if (sub === 'pre-tool') {
+        const p = parseFlags(subArgs, {});
+        if (p.error) return failInvalid(result, p.error, p.exitCode);
+        let stdinText = '';
+        if (readStdinFn || (customArgs === null && !process.stdin.isTTY)) {
+          try { stdinText = readStdinFn ? readStdinFn() : fs.readFileSync(0, 'utf8'); } catch {}
+        }
+        const g = verifyPreToolGuard(stdinText);
+        result.guard = g;
+        result.success = g.allowed;
+        if (!g.allowed) result.error = g.message;
+        return result;
+      }
       if (sub === 'receipt') {
         return runCLI(['receipt', ...subArgs, ...(jsonMode ? ['--json'] : [])], customConfigPath, repoRoot);
       }
       if (sub === 'verify') {
-        return runCLI(['verify', ...subArgs, ...(jsonMode ? ['--json'] : [])], customConfigPath, repoRoot);
+        const p = parseFlags(subArgs, { bools: ['--chain-only'], values: ['--sha', '--branch'] });
+        if (p.error) return failInvalid(result, p.error, p.exitCode);
+        result.command = 'verify';
+        if (p.flags['--chain-only']) {
+          const chain = verifyAuditChain(repoRoot);
+          result.verify = chain;
+          result.success = chain.valid;
+          if (!chain.valid) result.error = chain.error;
+          return result;
+        }
+        const ver = verifyGuardTarget({
+          headSha: p.flags['--sha'] || p.positionals[0] || null,
+          branch: p.flags['--branch'] || null,
+          repoRoot
+        });
+        result.verify = ver;
+        result.success = ver.valid;
+        if (!ver.valid) result.error = ver.reason;
+        return result;
       }
       return failInvalid(result, `Unknown guard subcommand '${sub}'.`);
     }
