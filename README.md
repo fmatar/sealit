@@ -55,10 +55,10 @@ Start with a zero-setup PR check and opt into stronger guarantees only when your
 
 | Level | Name | What you install | What you get |
 | :---: | :--- | :--- | :--- |
-| **0** | **Check** | `fmatar/sealit-action@v1` or `npx @sealit/cli check` | Changed-line coverage & mutation check as a sticky PR comment or required status |
-| **1** | **Agent rules** | `npx skills add fmatar/sealit` | Agent skills for Claude Code, Cursor, Codex, Antigravity & Copilot (never blocks commits) |
-| **2** | **Drift guard** | `.agent/sealit-config.json` | Spec, dependency, and API contract changes require a signed decision record (ADR) |
-| **3** | **Proof** | `npx --yes @sealit/cli init` | Protected branches, two independent reviews, and human-signed SSHSIG merge receipts verified before CI runs `npm ci` |
+| **0** | **Check** | `fmatar/sealit-action@v1` or `npx --yes @sealit/cli init --level check` | Changed-line coverage & mutation check as a sticky PR comment or required status |
+| **1** | **Agent rules** | `npx --yes @sealit/cli init` (`--level agent`, default) | Skills + Claude Code `Stop` / `PreToolUse` hooks & Cursor rules (never blocks commits) |
+| **2** | **Drift guard** | `npx --yes @sealit/cli upgrade --level drift` | Spec, dependency, and API contract changes require a signed decision record (ADR) |
+| **3** | **Proof** | `npx --yes @sealit/cli init --level proof` | Trunk-first protected branches, receipt-free docs PRs, two independent reviews, and human-signed SSHSIG merge receipts |
 
 Full guides, polyglot recipes, and trust model: **[sealit.dev](https://sealit.dev)**
 
@@ -67,15 +67,15 @@ Full guides, polyglot recipes, and trust model: **[sealit.dev](https://sealit.de
 | Command | What it does |
 | :--- | :--- |
 | `check` | Zero-config changed-line coverage & mutation check (`--format text\|json\|markdown`, `--fail-on survived\|coverage\|any\|none`, `--budget`, `--max-mutants`) |
-| `init` | Set up full Level 3 governance (`.agent/sealit-config.json`, hooks, SHA-pinned CI workflow, skills, and OpenSSH `SSHSIG` `.agent/allowed_signers`) |
+| `init` | Adopt Level `0..3` (`--level check\|agent\|drift\|proof`, default `agent`; `--uninstall` cleanly removes Sealit files and hooks) |
 | `doctor` | Audit Node/Git versions, config, layer rules, hooks, CI workflow, signing key, skills, and audit history (`--fix` repairs in place) |
 | `begin` / `end` | Start or close an isolated branch or linked git worktree session |
 | `drift` / `adr` | Check spec, dependency, contract, and layer rule alignment; create and cryptographically sign ADRs in `docs/adr/` |
 | `gate` | Run drift, secret scan, lint, build, tests, diff coverage, and diff mutation in one pass |
-| `review` | Generate two independent review briefs (`review plan`) or record approval and commit a merge receipt (`review record --commit`) |
-| `receipt` | Sign a standalone `SSHSIG` or `HMAC-SHA256` merge receipt into `docs/audit/records/` (or legacy `docs/AUDIT_CHAIN.jsonl`) |
-| `verify` | Verify `docs/audit/records/` (and legacy `docs/AUDIT_CHAIN.jsonl`) audit history and validate the signed merge receipt for `HEAD` or `--sha` |
-| `upgrade` | Refresh vendored `.agent/scripts`, skills, hooks, and CI workflow while preserving `.agent/sealit-config.json` |
+| `review` | Generate two independent review briefs (`review plan`) or record approval and seal a merge receipt (`review record --commit`) |
+| `receipt` | Sign a standalone `SSHSIG` or `HMAC-SHA256` merge receipt into `refs/notes/sealit` (`--notes`) or `docs/audit/records/` (and legacy `docs/AUDIT_CHAIN.jsonl`) |
+| `verify` | Verify `refs/notes/sealit`, `docs/audit/records/` (and legacy `docs/AUDIT_CHAIN.jsonl`), or attestation merge receipts for `HEAD` or `--sha` |
+| `upgrade` | Step up adoption levels (`--level <0..3>`) or refresh vendored `.agent/scripts`, skills, hooks, and CI workflow while preserving `.agent/sealit-config.json` |
 
 ## Documentation & License
 

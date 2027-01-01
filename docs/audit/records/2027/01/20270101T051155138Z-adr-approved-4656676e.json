@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "id": "20270101T051155138Z-adr-approved-4656676e",
+  "timestamp": "2027-01-01T05:11:55.138Z",
+  "event": "ADR_APPROVED",
+  "metadata": {
+    "id": "ADR-20270101-575a7b",
+    "status": "accepted",
+    "reviewer": "@fmatar",
+    "decisionAlg": "SSHSIG",
+    "reason": "Approved per Phase 2 plan Workstreams 2 & 3.",
+    "file": "docs/adr/ADR-20270101-575a7b-level-dependent-governance-trunk-by-default-bran.md"
+  },
+  "recordHash": "ad557b6e44dd371b45d7bbac7d18e3a2d6c961b6c559cd2957891c4dd727fee5"
+}

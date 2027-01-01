@@ -14,15 +14,8 @@ import {
 import {
   isEngineOwnerRepo, isVendoredEnginePath, loadConfig, loadEffectivePolicy, matchesMutatePatterns, validateConfigFile
 } from './config.mjs';
-import { computeTreeHash, readActiveSession, readGateCache, writeActiveSession, writeGateCache } from './session.mjs';
-import {
-  extractChangedHunkRanges,
-  isTestFilePath,
-  isTrackableSourceFile,
-  parseCoverageReport,
-  parseMutationReport,
-  requireFreshReport
-} from './parsers.mjs';
+import { computeTreeHash, isTrackedGateCache, readActiveSession, readGateCache, writeActiveSession, writeGateCache } from './session.mjs';
+import { extractChangedHunkRanges, isTestFilePath, isTrackableSourceFile, parseCoverageReport, parseMutationReport, requireFreshReport } from './parsers.mjs';
 import { checkArchRings, checkSpecDrift, computeAlignmentHashes } from './drift.mjs';
 
 export { extractChangedHunkRanges, parseCoverageReport, parseMutationReport, requireFreshReport };
@@ -524,6 +517,9 @@ export function runGate(repoRoot = '.', { noCache = false, forceMutation = false
   if (hasDirtyNonGovernanceFiles(repoRoot, { allowAuditChain: true })) {
     return { passed: false, stage: 'dirty', dirty: true, reason: 'DIRTY_WORKING_TREE: commit or stash before gating.' };
   }
+  if (isTrackedGateCache(repoRoot)) {
+    return { passed: false, stage: 'security', reason: "Refusing git-tracked '.agent/.cache/gate-cache.json' (untrusted cache file)." };
+  }
   const curBranch = getCurrentGitBranch(repoRoot);
   const activeSession = readActiveSession(repoRoot, curBranch);
   const ciTarget = readCiTargetBranch();
@@ -818,7 +814,7 @@ export function runCheck(repoRoot = '.', { baseBranch = null, mutation = 'auto',
       }
     }
   } finally {
-    fs.rmSync(tmpRepo, { recursive: true, force: true });
+    try { fs.rmSync(tmpRepo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
   }
 
   const mutScore = measuredTotal > 0 ? Number(((killedTotal / measuredTotal) * 100).toFixed(1)) : null;

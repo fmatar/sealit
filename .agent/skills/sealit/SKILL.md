@@ -20,8 +20,8 @@ Check whether `.agent/sealit-config.json` exists in the repository:
 | Chat Command | CLI Execution |
 | :--- | :--- |
 | `/sealit check [flags]` | `node .agent/scripts/sealit-engine.mjs check [--base <ref>] [--format text\|json\|markdown] [--mutation auto\|on\|off] [--budget <s>] [--max-mutants <n>] [--fail-on survived\|coverage\|any\|none]` |
-| `/sealit init [flags]` | `node .agent/scripts/sealit-engine.mjs init [--sshsig] [--ssh-key <pub>] [--hmac] [flags]` |
-| `/sealit upgrade [flags]` | `node .agent/scripts/sealit-engine.mjs upgrade [--force] [--no-adr]` |
+| `/sealit init [flags]` | `node .agent/scripts/sealit-engine.mjs init [--level check\|agent\|drift\|proof] [--uninstall] [--sshsig] [--ssh-key <pub>] [--hmac] [flags]` |
+| `/sealit upgrade [flags]` | `node .agent/scripts/sealit-engine.mjs upgrade [--level <0..3>] [--force] [--no-adr]` |
 | `/sealit doctor` | `node .agent/scripts/sealit-engine.mjs doctor` |
 | `/sealit doctor fix` | `node .agent/scripts/sealit-engine.mjs doctor --fix` |
 | `/sealit config check` | `node .agent/scripts/sealit-engine.mjs config check` |
@@ -41,7 +41,7 @@ Check whether `.agent/sealit-config.json` exists in the repository:
 | `/sealit gate` | `node .agent/scripts/sealit-engine.mjs gate` |
 | `/sealit review` | Dispatch `sealit-gate` (`review plan` -> spawn two isolated read-only subagents -> `review record`) |
 | `/sealit pr-body` | `node .agent/scripts/sealit-engine.mjs pr-body` |
-| `/sealit receipt` | `node .agent/scripts/sealit-engine.mjs receipt` |
+| `/sealit receipt` | `node .agent/scripts/sealit-engine.mjs receipt [--docs-only] [--notes] [--storage notes\|records\|both] [--commit]` |
 | `/sealit verify` | `node .agent/scripts/sealit-engine.mjs verify` |
 | `/sealit audit <verify\|migrate\|reindex\|checkpoint\|merge-driver>` | `node .agent/scripts/sealit-engine.mjs audit <subcommand> [flags]` |
 | `/sealit end [id]` | `node .agent/scripts/sealit-engine.mjs end [--issue <id>]` |

@@ -12,6 +12,25 @@
       "minLength": 1,
       "pattern": "\\S"
     },
+    "level": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3,
+      "description": "Adoption ladder level: 0 (check), 1 (agent), 2 (drift), or 3 (proof). Defaults to 3 when omitted."
+    },
+    "branching": {
+      "type": "string",
+      "enum": ["trunk", "gitflow"],
+      "description": "Protected branch topology: 'trunk' (feature -> main) or 'gitflow' (feature -> develop -> main)."
+    },
+    "receipts": {
+      "type": "object",
+      "properties": {
+        "requireForDocsOnly": { "type": "boolean" },
+        "storage": { "type": "string", "enum": ["notes", "records", "both"] }
+      },
+      "additionalProperties": false
+    },
     "ci": {
       "type": "object",
       "properties": {

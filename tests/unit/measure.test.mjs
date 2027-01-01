@@ -1444,4 +1444,35 @@ describe('Ring 2: lib/measure.mjs', () => {
     assert.equal(brokenTests.exitCode, 1);
     assert.ok(brokenTests.reasons.includes('Tests failed on current changes'));
   });
+
+  it('v0.4.0: runCheck retries and tolerates transient Windows EPERM on scratch tmpRepo cleanup', () => {
+    const { dir, cleanup } = createTempGitRepo({ withDevelop: false, initialBranch: 'main' });
+    cleanups.push(cleanup);
+    git(dir, 'checkout', '-q', '-b', 'feat/win-eperm');
+    fs.writeFileSync(path.join(dir, 'add.js'), 'export const add = (a, b) => a + b;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'win-eperm', type: 'module', scripts: { test: 'node -e "import(\'./add.js\').then(m=>{if(m.add(1,2)!==3)process.exit(1)})"' } }),
+      'utf8'
+    );
+    const origRmSync = fs.rmSync;
+    let seenOpts = null;
+    fs.rmSync = (targetPath, opts) => {
+      if (String(targetPath).includes('sealit-check-')) {
+        seenOpts = opts;
+        origRmSync(targetPath, { recursive: true, force: true });
+        throw Object.assign(new Error(`EPERM, Permission denied: '${targetPath}'`), { code: 'EPERM' });
+      }
+      return origRmSync(targetPath, opts);
+    };
+    try {
+      const res = runCheck(dir, { mutation: 'off' });
+      assert.equal(res.verdict, 'pass');
+      assert.equal(res.exitCode, 0);
+      assert.equal(seenOpts?.maxRetries, 5);
+      assert.equal(seenOpts?.retryDelay, 100);
+    } finally {
+      fs.rmSync = origRmSync;
+    }
+  });
 });

@@ -1,0 +1,23 @@
+{
+  "version": "0.2.0",
+  "id": "20270101T051125770Z-adr-created-98b769e5",
+  "timestamp": "2027-01-01T05:11:25.770Z",
+  "event": "ADR_CREATED",
+  "metadata": {
+    "id": "ADR-20270101-77816e",
+    "title": "Phase 2 v0.4.0 kernel implementation and content-tree-bound CI gate cache reuse",
+    "scope": "architectural",
+    "status": "pending_approval",
+    "ticket": "L-39",
+    "files": [
+      "docs/specs/cap-04-single-path-measured-gate.md",
+      ".github/workflows/sealit-quality-gate.yml",
+      ".github/workflows/release.yml",
+      ".claude-plugin/plugin.json",
+      "package.json",
+      "package-lock.json"
+    ],
+    "file": "docs/adr/ADR-20270101-77816e-phase-2-v0-4-0-kernel-implementation-and-content.md"
+  },
+  "recordHash": "3afe39d86139caf91b3f5c80736d105c7c1ff6580d3a95716c7e7fca6068bd43"
+}

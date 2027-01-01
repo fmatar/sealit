@@ -12,10 +12,10 @@ Open-source Alignment and Proof Kernel for AI coding agents (`Antigravity`, `Cla
 ---
 
 ## 2. Hard Domain & System Invariants (`INV-XX`)
-- **INV-01**: Zero direct commits, merges, or pushes to `main` or `develop`; feature, fix, and chore PRs target `develop`, PRs targeting `main` originate exclusively from `develop`, and production releases trigger when `develop` merges into `main`.
-- **INV-02**: Code changes require an active Sealit session (`.agent/.sealit-session.json`) and single-path measured verification (`sealit gate`) meeting the diff coverage, diff mutation, architecture ring, and review requirements configured in `.agent/sealit-config.json`.
-- **INV-03**: Mutations to `PRODUCT.md`, `docs/PRD.md`, `docs/SRS.md`, `docs/specs/*.md`, `.archlens/policy.json`, structural dependency manifests, schemas, or API contracts require a cryptographically signed `accepted` ADR in `docs/adr/ADR-*.md` (`sealit adr decide`).
-- **INV-04**: Configured lint, build, test, coverage, and mutation commands execute via `execFileSync` argument arrays (`parseCommandArgv` / `runConfiguredCommand`) with zero shell string interpolation.
+- **INV-01**: At Level 3 (`proof`), zero direct commits, merges, or pushes to protected branches (`main` in `trunk` mode; `main` and `develop` in `gitflow` mode). New repositories default to `trunk` (`feature -> main`); when `branching: "gitflow"` is active (or `develop` exists without `branching: "trunk"`), feature/fix/chore PRs target `develop` and PRs targeting `main` originate exclusively from `develop`.
+- **INV-02**: At Level 3 (`proof`), code changes require an active Sealit session (`.agent/.sealit-session.json`) and single-path measured verification (`sealit gate`) meeting the diff coverage, diff mutation, architecture ring, and review requirements configured in `.agent/sealit-config.json`. Lower adoption levels (`0=check`, `1=agent`, `2=drift`) never block local commits or require an active session.
+- **INV-03**: At Level 2+ (`drift` and `proof`), mutations to `PRODUCT.md`, `docs/PRD.md`, `docs/SRS.md`, `docs/specs/*.md`, `.archlens/policy.json`, structural dependency manifests, schemas, API contracts, or lowering `level` require a cryptographically signed `accepted` ADR in `docs/adr/ADR-*.md` (`sealit adr decide`).
+- **INV-04**: Across all levels (`0..3`), configured lint, build, test, coverage, and mutation commands execute via `execFileSync` argument arrays (`parseCommandArgv` / `runConfiguredCommand`) with zero shell string interpolation.
 
 ---
 
@@ -23,18 +23,18 @@ Open-source Alignment and Proof Kernel for AI coding agents (`Antigravity`, `Cla
 
 | Capability ID | Capability Title | Functional Spec | Depends On | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| CAP-01 | Git Flow, Linked-Worktree Hygiene & 4-Layer Guard | `docs/specs/cap-01-git-and-worktree-guard.md` | None | `ACTIVE (ADR-037)` |
-| CAP-02 | Schema-Validated Configuration & Shell-Free Execution | `docs/specs/cap-02-config-and-shell-free-execution.md` | None | `ACTIVE (ADR-037)` |
+| CAP-01 | Git Flow, Linked-Worktree Hygiene & 4-Layer Guard | `docs/specs/cap-01-git-and-worktree-guard.md` | None | `ACTIVE (v0.4.0)` |
+| CAP-02 | Schema-Validated Configuration & Shell-Free Execution | `docs/specs/cap-02-config-and-shell-free-execution.md` | None | `ACTIVE (v0.4.0)` |
 | CAP-03 | Spec, ADR & Concentric Ring Alignment | `docs/specs/cap-03-spec-adr-and-ring-alignment.md` | CAP-01, CAP-02 | `ACTIVE (ADR-037)` |
-| CAP-04 | Single-Path Measured Quality Gate (Coverage, Mutation & Secret Scan) | `docs/specs/cap-04-single-path-measured-gate.md` | CAP-01, CAP-02, CAP-03 | `ACTIVE (ADR-037)` |
-| CAP-05 | Cryptographic SSHSIG / HMAC-SHA256 Merge Receipts & Audit Chain | `docs/specs/cap-05-cryptographic-merge-receipts.md` | CAP-01, CAP-03, CAP-04 | `ACTIVE (ADR-037)` |
-| CAP-06 | Canonical 6-Skill Suite, Symlink-Safe Multi-Agent Installer & Doctor | `docs/specs/cap-06-canonical-skills-and-installer.md` | CAP-01, CAP-02, CAP-05 | `ACTIVE (ADR-037)` |
+| CAP-04 | Single-Path Measured Quality Gate (Coverage, Mutation & Secret Scan) | `docs/specs/cap-04-single-path-measured-gate.md` | CAP-01, CAP-02, CAP-03 | `ACTIVE (v0.4.0)` |
+| CAP-05 | Cryptographic SSHSIG / HMAC-SHA256 Merge Receipts & Audit Chain | `docs/specs/cap-05-cryptographic-merge-receipts.md` | CAP-01, CAP-03, CAP-04 | `ACTIVE (v0.4.0)` |
+| CAP-06 | Canonical 6-Skill Suite, Symlink-Safe Multi-Agent Installer & Doctor | `docs/specs/cap-06-canonical-skills-and-installer.md` | CAP-01, CAP-02, CAP-05 | `ACTIVE (v0.4.0)` |
 
 ---
 
 ## 4. Merge & Release Governance Rules
-- **Zero-Bypass Merge Rule**: Merges into `develop` or `main` (including stale-branch server `--no-ff` merges and single-parent squash merges) require a versioned, signed Stage 7 `SSHSIG` or `HMAC-SHA256` Gate Receipt in `docs/audit/records/YYYY/MM/` (or `docs/AUDIT_CHAIN.jsonl`) verified by local Git hooks and CI (`sealit verify`).
-- **Cryptographic Alignment Binding**: Every Stage 7 receipt binds `version`, `headSha`, `baseSha`, `treeSha`, `treeDelta`, `specHash`, `adrHashes`, measured `diffCoverage`, measured `mutationScore`, and reviewer sign-off.
+- **Zero-Bypass Merge Rule**: At Level 3 (`proof`), code merges into protected branches (`main` or `develop`, across `--no-ff` merges, single-parent squash merges, and linear rebase merges) require a versioned, signed `SSHSIG` or `HMAC-SHA256` Merge Receipt stored in `refs/notes/sealit`, `docs/audit/records/YYYY/MM/` (or legacy `docs/AUDIT_CHAIN.jsonl`), or a verified attestation (`sealit verify` / `sealit guard verify`). Pure `docs-only` diffs passing drift and secret checks merge without a receipt by default unless `receipts.requireForDocsOnly: true` is configured.
+- **Cryptographic Alignment Binding**: Every Stage 7 merge receipt binds `version`, `headSha`, `baseSha`, `treeSha`, `treeDelta`, `specHash`, `adrHashes`, measured `diffCoverage`, measured `mutationScore`, and reviewer sign-off.
 
 ---
 
@@ -63,5 +63,8 @@ Open-source Alignment and Proof Kernel for AI coding agents (`Antigravity`, `Cla
 | ADR-20261231-52d9c4 | v0.2.1 Supply-Chain Remediation, Lockfile-Hashed Stryker CI Cache, Docs Release Dispatch, and Per-Record Audit Migration | `architectural` | `accepted` | L-34 | CAP-04, CAP-05 |
 | ADR-20261231-c98050 | Adoption ladder: lead with sealit check and make branch guards and signed receipts a Level 3 opt-in | `product` | `accepted` | L-36 | None |
 | ADR-20261231-dc46d3 | Kernel boundary: keep the 19-file zero-dependency engine fixed and ship companions as separate packages | `architectural` | `accepted` | L-36 | None |
+| ADR-20270101-575a7b | Level-dependent governance, trunk-by-default branching, and optional docs-only merge receipts | `product` | `accepted` | L-39 | None |
 | ADR-20270101-718fd8 | Dogfood fmatar/sealit-action Sticky PR Check Workflow | `architectural` | `accepted` | L-38 | None |
+| ADR-20270101-77816e | Phase 2 v0.4.0 kernel implementation and content-tree-bound CI gate cache reuse | `architectural` | `accepted` | L-39 | None |
+| ADR-20270101-d56b0d | Off-tree merge receipts in refs/notes/sealit and squash/rebase continuity across EPOCH_CHECKPOINT | `contract` | `accepted` | L-39 | None |
 <!-- ADR_INDEX_END -->

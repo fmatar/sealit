@@ -1,0 +1,209 @@
+{
+  "version": "0.2.0",
+  "id": "20270101T083017927Z-stage-7-gate-receipt-sig-b9c6ee72",
+  "timestamp": "2027-01-01T08:30:17.927Z",
+  "event": "STAGE_7_GATE_RECEIPT_SIGNED",
+  "metadata": {
+    "receiptId": "GATE-RECEIPT-L-39-d7f60504",
+    "version": "0.2.0",
+    "issueId": "L-39",
+    "branch": "feat/L-39-phase-2-adoption-ladder-and-ceremony-cut",
+    "baseBranch": "develop",
+    "baseSha": "f8cd70648c30c1425db21604a4e20ca53c341aa0",
+    "headSha": "d7f60504bf014cae88479dcf8d20f6abd0e6175a",
+    "treeSha": "8e496d9e8ce1f884855df739329daa2675fc20981066caea662c2ca1dbf98189",
+    "treeDelta": [
+      {
+        "path": ".agent/schemas/sealit-config.schema.json",
+        "meta": "100644 blob 132736409e9732440fcbb35f744c69e1d36bdc09"
+      },
+      {
+        "path": ".agent/scripts/lib/adopt.mjs",
+        "meta": "100644 blob bf5554d4e3660e4d3ae389700e24356bb85ca662"
+      },
+      {
+        "path": ".agent/scripts/lib/cli-format.mjs",
+        "meta": "100644 blob 28deea05f4c28f7e87e25934aa18a026c64dc969"
+      },
+      {
+        "path": ".agent/scripts/lib/config.mjs",
+        "meta": "100644 blob b46d22d6342f05cedc3f7ecd979873a94f1779c7"
+      },
+      {
+        "path": ".agent/scripts/lib/git.mjs",
+        "meta": "100644 blob c98500be6e0f8bd28fde07976969ff865686e38a"
+      },
+      {
+        "path": ".agent/scripts/lib/guard.mjs",
+        "meta": "100644 blob c9ac1d4bc501d833b3befa1233044ad6c489575c"
+      },
+      {
+        "path": ".agent/scripts/lib/hooks.mjs",
+        "meta": "100644 blob 8e0bcedf949743c55a5065f942b63e94720faabe"
+      },
+      {
+        "path": ".agent/scripts/lib/install.mjs",
+        "meta": "100644 blob ce068f231629b3efd14f5ec9265991af315377db"
+      },
+      {
+        "path": ".agent/scripts/lib/ledger.mjs",
+        "meta": "100644 blob 43a5e97d3253b56f186485663bd6f12ee3579ff8"
+      },
+      {
+        "path": ".agent/scripts/lib/measure.mjs",
+        "meta": "100644 blob 18ea39d3861e866080d19a56b50f037dd712af15"
+      },
+      {
+        "path": ".agent/scripts/lib/receipt.mjs",
+        "meta": "100644 blob 1fe71ecc5a30eba44cffb574e5391b1d974b8692"
+      },
+      {
+        "path": ".agent/scripts/lib/session.mjs",
+        "meta": "100644 blob fd8cb90c7be411cd3082d77de7e47dfdb1d7c341"
+      },
+      {
+        "path": ".agent/scripts/lib/stack.mjs",
+        "meta": "100644 blob f097b05511c1752e849666ee8ac400a09b932f17"
+      },
+      {
+        "path": ".agent/scripts/lib/workflow.mjs",
+        "meta": "100644 blob e7a9a0d4fc611283af4a8ed825a3a8e97f2c5830"
+      },
+      {
+        "path": ".agent/scripts/sealit-engine.mjs",
+        "meta": "100755 blob 9a1254dd53207fde1ee05c46c20bc87bfa589784"
+      },
+      {
+        "path": ".agent/skills/sealit/SKILL.md",
+        "meta": "100644 blob da60683fa80f69cc833796177cf150d4722bcb3e"
+      },
+      {
+        "path": ".claude-plugin/plugin.json",
+        "meta": "100644 blob 8bbc6b55630c66bc3e709485358f663b9d87286d"
+      },
+      {
+        "path": ".github/workflows/release.yml",
+        "meta": "100644 blob 30dabad01e4dd37ec07ad5543a3a53270c0c1b51"
+      },
+      {
+        "path": ".github/workflows/sealit-quality-gate.yml",
+        "meta": "100644 blob d44077025fc7d4ed18d1c5963bff256b07d0393e"
+      },
+      {
+        "path": "CHANGELOG.md",
+        "meta": "100644 blob 6006acb8b12221aa8f4111dfc8746733c147fce3"
+      },
+      {
+        "path": "PRODUCT.md",
+        "meta": "100644 blob 666dc6e8f5a894f985460882406677804009d2bf"
+      },
+      {
+        "path": "README.md",
+        "meta": "100644 blob 3ad195e7885547c58bfde2f8fd58c50ea360cc58"
+      },
+      {
+        "path": "docs/adr/ADR-20270101-575a7b-level-dependent-governance-trunk-by-default-bran.md",
+        "meta": "100644 blob 1d38a7a47554b793105535a49fab495dec5f6007"
+      },
+      {
+        "path": "docs/adr/ADR-20270101-77816e-phase-2-v0-4-0-kernel-implementation-and-content.md",
+        "meta": "100644 blob df435d7e2c74155e8975586417e02106320ab6e0"
+      },
+      {
+        "path": "docs/adr/ADR-20270101-d56b0d-off-tree-merge-receipts-in-refs-notes-sealit-and.md",
+        "meta": "100644 blob ca5182f2077207e3d0745738ed6e77a239b7cb36"
+      },
+      {
+        "path": "docs/specs/cap-01-git-and-worktree-guard.md",
+        "meta": "100644 blob 4623637cad6185850ec68da5be8fa71952b4c6ec"
+      },
+      {
+        "path": "docs/specs/cap-02-config-and-shell-free-execution.md",
+        "meta": "100644 blob 8cdb70afef3d20a610bb520f280defa797796bc5"
+      },
+      {
+        "path": "docs/specs/cap-04-single-path-measured-gate.md",
+        "meta": "100644 blob 65cf3784d126cb15d210ea10de36f8769924a11a"
+      },
+      {
+        "path": "docs/specs/cap-05-cryptographic-merge-receipts.md",
+        "meta": "100644 blob 35984ef21acfa13e658e6fc50f30fee1ca7885d6"
+      },
+      {
+        "path": "docs/specs/cap-06-canonical-skills-and-installer.md",
+        "meta": "100644 blob a71c9adc5e53741cfa01ff519c384c7bd870903e"
+      },
+      {
+        "path": "package-lock.json",
+        "meta": "100644 blob 025cf3a776eb9fbd6ed4eb545980425ee9972755"
+      },
+      {
+        "path": "package.json",
+        "meta": "100644 blob 5220913c75d876406c0b9ee3b5e3d1ad454314bc"
+      },
+      {
+        "path": "tests/unit/adopt.test.mjs",
+        "meta": "100644 blob a373725103ef026a0ffb5de5f174dbe58394f49b"
+      },
+      {
+        "path": "tests/unit/cli.test.mjs",
+        "meta": "100644 blob 2b54612ad9a840820ebd068aa918894454245d19"
+      },
+      {
+        "path": "tests/unit/config.test.mjs",
+        "meta": "100644 blob f9fced7d156bba5c1990f7767fb134477b7c6991"
+      },
+      {
+        "path": "tests/unit/guard.test.mjs",
+        "meta": "100644 blob 288ec5a2f08cf99b975ad64eb8d430ce7aa72baa"
+      },
+      {
+        "path": "tests/unit/hooks.test.mjs",
+        "meta": "100644 blob 0391560a1817f0ba73c82d13c6fa6c717afafffb"
+      },
+      {
+        "path": "tests/unit/install.test.mjs",
+        "meta": "100644 blob af3b04e1ccd9747ad9876a3229e45805818d69c1"
+      },
+      {
+        "path": "tests/unit/parallel-merge.test.mjs",
+        "meta": "100644 blob 027dafd8910babec4cc2e73568d91a77ca3a0d5e"
+      },
+      {
+        "path": "tests/unit/receipt.test.mjs",
+        "meta": "100644 blob 57f9ba7efc90019732b565815a8dd32c77ea8304"
+      },
+      {
+        "path": "tests/unit/session.test.mjs",
+        "meta": "100644 blob 1ecac2f9b83d51b95930538ac80539af587c4016"
+      },
+      {
+        "path": "tests/unit/structural-invariants.test.mjs",
+        "meta": "100644 blob 88d5a9e5defc38ef559196f65d6bd047f023b27e"
+      },
+      {
+        "path": "tests/unit/workflow.test.mjs",
+        "meta": "100644 blob e10176bf37735fb8ba7a495e54639c7e6271a83e"
+      }
+    ],
+    "mode": "code",
+    "specHash": "f280a1da622db7730714afb423b34cabc2b0b975d23ede5f3aa5e3ac17980c01",
+    "adrHashes": "77923552a66c219021884e71037372555fb430c850c1fa006bfd4dc9ee1c6504",
+    "diffCoveragePct": 98.42,
+    "mutationPct": 54.75,
+    "mutationStatus": "measured",
+    "peerReviewApproved": true,
+    "reviewer": "@fmatar",
+    "driftPassed": true,
+    "driftCheckPassed": true,
+    "archPassed": true,
+    "issuedAt": "2027-01-01T08:30:17.908Z",
+    "signature": {
+      "alg": "SSHSIG",
+      "principal": "@fmatar",
+      "keyId": "e5d5d6bb23fb7629",
+      "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgyyXx95o83eq97E6nDnQ3B/DZ+o\nYpeaoh5OVpAjhp31UAAAAOc2VhbGl0LXJlY2VpcHQAAAAAAAAABnNoYTUxMgAAAFMAAAAL\nc3NoLWVkMjU1MTkAAABAx5dhoCBRI6vHIdn8fQs/GEsXzlu50H44hf+15DEujO8WwyFR9N\nKc8oS3lt8Hyv86V0Tt5Mnd37Adu44k28mIAQ==\n-----END SSH SIGNATURE-----"
+    }
+  },
+  "recordHash": "3ccd87c962aef0842adba563bc0a40bd15d421d454b534c220102e7804c59e30"
+}

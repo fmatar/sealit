@@ -12,8 +12,12 @@ import {
   isAuditArtifactPath,
   isDocsOnlyDiff,
   normalizeTicketId,
+  readBlobs,
   readChangeSet,
+  readConfiguredBranching,
+  readFileSafe,
   resolveDefaultBaseBranch,
+  resolveEffectiveDiffBase,
   resolveGitCommonRepoRoot,
   resolveRange,
   verifyCleanThreeWayMergeTrees
@@ -22,7 +26,10 @@ import { loadConfig, loadEffectivePolicy } from './config.mjs';
 import {
   issueGateReceipt,
   readActiveSession,
+  readCommitAuditState,
+  readEffectiveRepoLevel,
   readSessionStore,
+  verifyAuditChain,
   verifyGateReceipt,
   verifyStagedMergeAuditChain,
   writeActiveSession
@@ -33,9 +40,14 @@ import {
   applyBranchProtection,
   buildHookTemplates,
   buildManagedHookBlock,
+  collectContextPointers,
   inspectHooks,
   installHooks,
-  mergeHookContent
+  mergeHookContent,
+  resolveMergeSourceState,
+  resolveSafeWorktreePath,
+  uninstallHooks,
+  verifyPreToolGuard
 } from './hooks.mjs';
 
 export {
@@ -44,7 +56,9 @@ export {
   buildManagedHookBlock,
   inspectHooks,
   installHooks,
-  mergeHookContent
+  mergeHookContent,
+  uninstallHooks,
+  verifyPreToolGuard
 };
 
 export const PROTECTED_BRANCHES = Object.freeze(['main', 'master', 'develop']);
@@ -61,30 +75,6 @@ function allocateNextLocalId(sessions = {}) {
     if (m && Number(m[1]) > maxN) maxN = Number(m[1]);
   }
   return `L-${maxN + 1}`;
-}
-
-// A worktree must be a direct child of the repo's parent dir (`../<name>`) or of `<repo>/.worktrees`, must not exist
-// yet, and must not be a dot-name. Checked on the realpath so symlinked parents cannot escape (e.g. into ~/.claude,
-// ~/Library/LaunchAgents, or another project's test folder).
-function resolveSafeWorktreePath(absRoot, worktree) {
-  try {
-    const target = path.resolve(absRoot, worktree);
-    if (fs.existsSync(target) || path.basename(target).startsWith('.')) return null;
-    let probe = path.dirname(target);
-    const rest = [];
-    while (!fs.existsSync(probe)) {
-      const parent = path.dirname(probe);
-      if (parent === probe) return null;
-      rest.unshift(path.basename(probe));
-      probe = parent;
-    }
-    const realpath = fs.realpathSync.native || fs.realpathSync;
-    const realParent = path.join(realpath(probe), ...rest);
-    const realRepo = realpath(absRoot);
-    return realParent === path.dirname(realRepo) || realParent === path.join(realRepo, '.worktrees') ? target : null;
-  } catch {
-    return null;
-  }
 }
 
 export function beginSession({
@@ -246,7 +236,14 @@ export function getSessionStatus(repoRoot = '.') {
   return { active: Boolean(session), advisory: true, source: 'worktree', branch, headSha, dirty, mode, modifiedFiles, drift, session, readyForReceipt: Boolean(session && gateFresh && reviewOk && drift.passed) };
 }
 
-export function commitAndVerifyAuditReceipt({ receiptId = 'Stage 7', branch = null, repoRoot = '.' } = {}) {
+export function commitAndVerifyAuditReceipt({ receiptId = 'Stage 7', branch = null, storage = null, repoRoot = '.' } = {}) {
+  if (storage === 'notes') {
+    const curHead = (gitOutput(['rev-parse', '--verify', 'HEAD'], repoRoot) || '').trim() || null;
+    const ver = verifyGateReceipt({ headSha: curHead, branch, repoRoot });
+    return ver.valid
+      ? { success: true, storedInNotes: true, commitSha: curHead, verify: ver, prBody: buildPrSummary(repoRoot) }
+      : { success: false, commitSha: curHead, verify: ver, reason: `Git-notes receipt failed verification: ${ver.reason}` };
+  }
   const stageTargets = [
     ...(fileExists(path.resolve(repoRoot, 'docs/AUDIT_CHAIN.jsonl')) ? ['docs/AUDIT_CHAIN.jsonl'] : []),
     ...(fileExists(path.resolve(repoRoot, 'docs/audit/records')) ? ['docs/audit/records'] : [])
@@ -262,77 +259,43 @@ export function commitAndVerifyAuditReceipt({ receiptId = 'Stage 7', branch = nu
   }
   const newHead = (gitOutput(['rev-parse', '--verify', 'HEAD'], repoRoot) || '').trim() || null;
   const ver = verifyGateReceipt({ headSha: newHead, branch, repoRoot });
-  if (!ver.valid) {
-    return { success: false, commitSha: newHead, verify: ver, reason: `Committed receipt failed verification: ${ver.reason}` };
-  }
+  if (!ver.valid) return { success: false, commitSha: newHead, verify: ver, reason: `Committed receipt failed verification: ${ver.reason}` };
   return { success: true, commitSha: newHead, verify: ver, prBody: buildPrSummary(repoRoot) };
 }
 
 export function recordReviewVerdict({
-  verdict,
-  reviewer = '@sealit-gate',
-  prNumber = null,
-  notes = '',
-  peerReview = '',
-  archReview = '',
-  commit = false,
-  repoRoot = '.',
-  execFn = execFileSync
+  verdict, reviewer = '@sealit-gate', prNumber = null, notes = '', peerReview = '', archReview = '',
+  commit = false, storageOverride = null, repoRoot = '.', execFn = execFileSync
 } = {}) {
   const normVerdict = String(verdict || '').toLowerCase().trim();
   if (normVerdict !== 'approve' && normVerdict !== 'request-changes') {
     return { success: false, reason: `Invalid --verdict '${verdict}'. Expected 'approve' or 'request-changes'.` };
   }
-  if (prNumber && !/^[1-9]\d*$/.test(String(prNumber).trim())) {
-    return { success: false, reason: `Invalid pull request number '${prNumber}'.` };
-  }
-
+  if (prNumber && !/^[1-9]\d*$/.test(String(prNumber).trim())) return { success: false, reason: `Invalid pull request number '${prNumber}'.` };
   if (normVerdict === 'approve' && hasDirtyNonGovernanceFiles(repoRoot, { allowAuditChain: true })) {
-    return {
-      success: false,
-      reason: 'Cannot record an approved review on a dirty working tree. Commit or stash changes first.'
-    };
+    return { success: false, reason: 'Cannot record an approved review on a dirty working tree. Commit or stash changes first.' };
   }
-
   const branch = getCurrentGitBranch(repoRoot);
   const active = readActiveSession(repoRoot, branch);
-  if (!active) {
-    return { success: false, reason: `No active session found for branch '${branch}'.` };
-  }
+  if (!active) return { success: false, reason: `No active session found for branch '${branch}'.` };
 
   const headSha = (gitOutput(['rev-parse', '--verify', 'HEAD'], repoRoot) || '').trim() || null;
   const combinedNotes = [notes, peerReview, archReview].map((s) => String(s || '').trim()).filter(Boolean).join('\n\n');
-  const reviewObj = {
-    verdict: normVerdict,
-    reviewer: String(reviewer || '@sealit-gate').trim(),
-    headSha,
-    notes: combinedNotes || null,
-    recordedAt: new Date().toISOString()
-  };
+  const reviewObj = { verdict: normVerdict, reviewer: String(reviewer || '@sealit-gate').trim(), headSha, notes: combinedNotes || null, recordedAt: new Date().toISOString() };
+  const savePeerReview = () => writeActiveSession(repoRoot, (store) => {
+    const key = String(normalizeTicketId(active.issueId) || active.issueId);
+    if (store.sessions[key]) { store.sessions[key].peerReview = reviewObj; store.sessions[key].updatedAt = reviewObj.recordedAt; }
+    return store;
+  });
 
-  const savePeerReview = () =>
-    writeActiveSession(repoRoot, (store) => {
-      const key = String(normalizeTicketId(active.issueId) || active.issueId);
-      if (store.sessions[key]) {
-        store.sessions[key].peerReview = reviewObj;
-        store.sessions[key].updatedAt = reviewObj.recordedAt;
-      }
-      return store;
-    });
-
-  let receiptRes = null;
-  let commitRes = null;
+  let [receiptRes, commitRes] = [null, null];
   if (normVerdict === 'approve') {
-    receiptRes = issueGateReceipt({ repoRoot, reviewerOverride: reviewObj.reviewer, peerReviewOverride: reviewObj });
-    if (!receiptRes.success) {
-      return { success: false, review: reviewObj, reason: receiptRes.reason };
-    }
+    receiptRes = issueGateReceipt({ repoRoot, reviewerOverride: reviewObj.reviewer, peerReviewOverride: reviewObj, storageOverride });
+    if (!receiptRes.success) return { success: false, review: reviewObj, reason: receiptRes.reason };
     savePeerReview();
     if (commit) {
-      commitRes = commitAndVerifyAuditReceipt({ receiptId: receiptRes.receipt?.receiptId, branch, repoRoot });
-      if (!commitRes.success) {
-        return { success: false, review: reviewObj, receipt: receiptRes.receipt, reason: commitRes.reason };
-      }
+      commitRes = commitAndVerifyAuditReceipt({ receiptId: receiptRes.receipt?.receiptId, branch, storage: receiptRes.storage, repoRoot });
+      if (!commitRes.success) return { success: false, review: reviewObj, receipt: receiptRes.receipt, reason: commitRes.reason };
     }
   } else {
     savePeerReview();
@@ -348,26 +311,16 @@ export function recordReviewVerdict({
       ...(combinedNotes ? ['', combinedNotes] : [])
     ].join('\n');
     try {
-      execFn('gh', ['pr', 'comment', String(prNumber).trim(), '--body', summaryBody], {
-        cwd: path.resolve(repoRoot),
-        stdio: 'pipe',
-        encoding: 'utf8'
-      });
+      execFn('gh', ['pr', 'comment', String(prNumber).trim(), '--body', summaryBody], { cwd: path.resolve(repoRoot), stdio: 'pipe', encoding: 'utf8' });
       prCommented = true;
     } catch (err) {
       return { success: false, review: reviewObj, receipt: receiptRes?.receipt || null, reason: `Failed to post PR comment: ${err.message}` };
     }
   }
-
   return {
-    success: true,
-    review: reviewObj,
-    receipt: receiptRes?.receipt || null,
-    committed: Boolean(commitRes?.success),
-    commitSha: commitRes?.commitSha || null,
-    verified: Boolean(commitRes?.verify?.valid),
-    prBody: commitRes?.prBody || null,
-    prCommented
+    success: true, review: reviewObj, receipt: receiptRes?.receipt || null, storage: receiptRes?.storage || null,
+    committed: Boolean(commitRes?.success && !commitRes?.storedInNotes), storedInNotes: Boolean(commitRes?.storedInNotes || receiptRes?.storage === 'notes'),
+    commitSha: commitRes?.commitSha || null, verified: Boolean(commitRes?.verify?.valid), prBody: commitRes?.prBody || null, prCommented
   };
 }
 
@@ -427,6 +380,10 @@ export function endSession({ issueId = null, repoRoot = '.' } = {}) {
 
 export function verifyCommitGuard({ repoRoot = '.' } = {}) {
   const branch = getCurrentGitBranch(repoRoot);
+  const level = readEffectiveRepoLevel(repoRoot);
+  if (level < 3) {
+    return { allowed: true, layer: 'PASSED', level, branch };
+  }
   if (isProtectedBranch(branch)) {
     return {
       allowed: false,
@@ -447,52 +404,117 @@ export function verifyCommitGuard({ repoRoot = '.' } = {}) {
   return { allowed: true, layer: 'PASSED', branch, issueId: session.issueId };
 }
 
-function resolveMergeSourceState(repoRoot = '.', explicitSha = null, explicitBranch = null) {
-  let sha = explicitSha ? String(explicitSha).trim() : null;
-  let branch = explicitBranch ? String(explicitBranch).trim() : null;
+export function verifyDocsOnlyBypass({ headSha = null, branch = null, baseBranch = null, repoRoot = '.' } = {}) {
+  const absRoot = path.resolve(repoRoot);
+  const chain = verifyAuditChain(absRoot);
+  if (!chain.valid) return { valid: false, reason: `Audit hash chain corrupted: ${chain.error}` };
 
-  if (!sha) {
-    sha = (gitOutput(['rev-parse', '--verify', '-q', 'MERGE_HEAD'], repoRoot) || '').trim() || null;
-  }
-
-  // Always inspect GITHEAD_<sha> and GIT_REFLOG_ACTION for branch name even when MERGE_HEAD resolved sha!
-  const gitHeadEntry = Object.entries(process.env).find(([k]) => /^GITHEAD_[0-9a-f]{40,64}$/i.test(k));
-  if (gitHeadEntry) {
-    if (!sha) sha = gitHeadEntry[0].slice('GITHEAD_'.length).toLowerCase();
-    if (!branch && gitHeadEntry[1]) branch = String(gitHeadEntry[1]).trim();
-  }
-
-  if ((!sha || !branch) && process.env.GIT_REFLOG_ACTION) {
-    const m = /^merge\s+(.+)$/i.exec(String(process.env.GIT_REFLOG_ACTION).trim());
-    if (m && m[1]) {
-      const refName = m[1].trim();
-      if (!branch) branch = refName;
-      if (!sha) {
-        sha = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${refName}^{commit}`], repoRoot) || '').trim() || null;
-      }
+  let targetSha = headSha ? String(headSha).trim() : null;
+  if (targetSha && /^[0-9a-f]{1,6}$/i.test(targetSha)) return { valid: false, reason: 'Short commit SHA prefix must be at least 7 hex characters.' };
+  if (targetSha) {
+    targetSha = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^{commit}`], absRoot) || '').trim() || null;
+  } else if (branch && branch !== 'HEAD') {
+    for (const c of [branch, `refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
+      const r = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${c}^{commit}`], absRoot) || '').trim();
+      if (r) { targetSha = r; break; }
     }
+  } else {
+    targetSha = (gitOutput(['rev-parse', '--verify', '-q', 'HEAD^{commit}'], absRoot) || '').trim() || null;
+  }
+  if (!targetSha) return { valid: false, reason: 'Cannot resolve commit for docs-only check.' };
+
+  const targetCommitChain = readCommitAuditState(targetSha, absRoot);
+  if (targetCommitChain.present && !targetCommitChain.valid) {
+    return { valid: false, reason: `Audit hash chain in ${targetSha} corrupted: ${targetCommitChain.error}` };
   }
 
-  if (!sha && !branch) {
-    sha =
-      (gitOutput(['rev-parse', '--verify', '-q', 'HEAD^2'], repoRoot) || '').trim() ||
-      (gitOutput(['rev-parse', '--verify', '-q', 'HEAD'], repoRoot) || '').trim() ||
-      null;
+  const effBase = resolveEffectiveDiffBase(baseBranch, absRoot);
+  let baseTip = '';
+  for (const cand of [`origin/${effBase}`, effBase]) {
+    const sha = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${cand}^{commit}`], absRoot) || '').trim();
+    if (sha) { baseTip = sha; break; }
   }
-  return { sourceSha: sha, sourceBranch: branch };
+  const isMulti = Boolean((gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^2`], absRoot) || '').trim());
+  const parentSha = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', isMulti ? `${targetSha}^1` : `${targetSha}~1`], absRoot) || '').trim();
+  let anchorSha = '';
+  let isOnTargetBranch = !baseTip || baseTip === targetSha;
+  if (!isOnTargetBranch) {
+    const mb = (gitOutput(['merge-base', '--end-of-options', baseTip, targetSha], absRoot) || '').trim();
+    if (!mb) return { valid: false, reason: 'Orphan commit cannot bypass receipt verification.' };
+    if (mb === targetSha) { anchorSha = parentSha; isOnTargetBranch = true; }
+    else anchorSha = mb;
+  } else {
+    anchorSha = parentSha;
+  }
+  if (!anchorSha) return { valid: false, reason: 'Cannot resolve base commit for docs-only check.' };
+
+  const checkDocsRange = (fromSha, toSha = targetSha) => {
+    const cs = readChangeSet({ baseSha: fromSha, headSha: toSha, source: 'commit', repoRoot: absRoot });
+    if (cs.entries.length === 0 || !isDocsOnlyDiff(cs)) return null;
+    for (const polBase of [...new Set([anchorSha, baseTip].filter(Boolean))]) {
+      const policy = loadEffectivePolicy({ repoRoot: absRoot, baseSha: polBase, headSha: toSha, changedPaths: cs.paths });
+      if (policy.config?.receipts?.requireForDocsOnly === true) return null;
+    }
+    const secrets = scanDiffSecrets(absRoot, { baseBranch: effBase, changeSet: cs, runNpmAudit: false });
+    if (!secrets.passed) return null;
+    const drift = checkSpecDrift({ baseBranch: effBase, changeSet: cs, repoRoot: absRoot });
+    if (!drift.passed) return null;
+    return { valid: true, docsOnlyBypass: true, targetSha, baseSha: fromSha, mode: 'docs-only' };
+  };
+
+  const isTrustedOnBaseAncestor = (startSha) => {
+    let curBase = startSha;
+    for (let i = 0; i < 32 && curBase; i++) {
+      if (verifyGateReceipt({ headSha: curBase, repoRoot: absRoot }).valid) return true;
+      const p1 = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${curBase}^1`], absRoot) || '').trim();
+      if (!p1) return readCommitAuditState(curBase, absRoot).gateReceiptsCount === 0;
+      const p1Blobs = readBlobs([`${p1}:.agent/sealit-config.json`, `${p1}:.agent/sdlc-config.json`], absRoot);
+      const p1HadCfg = p1Blobs.get(`${p1}:.agent/sealit-config.json`) !== null || p1Blobs.get(`${p1}:.agent/sdlc-config.json`) !== null;
+      if (!p1HadCfg && readCommitAuditState(curBase, absRoot).gateReceiptsCount === 0) return true;
+      if (!checkDocsRange(p1, curBase)) return false;
+      curBase = p1;
+    }
+    return false;
+  };
+
+  const direct = checkDocsRange(anchorSha);
+  if (direct && (!isOnTargetBranch || isTrustedOnBaseAncestor(anchorSha))) return direct;
+
+  let cur = targetSha;
+  for (let step = 0; step < 8; step++) {
+    const prev = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${cur}^1`], absRoot) || '').trim();
+    if (!prev || prev === anchorSha) break;
+    const anc = gitExec(['merge-base', '--is-ancestor', '--end-of-options', anchorSha, prev], absRoot);
+    if (anc.error || anc.status !== 0) break;
+    const subDocs = checkDocsRange(prev);
+    if (!subDocs) break;
+    if (verifyGateReceipt({ headSha: prev, branch, baseBranch: effBase, repoRoot: absRoot }).valid) return subDocs;
+    cur = prev;
+  }
+  return { valid: false, reason: 'Diff is not eligible for docs-only receipt bypass.' };
+}
+
+export function verifyGuardTarget({ headSha = null, branch = null, baseBranch = null, repoRoot = '.' } = {}) {
+  const level = readEffectiveRepoLevel(repoRoot, { targetSha: headSha, baseBranch });
+  if (level < 3) return { valid: true, level, skippedReceipt: true };
+  const ver = verifyGateReceipt({ headSha, branch, baseBranch, repoRoot });
+  if (ver.valid) return ver;
+  const docsBypass = verifyDocsOnlyBypass({ headSha, branch, baseBranch, repoRoot });
+  return docsBypass.valid ? docsBypass : ver;
 }
 
 export function verifyMergeGuard({ targetBranch = null, sourceBranch = null, sourceSha = null, repoRoot = '.' } = {}) {
   const currentTarget = targetBranch || getCurrentGitBranch(repoRoot) || 'main';
-  if (!isProtectedBranch(currentTarget)) {
-    return { allowed: true, targetBranch: currentTarget, message: `Merge into '${currentTarget}' permitted.` };
+  const { sourceSha: resolvedSha, sourceBranch: resolvedBranch } = resolveMergeSourceState(repoRoot, sourceSha, sourceBranch);
+  const level = readEffectiveRepoLevel(repoRoot, { targetSha: resolvedSha, baseBranch: currentTarget });
+  if (level < 3 || !isProtectedBranch(currentTarget)) {
+    return { allowed: true, level, targetBranch: currentTarget, message: `Merge into '${currentTarget}' permitted.` };
   }
 
-  const { sourceSha: resolvedSha, sourceBranch: resolvedBranch } = resolveMergeSourceState(repoRoot, sourceSha, sourceBranch);
   const targetLower = String(currentTarget).toLowerCase();
   const normSourceBranch = resolvedBranch ? String(resolvedBranch).replace(/^refs\/(?:heads|remotes\/origin)\//, '').replace(/^origin\//, '') : null;
 
-  if ((targetLower === 'main' || targetLower === 'master') && hasDevelopBranch(repoRoot)) {
+  if ((targetLower === 'main' || targetLower === 'master') && hasDevelopBranch(repoRoot, 'HEAD')) {
     if (normSourceBranch && normSourceBranch !== 'develop') {
       return {
         allowed: false,
@@ -540,14 +562,18 @@ export function verifyMergeGuard({ targetBranch = null, sourceBranch = null, sou
     }
   }
 
+  const effectiveCheckBranch = (targetLower === 'main' || targetLower === 'master') && normSourceBranch === 'develop' ? null : normSourceBranch;
   const receiptCheck = verifyGateReceipt({
     headSha: resolvedSha,
-    branch: (targetLower === 'main' || targetLower === 'master') && normSourceBranch === 'develop' ? null : normSourceBranch,
+    branch: effectiveCheckBranch,
     baseBranch: currentTarget,
     repoRoot
   });
+  const docsBypass = !receiptCheck.valid
+    ? verifyDocsOnlyBypass({ headSha: resolvedSha, branch: effectiveCheckBranch, baseBranch: currentTarget, repoRoot })
+    : { valid: false };
 
-  if (!receiptCheck.valid) {
+  if (!receiptCheck.valid && !docsBypass.valid) {
     return {
       allowed: false,
       layer: 'LAYER_3_GATE_RECEIPT_REQUIRED',
@@ -558,12 +584,13 @@ export function verifyMergeGuard({ targetBranch = null, sourceBranch = null, sou
     };
   }
 
-  if (mergeHeadPresent && indexTree && resolvedSha) {
+  if (mergeHeadPresent && indexTree && resolvedSha && (!docsBypass.valid || readCommitAuditState('HEAD', repoRoot).present || readCommitAuditState(resolvedSha, repoRoot).present)) {
     const stagedAudit = verifyStagedMergeAuditChain({
       indexTree,
       headRef: 'HEAD',
       p2Ref: resolvedSha,
-      receiptSig: receiptCheck.receipt?.signature?.value,
+      receiptSig: receiptCheck.valid ? receiptCheck.receipt?.signature?.value : null,
+      externalReceipt: Boolean(receiptCheck.external),
       repoRoot
     });
     if (!stagedAudit.valid) {
@@ -578,7 +605,12 @@ export function verifyMergeGuard({ targetBranch = null, sourceBranch = null, sou
     }
   }
 
-  return { allowed: true, layer: 'PASSED', targetBranch: currentTarget, receipt: receiptCheck.receipt };
+  return {
+    allowed: true,
+    layer: 'PASSED',
+    targetBranch: currentTarget,
+    ...(docsBypass.valid ? { docsOnlyBypass: true, receipt: null } : { receipt: receiptCheck.receipt })
+  };
 }
 
 function isProtectedAncestor(sha, repoRoot) {
@@ -617,6 +649,10 @@ function evaluatePushCommitRange({ destBranch, sessionBranch = null, localSha, r
 }
 
 export function verifyPushGuard({ remoteBranch = null, stdinText = '', stdinError = null, stdinProvided = false, repoRoot = '.' } = {}) {
+  const level = readEffectiveRepoLevel(repoRoot, { baseBranch: remoteBranch });
+  if (level <= 1) {
+    return { allowed: true, layer: 'PASSED', level, branch: remoteBranch || getCurrentGitBranch(repoRoot) || null };
+  }
   if (stdinError) {
     return {
       allowed: false,
@@ -651,7 +687,7 @@ export function verifyPushGuard({ remoteBranch = null, stdinText = '', stdinErro
       }
       if (remoteRef.startsWith('refs/heads/')) {
         const destBranch = remoteRef.slice('refs/heads/'.length);
-        if (isProtectedBranch(destBranch)) {
+        if (level >= 3 && isProtectedBranch(destBranch)) {
           return { allowed: false, layer: 'LAYER_4_PROTECTED_PUSH', branch: destBranch, message: `Direct pushes to '${destBranch}' via refspec are forbidden (INV-01).` };
         }
         if (isDelete) continue;
@@ -672,7 +708,7 @@ export function verifyPushGuard({ remoteBranch = null, stdinText = '', stdinErro
   }
 
   const target = remoteBranch || getCurrentGitBranch(repoRoot) || '';
-  if (isProtectedBranch(target)) {
+  if (level >= 3 && isProtectedBranch(target)) {
     return { allowed: false, layer: 'LAYER_4_PROTECTED_PUSH', branch: target, message: `Direct pushes to '${target}' are forbidden (INV-01).` };
   }
   return evaluatePushCommitRange({ destBranch: target, sessionBranch: target, localSha: 'HEAD', repoRoot });
@@ -706,27 +742,6 @@ export function postMergeCleanup({ repoRoot = '.' } = {}) {
     return store;
   });
   return { cleaned };
-}
-
-function collectContextPointers(repoRoot, modifiedFiles = []) {
-  const absRoot = path.resolve(repoRoot);
-  const out = [];
-  for (const cand of ['PRODUCT.md', 'GLOSSARY.md', 'CONTRIBUTING.md', '.archlens/policy.json']) {
-    if (fileExists(path.join(absRoot, cand))) out.push(cand);
-  }
-  const specsDir = path.join(absRoot, 'docs/specs');
-  const walkSpecs = (dir, relBase) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      const rel = `${relBase}/${entry.name}`;
-      if (entry.isDirectory()) walkSpecs(path.join(dir, entry.name), rel);
-      else if (entry.isFile() && entry.name.endsWith('.md')) out.push(rel);
-    }
-  };
-  if (fileExists(specsDir)) walkSpecs(specsDir, 'docs/specs');
-  for (const f of modifiedFiles) {
-    if (/^docs\/adr\/.+\.md$/i.test(f) && !out.includes(f) && fileExists(path.join(absRoot, f))) out.push(f);
-  }
-  return out;
 }
 
 export function buildReviewPlan(repoRoot = '.', { baseBranch = null } = {}) {
