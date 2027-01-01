@@ -284,7 +284,7 @@ describe('Ring 0: lib/stack.mjs — Polyglot Stack Detection & Config Migration'
     assert.equal(fs.lstatSync(path.join(cloned, 'node_modules')).isSymbolicLink(), true);
     assert.equal(fs.lstatSync(path.join(cloned, 'packages/sub/node_modules')).isSymbolicLink(), true);
     assert.equal(fs.existsSync(path.join(cloned, 'src/reports/ledger.js')), true, 'nested src/reports source dir must not be stripped');
-    assert.equal(fs.readlinkSync(path.join(cloned, 'src/alias.js')), './reports/ledger.js', 'relative symlinks must stay relative inside tmpRepo');
+    assert.equal(fs.readlinkSync(path.join(cloned, 'src/alias.js')).replace(/\\/g, '/'), './reports/ledger.js', 'relative symlinks must stay relative inside tmpRepo');
     assert.equal(fs.existsSync(path.join(cloned, 'coverage')), false);
 
     // Re-entrancy guard blocks same-workspace or depth >= 2 recursion

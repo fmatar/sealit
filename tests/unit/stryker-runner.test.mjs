@@ -61,8 +61,38 @@ function runParityShard(cfg, testFiles, { signal = null } = {}) {
   });
 }
 
+const HEAVY_SUITES_DESC = [
+  'tests/unit/receipt.test.mjs',
+  'tests/unit/parallel-merge.test.mjs',
+  'tests/unit/measure.test.mjs',
+  'tests/unit/bypass-corpus.test.mjs',
+  'tests/unit/drift.test.mjs',
+  'tests/unit/guard.test.mjs',
+  'tests/unit/install.test.mjs',
+  'tests/unit/cli.test.mjs',
+  'tests/unit/ledger.test.mjs',
+  'tests/unit/signing.test.mjs',
+  'tests/unit/adopt.test.mjs',
+  'tests/unit/parsers.test.mjs',
+  'tests/unit/git.test.mjs',
+  'tests/unit/config.test.mjs'
+];
+
+function orderParityWorkQueue(allFiles) {
+  const remaining = new Set(allFiles);
+  const queue = [];
+  for (const heavy of HEAVY_SUITES_DESC) {
+    if (remaining.delete(heavy)) queue.push([heavy]);
+  }
+  const fast = [...remaining];
+  for (let i = 0; i < fast.length; i += 3) {
+    queue.push(fast.slice(i, i + 3));
+  }
+  return queue;
+}
+
 describe('Stryker in-process node:test runner parity & configuration', () => {
-  it('stryker.config.json omits Node-22-incompatible --test-isolation=none and passes full-suite parity under SdlcNodeTestRunner', { timeout: 240_000 }, async (t) => {
+  it('stryker.config.json omits Node-22-incompatible --test-isolation=none and passes full-suite parity under SdlcNodeTestRunner', { timeout: 360_000 }, async (t) => {
     const cfg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'stryker.config.json'), 'utf8'));
     assert.equal(strykerValidationSchema?.properties?.tap?.type, 'object');
     assert.equal((cfg.plugins || []).includes('@stryker-mutator/tap-runner'), false);
@@ -71,12 +101,20 @@ describe('Stryker in-process node:test runner parity & configuration', () => {
     assert.ok(allFiles.length >= 17, `Expected >=17 Stryker test files, got ${allFiles.length}`);
     assert.equal((cfg.mutator?.excludedMutations || []).includes('Regex'), false, 'Regex mutations must be enabled');
 
-    // Run every configured Stryker test file through SdlcNodeTestRunner.init() + dryRun() in CPU-bounded parallel OS shards
+    // Run every configured Stryker test file through SdlcNodeTestRunner.init() + dryRun() via heaviest-first dynamic work stealing
+    const queue = orderParityWorkQueue(allFiles);
     const cpuPar = typeof os.availableParallelism === 'function' ? os.availableParallelism() : 4;
-    const shardCount = Math.min(Math.max(2, cpuPar), 4, allFiles.length);
-    const shards = Array.from({ length: shardCount }, () => []);
-    allFiles.forEach((f, idx) => shards[idx % shardCount].push(f));
-    const results = await Promise.all(shards.map((s) => runParityShard(cfg, s, { signal: t.signal })));
+    const workerCount = Math.min(Math.max(2, cpuPar), 4, queue.length);
+    const results = [];
+    let cursor = 0;
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (cursor < queue.length && !t.signal.aborted) {
+          const batch = queue[cursor++];
+          results.push(await runParityShard(cfg, batch, { signal: t.signal }));
+        }
+      })
+    );
     const totalCount = results.reduce((acc, r) => acc + r.count, 0);
     const allFailed = results.flatMap((r) => r.failed);
     assert.ok(totalCount >= 50, `Expected >=50 unit tests in Stryker suite, got ${totalCount}`);
@@ -210,5 +248,24 @@ describe('hung suite', () => {
     } finally {
       clearTimeout(timer);
     }
+  });
+
+  it('orderParityWorkQueue isolates heavy git/ssh suites at front of dynamic queue so Windows shards cannot stack sequentially', () => {
+    const cfg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'stryker.config.json'), 'utf8'));
+    const queue = orderParityWorkQueue(cfg.tap.testFiles);
+    assert.deepEqual(queue.flat().sort(), [...cfg.tap.testFiles].sort(), 'every configured test file must appear exactly once');
+    for (const heavy of [
+      'tests/unit/receipt.test.mjs',
+      'tests/unit/parallel-merge.test.mjs',
+      'tests/unit/measure.test.mjs',
+      'tests/unit/bypass-corpus.test.mjs',
+      'tests/unit/guard.test.mjs',
+      'tests/unit/install.test.mjs'
+    ]) {
+      const batchIdx = queue.findIndex((b) => b.includes(heavy));
+      assert.ok(batchIdx >= 0 && batchIdx < 10, `Expected ${heavy} prioritized near front of queue, got index ${batchIdx}`);
+      assert.equal(queue[batchIdx].length, 1, `Expected ${heavy} isolated in its own shard, got ${queue[batchIdx].join(', ')}`);
+    }
+    assert.ok(queue.some((b) => b.length >= 2), 'Expected fast suites grouped into at least one multi-file parity batch');
   });
 });
