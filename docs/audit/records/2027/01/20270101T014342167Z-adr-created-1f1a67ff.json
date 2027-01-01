@@ -1,0 +1,19 @@
+{
+  "version": "0.2.0",
+  "id": "20270101T014342167Z-adr-created-1f1a67ff",
+  "timestamp": "2027-01-01T01:43:42.167Z",
+  "event": "ADR_CREATED",
+  "metadata": {
+    "id": "ADR-20270101-718fd8",
+    "title": "Dogfood fmatar/sealit-action Sticky PR Check Workflow",
+    "scope": "architectural",
+    "status": "pending_approval",
+    "ticket": "L-38",
+    "files": [
+      ".github/workflows/sealit-check.yml",
+      "PRODUCT.md"
+    ],
+    "file": "docs/adr/ADR-20270101-718fd8-dogfood-fmatar-sealit-action-sticky-pr-check-wor.md"
+  },
+  "recordHash": "97cf92e3338b287cadf68895e9c7516535bfcc3fd5da0b99588c03d4c508de2b"
+}

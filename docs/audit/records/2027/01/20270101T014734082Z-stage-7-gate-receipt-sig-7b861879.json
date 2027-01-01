@@ -1,0 +1,49 @@
+{
+  "version": "0.2.0",
+  "id": "20270101T014734082Z-stage-7-gate-receipt-sig-7b861879",
+  "timestamp": "2027-01-01T01:47:34.082Z",
+  "event": "STAGE_7_GATE_RECEIPT_SIGNED",
+  "metadata": {
+    "receiptId": "GATE-RECEIPT-L-38-4037dcce",
+    "version": "0.2.0",
+    "issueId": "L-38",
+    "branch": "chore/L-38-dogfood-sealit-action-on-pull-requests",
+    "baseBranch": "develop",
+    "baseSha": "5a08f7db2f25b68438233fab247bbedc6cde6a28",
+    "headSha": "4037dcce4cbae850dbbf73912b09b24d58ae28b0",
+    "treeSha": "d783724475dec0541f0b4ac9151288916251a8f8cb029a28a100592b541ed145",
+    "treeDelta": [
+      {
+        "path": ".github/workflows/sealit-check.yml",
+        "meta": "100644 blob 243f7a258d51528dbffb2f6cc08770744c978190"
+      },
+      {
+        "path": "PRODUCT.md",
+        "meta": "100644 blob f990c026dd9b3b1666075038a0226ac72c61a760"
+      },
+      {
+        "path": "docs/adr/ADR-20270101-718fd8-dogfood-fmatar-sealit-action-sticky-pr-check-wor.md",
+        "meta": "100644 blob e4c1070a34750cf6e268a951d6c762cda350d24c"
+      }
+    ],
+    "mode": "code",
+    "specHash": "9959a43c33305bdc7c6872b54c8e94f1f03dc4edc7d8248eb0d0a99939f4bf9e",
+    "adrHashes": "66b59ab0d12603e4fbece0472aae2f375174db2b73488a45dbc7d3f0d0ed5252",
+    "diffCoveragePct": 100,
+    "mutationPct": null,
+    "mutationStatus": "diff-no-mutated-sources",
+    "peerReviewApproved": true,
+    "reviewer": "@fmatar",
+    "driftPassed": true,
+    "driftCheckPassed": true,
+    "archPassed": true,
+    "issuedAt": "2027-01-01T01:47:34.065Z",
+    "signature": {
+      "alg": "SSHSIG",
+      "principal": "@fmatar",
+      "keyId": "e5d5d6bb23fb7629",
+      "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgyyXx95o83eq97E6nDnQ3B/DZ+o\nYpeaoh5OVpAjhp31UAAAAOc2VhbGl0LXJlY2VpcHQAAAAAAAAABnNoYTUxMgAAAFMAAAAL\nc3NoLWVkMjU1MTkAAABAm4RdzaDQmBsa0D53Xw3JORuzuMUKB9yJoNpFFLiNWcfyi5CrCH\nm6YUeyNkQwCeEhz7KejvEblh69OWypH37uDg==\n-----END SSH SIGNATURE-----"
+    }
+  },
+  "recordHash": "6f4c31c38711689f18004c7f9454db3a46f0277d97a8525cf4ca8674411344da"
+}

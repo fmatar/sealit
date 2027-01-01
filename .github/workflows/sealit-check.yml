@@ -1,0 +1,42 @@
+name: Sealit Check
+
+on:
+  pull_request:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: sealit-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Changed-Line Mutation & Coverage Summary
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js Runtime
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "lts/*"
+          cache: 'npm'
+
+      - name: Install Dev Dependencies (Ignore Lifecycle Scripts)
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Run Sealit Check Sticky PR Comment
+        uses: fmatar/sealit-action@e1558ce8460a1065689cfc4f9cf109f42838e9b1 # v1
+        with:
+          fail-on: none
+          budget: '180'
+          max-mutants: '60'

@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "id": "20270101T014404627Z-adr-approved-56cd416a",
+  "timestamp": "2027-01-01T01:44:04.627Z",
+  "event": "ADR_APPROVED",
+  "metadata": {
+    "id": "ADR-20270101-718fd8",
+    "status": "accepted",
+    "reviewer": "@fmatar",
+    "decisionAlg": "SSHSIG",
+    "reason": "Approved per Phase 1 plan §1.2: dogfood SHA-pinned fmatar/sealit-action on fmatar/sealit pull requests.",
+    "file": "docs/adr/ADR-20270101-718fd8-dogfood-fmatar-sealit-action-sticky-pr-check-wor.md"
+  },
+  "recordHash": "a6615094188481c54ee16101bb74a97d0eed888d7fc78e92a8049a6b61739a9d"
+}
