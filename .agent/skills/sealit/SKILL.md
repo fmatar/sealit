@@ -1,6 +1,6 @@
 ---
 name: sealit
-description: "1:1 /sealit CLI router: init, upgrade, doctor, config, hooks, protect, ci-workflow, begin, fork-pr, status, drift, adr, test, coverage, mutation, gate, review, pr-body, receipt, verify, audit, end."
+description: "1:1 /sealit CLI router: check, init, upgrade, doctor, config, hooks, protect, ci-workflow, begin, fork-pr, status, drift, adr, test, coverage, mutation, gate, review, pr-body, receipt, verify, audit, end."
 disable-model-invocation: true
 ---
 
@@ -10,15 +10,16 @@ disable-model-invocation: true
 - **Use when** the user explicitly invokes `/sealit <command> [args]` for a single CLI operation.
 - **Not for** autonomous multi-step feature or bug delivery across a branch and PR (call the `sealit-flow` skill instead).
 
-## Kernel check
+## Engine check
 Check whether `.agent/sealit-config.json` exists in the repository:
 - **Present**: run the mapped `node .agent/scripts/sealit-engine.mjs <command>` line below.
-- **Absent**: `/sealit init [flags]` and `/sealit doctor` execute via `npx --yes @sealit/cli <init|doctor> [flags]`; any other subcommand stops and offers `/sealit init` to initialize the Proof Kernel in this repository.
+- **Absent**: `/sealit check [flags]`, `/sealit init [flags]`, and `/sealit doctor` execute via `npx --yes @sealit/cli <check|init|doctor> [flags]`; any other subcommand stops and offers `/sealit init` to set up the Sealit engine in this repository.
 
 ## Command Mapping (`1:1` to `sealit-engine.mjs`)
 
 | Chat Command | CLI Execution |
 | :--- | :--- |
+| `/sealit check [flags]` | `node .agent/scripts/sealit-engine.mjs check [--base <ref>] [--format text\|json\|markdown] [--mutation auto\|on\|off] [--budget <s>] [--max-mutants <n>] [--fail-on survived\|coverage\|any\|none]` |
 | `/sealit init [flags]` | `node .agent/scripts/sealit-engine.mjs init [--sshsig] [--ssh-key <pub>] [--hmac] [flags]` |
 | `/sealit upgrade [flags]` | `node .agent/scripts/sealit-engine.mjs upgrade [--force] [--no-adr]` |
 | `/sealit doctor` | `node .agent/scripts/sealit-engine.mjs doctor` |

@@ -181,7 +181,7 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       assert.match(formatCLIResult('adr', await runCLI(['adr', 'list'], null, dir)), /ADRs/);
       assert.match(formatCLIResult('coverage', covRes), /root:.*\(advisory: includes uncommitted changes\)/);
       assert.equal((await runCLI(['guard', 'pre-push'], null, dir, { isTTY: false, readStdinFn: () => { throw new Error('EIO'); } })).success, false);
-      assert.match(formatCLIResult('verify', verRes), /Verified Stage 7 receipt/);
+      assert.match(formatCLIResult('verify', verRes), /Verified merge receipt/);
       assert.match(formatCLIResult('begin', s), /Session started/);
 
       const ended = await runCLI(['end'], null, dir);
@@ -199,7 +199,7 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       const ver = await runCLI(['--version'], null, dir);
       assert.equal(ver.success, true);
       assert.equal(ver.version, expectedPkgVer);
-      assert.equal(ver.version, '0.2.1');
+      assert.equal(ver.version, '0.3.0');
       assert.match(formatCLIResult('version', ver), /^\d+\.\d+\.\d+/);
 
       fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'sealit', version: '9.8.7' }), 'utf8');
@@ -268,14 +268,14 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       assert.equal(docGate.success, true);
       const docRec = await runCLI(['guard', 'receipt', '--docs-only'], null, dir);
       assert.equal(docRec.success, true);
-      assert.match(formatCLIResult('receipt', docRec), /Issued Stage 7 receipt/);
+      assert.match(formatCLIResult('receipt', docRec), /Issued merge receipt/);
 
       assert.match(formatCLIResult('any', { error: 'boom' }), /Error: boom/);
       assert.match(
         formatCLIResult('gate', {
           gate: { passed: false, mode: 'code', reason: 'Invalid configuration', arch: { passed: false, violations: [{ type: 'LAYER_VIOLATION' }] } }
         }),
-        /Invalid configuration[\s\S]*ring violation/
+        /Invalid configuration[\s\S]*layer violation/
       );
       assert.match(formatCLIResult('adr', { adrs: [] }), /none/);
       assert.equal((await runCLI(['adr', 'create'], null, dir)).success, false);
@@ -332,7 +332,7 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
 
     const verRes = await capture(['--version']);
     assert.equal(verRes.code, 0);
-    assert.equal(verRes.out.trim(), '0.2.1');
+    assert.equal(verRes.out.trim(), '0.3.0');
     assert.equal(verRes.err, '');
 
     const jsonRes = await capture(['config', 'check', '--json'], async (_argv, _cfg, _root, opts) => {
@@ -403,7 +403,7 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       assert.equal(rec.receipt.committed, true);
       assert.equal(rec.receipt.verified, true);
       assert.ok(rec.receipt.prBody?.markdown);
-      assert.match(formatCLIResult('receipt', rec), /Sealed and verified Stage 7 receipt/);
+      assert.match(formatCLIResult('receipt', rec), /Sealed and verified merge receipt/);
 
       // Formatters for v0.0.3 doctor SSHSIG, chainedHooks, and audit reindex
       const docSshText = formatCLIResult('doctor', {
@@ -478,6 +478,65 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       assert.match(formatCLIResult('protect', { command: 'protect', success: true, protect: { success: true, protectedBranches: [{ branch: 'develop' }], errors: [] } }), /develop/);
       assert.match(formatCLIResult('review', { command: 'review', success: true, reviewPlan: { mode: 'code', changedLines: 5, modifiedFiles: ['a.mjs'], reviewers: [{ role: 'Spec Fidelity', axis: 'spec', focus: 'spec' }] } }), /Spec Fidelity/);
       assert.match(formatCLIResult('end', { command: 'end', success: true, end: { closed: true, branch: 'feat/x', worktreePreservedReason: 'unmerged commits' } }), /unmerged commits/);
+
+      // v0.3.0: sealit check CLI routing, flag validation, and stdout report streaming on fail verdicts
+      for (const badCheck of [
+        ['check', '--format', 'xml'],
+        ['check', '--mutation', 'maybe'],
+        ['check', '--budget', '0'],
+        ['check', '--budget', 'abc'],
+        ['check', '--max-mutants', '0'],
+        ['check', '--max-mutants', '-3'],
+        ['check', '--fail-on', 'bogus'],
+        ['check', '--base', '--evil-flag'],
+        ['check', 'extra-positional']
+      ]) {
+        const badRes = await runCLI(badCheck, null, dir);
+        assert.equal(badRes.exitCode, 2, `Expected exit 2 for ${badCheck.join(' ')}`);
+      }
+
+      const zRepo = createTempGitRepo({ withDevelop: false, initialBranch: 'main' });
+      cleanups.push(zRepo.cleanup);
+      fs.writeFileSync(path.join(zRepo.dir, 'package.json'), JSON.stringify({ name: 'cli-check-js', type: 'module' }) + '\n', 'utf8');
+      git(zRepo.dir, 'add', 'package.json');
+      git(zRepo.dir, 'commit', '-qm', 'chore: init');
+      git(zRepo.dir, 'checkout', '-q', '-b', 'feat/fake');
+      fs.writeFileSync(path.join(zRepo.dir, 'math.mjs'), 'export function add(a, b) {\n  return a + b;\n}\n', 'utf8');
+      fs.writeFileSync(path.join(zRepo.dir, 'math.test.mjs'), 'import { test } from "node:test";\nimport { add } from "./math.mjs";\ntest("fake", () => { add(2, 3); });\n', 'utf8');
+      git(zRepo.dir, 'add', 'math.mjs', 'math.test.mjs');
+      git(zRepo.dir, 'commit', '-qm', 'feat: fake add test');
+
+      const savedCwd = process.cwd();
+      process.chdir(zRepo.dir);
+      try {
+        let outBuf = '';
+        let errBuf = '';
+        let exitCode = null;
+        await runCliEntrypoint({
+          argv: ['check', '--format', 'markdown', '--fail-on', 'survived'],
+          stdout: { write: (s) => { outBuf += s; } },
+          stderr: { write: (s) => { errBuf += s; } },
+          exit: (c) => { exitCode = c; }
+        });
+        assert.equal(exitCode, 1);
+        assert.match(outBuf, /survived on changed lines/);
+        assert.equal(errBuf, '');
+
+        let jsonOut = '';
+        let jsonCode = null;
+        await runCliEntrypoint({
+          argv: ['check', '--format', 'json', '--fail-on', 'none'],
+          stdout: { write: (s) => { jsonOut += s; } },
+          stderr: { write: () => {} },
+          exit: (c) => { jsonCode = c; }
+        });
+        assert.equal(jsonCode, 0);
+        const parsedCheck = JSON.parse(jsonOut);
+        assert.equal(parsedCheck.verdict, 'fail');
+        assert.ok(parsedCheck.mutation.survived.length >= 1);
+      } finally {
+        process.chdir(savedCwd);
+      }
     });
   });
 });

@@ -5,14 +5,16 @@ import {
   cliExitCode,
   extractGlobalFlags,
   formatCLIResult,
+  formatCheckResult,
   parseFlags
 } from '../../.agent/scripts/lib/cli-format.mjs';
 
 describe('Ring 3: lib/cli-format.mjs', () => {
   it('parses global/command flags, exit codes, help text, and structured CLI summaries', () => {
-    assert.match(buildHelpText('0.2.0'), /Sealit Alignment \+ Proof Kernel v0\.2\.0/);
-    assert.match(buildHelpText('0.2.0'), /upgrade \[--create-adr\]/);
-    assert.match(buildHelpText('0.2.0'), /fork-pr <pr-number>/);
+    assert.match(buildHelpText('0.3.0'), /Sealit.*v0\.3\.0/);
+    assert.match(buildHelpText('0.3.0'), /check \[--base <ref>\]/);
+    assert.match(buildHelpText('0.3.0'), /upgrade \[--create-adr\]/);
+    assert.match(buildHelpText('0.3.0'), /fork-pr <pr-number>/);
 
     const g = extractGlobalFlags(['gate', '--json', '--verbose', '--base', 'develop']);
     assert.equal(g.jsonMode, true);
@@ -106,14 +108,71 @@ describe('Ring 3: lib/cli-format.mjs', () => {
     assert.equal(formatCLIResult('test', { tests: { mode: 'affected' } }), 'OK (advisory: includes uncommitted changes)');
     assert.equal(formatCLIResult('test', { success: false }), 'Failed');
     assert.equal(formatCLIResult('pr-body', { prBody: { markdown: '# PR' } }), '# PR');
-    assert.match(formatCLIResult('review', { review: { committed: true, receipt: { receiptId: 'R-1' }, commitSha: '1234567890', prBody: { markdown: 'BODY' } } }), /Sealed and verified Stage 7 receipt R-1 at 12345678\n\nBODY/);
-    assert.match(formatCLIResult('review', { review: { review: { verdict: 'approve' }, receipt: { receiptId: 'R-2' } } }), /Recorded review \(approve\) and issued Stage 7 receipt R-2/);
-    assert.match(formatCLIResult('receipt', { receipt: { committed: true, receipt: { receiptId: 'R-3' }, commitSha: 'abcdef1234', prBody: { markdown: 'PB' } } }), /Sealed and verified Stage 7 receipt R-3 at abcdef12\n\nPB/);
-    assert.equal(formatCLIResult('receipt', { receipt: { receipt: { receiptId: 'R-4' } } }), 'Issued Stage 7 receipt R-4');
+    assert.match(formatCLIResult('review', { review: { committed: true, receipt: { receiptId: 'R-1' }, commitSha: '1234567890', prBody: { markdown: 'BODY' } } }), /Sealed and verified merge receipt R-1 at 12345678\n\nBODY/);
+    assert.match(formatCLIResult('review', { review: { review: { verdict: 'approve' }, receipt: { receiptId: 'R-2' } } }), /Recorded review \(approve\) and issued merge receipt R-2/);
+    assert.match(formatCLIResult('receipt', { receipt: { committed: true, receipt: { receiptId: 'R-3' }, commitSha: 'abcdef1234', prBody: { markdown: 'PB' } } }), /Sealed and verified merge receipt R-3 at abcdef12\n\nPB/);
+    assert.equal(formatCLIResult('receipt', { receipt: { receipt: { receiptId: 'R-4' } } }), 'Issued merge receipt R-4');
     assert.equal(formatCLIResult('verify', { verify: { message: 'Chain ok' } }), 'Chain ok');
     assert.equal(formatCLIResult('guard', { guard: { allowed: false } }), 'Git Guard: BLOCKED');
     assert.equal(formatCLIResult('guard', { guard: { allowed: true } }), 'Git Guard: ALLOWED');
     assert.equal(formatCLIResult('unknown', { success: true }), 'OK');
     assert.equal(formatCLIResult('unknown', { success: false }), 'Failed');
+  });
+
+  it('v0.3.0: formatCheckResult renders json, markdown, and text reports with plain-English mutant explanations', () => {
+    const gCheck = extractGlobalFlags(['check', '--format', 'markdown', '--mutation', 'auto', '--budget', '120', '--max-mutants', '40', '--fail-on', 'survived']);
+    assert.deepEqual(gCheck.rest, ['check', '--format', 'markdown', '--mutation', 'auto', '--budget', '120', '--max-mutants', '40', '--fail-on', 'survived']);
+
+    const sampleFail = {
+      base: 'origin/main',
+      head: 'abc123456789',
+      coverage: { pct: 91.2, uncovered: [{ file: 'src/billing.ts', lines: [44, 45] }] },
+      mutation: {
+        score: 64.3,
+        measured: 14,
+        survived: [
+          { file: 'src/billing.ts', line: 52, mutator: 'ConditionalExpression', replacement: 'true' },
+          { file: 'src/billing.ts', line: 58, mutator: 'EqualityOperator', replacement: '!==' }
+        ],
+        budgetExhausted: true
+      },
+      verdict: 'fail',
+      reasons: ['2 mutants survived on changed lines']
+    };
+
+    const asJson = JSON.parse(formatCheckResult(sampleFail, 'json'));
+    assert.deepEqual(asJson, sampleFail);
+
+    const asMd = formatCheckResult(sampleFail, 'markdown');
+    assert.match(asMd, /\*\*2 of 14 mutants survived on changed lines\.\*\*/);
+    assert.match(asMd, /`src\/billing\.ts:52`: replacing the condition with `true` didn't fail any test — the test runs this line but never checks its effect\./);
+    assert.match(asMd, /`src\/billing\.ts:58`: .*`!==` didn't fail any test/);
+    assert.match(asMd, /src\/billing\.ts.*44, 45/);
+    assert.match(asMd, /partial result/i);
+
+    const asTxt = formatCLIResult('check', { command: 'check', format: 'text', success: false, check: sampleFail });
+    assert.match(asTxt, /Sealit check: FAIL/);
+    assert.match(asTxt, /src\/billing\.ts:52/);
+    assert.match(asTxt, /partial/);
+
+    const asAdvisoryTxt = formatCLIResult('check', { command: 'check', format: 'text', success: true, check: sampleFail });
+    assert.match(asAdvisoryTxt, /Sealit check: PASS \(advisory findings:/);
+
+    const backtickMd = formatCheckResult({
+      ...sampleFail,
+      mutation: { ...sampleFail.mutation, survived: [{ file: 'src/tpl.ts', line: 9, mutator: 'EqualityOperator', replacement: '`a`\nb' }] }
+    }, 'markdown');
+    assert.match(backtickMd, /`` `a` b ``/);
+
+    const samplePass = {
+      base: 'main',
+      head: 'def987654321',
+      coverage: { pct: 100, uncovered: [] },
+      mutation: { score: 100, measured: 5, survived: [], budgetExhausted: false },
+      verdict: 'pass',
+      reasons: []
+    };
+    assert.match(formatCheckResult(samplePass, 'markdown'), /\*\*All 5 changed-line mutants caught/);
+    assert.match(formatCheckResult(samplePass, 'text'), /Sealit check: PASS/);
   });
 });

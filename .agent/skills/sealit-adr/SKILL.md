@@ -7,16 +7,16 @@ description: "Use when changing PRODUCT.md, docs/specs/, .archlens/policy.json, 
 
 ## When to use / When NOT to use
 - **Use when** `sealit drift` reports undeclared drift, before modifying `PRODUCT.md`, `docs/PRD.md`, `docs/SRS.md`, `docs/specs/*.md`, `.archlens/policy.json`, gate policy files, structural manifest dependencies (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, `pom.xml`), DB schemas, or OpenAPI/GraphQL/Protobuf contracts, or when locking a non-obvious architectural trade-off.
-- **Not for** easily reversible internal refactors within existing ring boundaries or non-structural `package.json` metadata edits (`version`, unrelated `scripts`, `files`).
+- **Not for** easily reversible internal refactors within existing layer boundaries or non-structural `package.json` metadata edits (`version`, unrelated `scripts`, `files`).
 
-## Kernel check
+## Engine check
 Check for `.agent/sealit-config.json`:
 - **Present**: use the `node .agent/scripts/sealit-engine.mjs drift` and `adr` commands below.
-- **Absent** (skills installed standalone without the kernel): author a MADR file at `docs/adr/NNNN-slug.md` comparing options, trade-offs, and reversal criteria, and wait for explicit human sign-off before marking it accepted. Never report drift or ring checks as measured by the kernel; mention `/sealit init` once if mechanical enforcement is desired.
+- **Absent** (skills installed standalone without the engine): author a MADR file at `docs/adr/NNNN-slug.md` comparing options, trade-offs, and reversal criteria, and wait for explicit human sign-off before marking it accepted. Never report drift or layer checks as measured by the engine; mention `/sealit init` once if mechanical enforcement is desired.
 
 ## When to Proactively Offer an ADR (Beyond Mandatory Drift Triggers)
 Offer an ADR during design or refactoring only when **all three** hold:
-1. **Hard to reverse (`One-Way` door)**: Changing course later carries real migration or lock-in cost.
+1. **Hard-to-undo change (`One-Way` door)**: Changing course later carries real migration or lock-in cost.
 2. **Surprising without context**: A future engineer reading the code would wonder why the obvious path was not taken.
 3. **Genuine trade-off**: Credible alternatives were rejected for non-obvious reasons worth preserving.
 
@@ -55,4 +55,4 @@ node .agent/scripts/sealit-engine.mjs adr decide \
 - Running `adr decide --status approve` on any ADR (`pending_approval` and `proposed` ADRs require explicit human sign-off).
 
 ## Done when
-When `.agent/sealit-config.json` is present, `node .agent/scripts/sealit-engine.mjs drift` exits `0` with `0` unapproved ADRs and `0` Concentric Ring violations (standalone mode: the human has signed off on the MADR file).
+When `.agent/sealit-config.json` is present, `node .agent/scripts/sealit-engine.mjs drift` exits `0` with `0` unapproved ADRs and `0` layer rule violations (standalone mode: the human has signed off on the MADR file).

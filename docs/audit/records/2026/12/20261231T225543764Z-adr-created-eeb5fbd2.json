@@ -1,0 +1,26 @@
+{
+  "version": "0.2.0",
+  "id": "20261231T225543764Z-adr-created-eeb5fbd2",
+  "timestamp": "2026-12-31T22:55:43.764Z",
+  "event": "ADR_CREATED",
+  "metadata": {
+    "id": "ADR-20261231-463d17",
+    "title": "Phase 1 v0.3.0 engine implementation, plain-language CLI display, and sealit-action execution model",
+    "scope": "architectural",
+    "status": "pending_approval",
+    "ticket": "L-37",
+    "files": [
+      ".agent/scripts/sealit-engine.mjs",
+      ".agent/scripts/lib/cli-format.mjs",
+      ".agent/scripts/lib/measure.mjs",
+      ".agent/scripts/lib/parsers.mjs",
+      ".agent/scripts/lib/stack.mjs",
+      ".agent/scripts/lib/install.mjs",
+      ".agent/scripts/lib/guard.mjs",
+      ".github/workflows/cross-platform-tests.yml",
+      "PRODUCT.md"
+    ],
+    "file": "docs/adr/ADR-20261231-463d17-phase-1-v0-3-0-engine-implementation-plain-langu.md"
+  },
+  "recordHash": "ade7183bdf7e4ce6b349b514c0fc75ab508978e8a10d682f079680dfbf9a9821"
+}

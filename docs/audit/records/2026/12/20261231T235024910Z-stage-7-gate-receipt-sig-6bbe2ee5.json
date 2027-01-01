@@ -1,0 +1,177 @@
+{
+  "version": "0.2.0",
+  "id": "20261231T235024910Z-stage-7-gate-receipt-sig-6bbe2ee5",
+  "timestamp": "2026-12-31T23:50:24.910Z",
+  "event": "STAGE_7_GATE_RECEIPT_SIGNED",
+  "metadata": {
+    "receiptId": "GATE-RECEIPT-L-37-203e9bf4",
+    "version": "0.2.0",
+    "issueId": "L-37",
+    "branch": "feat/L-37-phase-1-sealit-check-v0-3-0",
+    "baseBranch": "develop",
+    "baseSha": "2608f95ef1ab1af704544f7031cba7cfbfb69370",
+    "headSha": "203e9bf41f234b6ab8a2be9a845115dd1a2528cb",
+    "treeSha": "825cd5bb24bb822f2cbaed873748666625a90fd96639e844b24b5623f2a8c737",
+    "treeDelta": [
+      {
+        "path": ".agent/scripts/lib/cli-format.mjs",
+        "meta": "100644 blob 6a89a943d83a4a8054857ad90263e9e45a000c09"
+      },
+      {
+        "path": ".agent/scripts/lib/guard.mjs",
+        "meta": "100644 blob b03d83ef80bb633ac6f8585219db5e6713e7e8a3"
+      },
+      {
+        "path": ".agent/scripts/lib/install.mjs",
+        "meta": "100644 blob e69df2afa089f3e46987ebe496c1567682a7b865"
+      },
+      {
+        "path": ".agent/scripts/lib/measure.mjs",
+        "meta": "100644 blob 078d9f8d1e95216c0b08406f6a6deafe321449c0"
+      },
+      {
+        "path": ".agent/scripts/lib/parsers.mjs",
+        "meta": "100644 blob 3ac86cd5062483c4f98ed158f259c403be732a2a"
+      },
+      {
+        "path": ".agent/scripts/lib/stack.mjs",
+        "meta": "100644 blob adcfbcfd48fbbb899e57a2654aafde4c02b100cc"
+      },
+      {
+        "path": ".agent/scripts/sealit-engine.mjs",
+        "meta": "100755 blob 419263d1bfd6af90c79efc97d7703558a68caecf"
+      },
+      {
+        "path": ".agent/skills/sealit-adr/SKILL.md",
+        "meta": "100644 blob 1120e1e37ba6cf169cb910e08c5f4bdf2a4f3d61"
+      },
+      {
+        "path": ".agent/skills/sealit-flow/SKILL.md",
+        "meta": "100644 blob 30760463aad00d4f2e847e16f4c3ee957de83350"
+      },
+      {
+        "path": ".agent/skills/sealit-gate/SKILL.md",
+        "meta": "100644 blob a269b329d323421481ca4626b07dadb918398eba"
+      },
+      {
+        "path": ".agent/skills/sealit-gate/agents/openai.yaml",
+        "meta": "100644 blob 354c057a00fa1a32872884cb5e290f6f084bed45"
+      },
+      {
+        "path": ".agent/skills/sealit-spec/SKILL.md",
+        "meta": "100644 blob 323b5a519104a20573dd33b797b948fe78172a5d"
+      },
+      {
+        "path": ".agent/skills/sealit-tdd/SKILL.md",
+        "meta": "100644 blob faa0359a40e60c85e17a5ecdcaa49a6f72311a48"
+      },
+      {
+        "path": ".agent/skills/sealit/SKILL.md",
+        "meta": "100644 blob 3abdb51ddefa3b2bb13a3182013dd418653d88ba"
+      },
+      {
+        "path": ".agent/skills/sealit/agents/openai.yaml",
+        "meta": "100644 blob 268a8c6f9d5e8a13ce378d95fda4cfb7e3fa817a"
+      },
+      {
+        "path": ".claude-plugin/plugin.json",
+        "meta": "100644 blob 2e57622c8c9fc57aa7d293fe562cc4ae9cf89b37"
+      },
+      {
+        "path": ".github/workflows/cross-platform-tests.yml",
+        "meta": "100644 blob ddc4a4669e58e853c49ceff155f8504ad95223aa"
+      },
+      {
+        "path": "CHANGELOG.md",
+        "meta": "100644 blob 165c68638ce8139d57575e55aa7963df2d8eeac7"
+      },
+      {
+        "path": "PRODUCT.md",
+        "meta": "100644 blob e09824d63b90fc8b7b4b379a0a0c9b4ff7d7d769"
+      },
+      {
+        "path": "README.md",
+        "meta": "100644 blob 0107593a16650b3a05fc28337663bc98d7451267"
+      },
+      {
+        "path": "docs/adr/ADR-20261231-1baff8-sealit-check-command-zero-config-diff-coverage-a.md",
+        "meta": "100644 blob d3cc8119e1d485e82e22bad37f02ed1ec1236157"
+      },
+      {
+        "path": "docs/adr/ADR-20261231-463d17-phase-1-v0-3-0-engine-implementation-plain-langu.md",
+        "meta": "100644 blob 6f66302c1740503a131d7664dae46cd7e7407d17"
+      },
+      {
+        "path": "docs/demo.svg",
+        "meta": "100644 blob cc32ac049b3fb1adb5e7546a48d2fe30643ed7a4"
+      },
+      {
+        "path": "docs/demo.tape",
+        "meta": "100644 blob 8d5f561f19044ea9a596b919bbc7de9e5a82898e"
+      },
+      {
+        "path": "docs/specs/cap-04-single-path-measured-gate.md",
+        "meta": "100644 blob 34e8c3aa707fc4a4b8398e2ee1115bb8ede62096"
+      },
+      {
+        "path": "llms.txt",
+        "meta": "100644 blob 10319164ca55b649b5555d3922b446fe5b98fcd5"
+      },
+      {
+        "path": "package-lock.json",
+        "meta": "100644 blob 1c20960b957052f73ff53e244645f9d5ba960759"
+      },
+      {
+        "path": "package.json",
+        "meta": "100644 blob 5bfdaa2d99330ee9d1885ed2767ce53a2d405763"
+      },
+      {
+        "path": "tests/unit/cli-format.test.mjs",
+        "meta": "100644 blob 9e6b509fdea3e01a244db08e48b24e5a1f2378b8"
+      },
+      {
+        "path": "tests/unit/cli.test.mjs",
+        "meta": "100644 blob 00fd880d64209a33b1b3738e6585fe7984bbf59b"
+      },
+      {
+        "path": "tests/unit/measure.test.mjs",
+        "meta": "100644 blob 3de39cdebf9b35636a3ed0922bbf1630e80409f8"
+      },
+      {
+        "path": "tests/unit/parsers.test.mjs",
+        "meta": "100644 blob 5b30024b37a1c5553eebf07952bdee86f1933c92"
+      },
+      {
+        "path": "tests/unit/stack.test.mjs",
+        "meta": "100644 blob 2f9f4b44ebe8f7d3f50870ae3d7a3f0e388cb99f"
+      },
+      {
+        "path": "tests/unit/structural-invariants.test.mjs",
+        "meta": "100644 blob 20dbeb228aa1900526bf2d57e292e00c042ce957"
+      },
+      {
+        "path": "tests/unit/stryker-runner.test.mjs",
+        "meta": "100644 blob 64ade0287eebaa50afb7af8bf595486c53bcf9a0"
+      }
+    ],
+    "mode": "code",
+    "specHash": "7c636f04eb640b12229b3c1578d4f8de5254fd9ff195215e9c47047d1ae19d4d",
+    "adrHashes": "66f21480bfd8ec46a636114d2d55588c8f3a9e84863f5fc68b7648847d2f4dd4",
+    "diffCoveragePct": 98.92,
+    "mutationPct": 57.94,
+    "mutationStatus": "measured",
+    "peerReviewApproved": true,
+    "reviewer": "@fmatar",
+    "driftPassed": true,
+    "driftCheckPassed": true,
+    "archPassed": true,
+    "issuedAt": "2026-12-31T23:50:24.891Z",
+    "signature": {
+      "alg": "SSHSIG",
+      "principal": "@fmatar",
+      "keyId": "e5d5d6bb23fb7629",
+      "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgyyXx95o83eq97E6nDnQ3B/DZ+o\nYpeaoh5OVpAjhp31UAAAAOc2VhbGl0LXJlY2VpcHQAAAAAAAAABnNoYTUxMgAAAFMAAAAL\nc3NoLWVkMjU1MTkAAABA5CqlC29XEjFOeovgTpSrQciY7MMGxTNATeqJjI6zGjLIlU89x4\nw7UPX5I4kisruX0eSeM3tPYAZ2p5yxs9/rDw==\n-----END SSH SIGNATURE-----"
+    }
+  },
+  "recordHash": "5de94c7da896f8f6cf651af2923088b85434df55919d8f6f677b11056c3bbec6"
+}
