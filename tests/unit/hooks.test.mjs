@@ -213,7 +213,7 @@ describe('Ring 2: lib/hooks.mjs — Marker-Delimited Hook Chaining & Husky/Lefth
     cleanups.push(cleanup);
     fs.mkdirSync(path.join(seedDir, '.agent/scripts/lib'), { recursive: true });
     // Copy engine into repo so standalone pre-push hook executes real guard + notes sync
-    const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
     fs.cpSync(path.join(repoRoot, '.agent/scripts'), path.join(seedDir, '.agent/scripts'), { recursive: true });
     fs.writeFileSync(
       path.join(seedDir, '.agent/sealit-config.json'),
