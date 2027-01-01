@@ -666,4 +666,90 @@ describe('Parallel Worktree & Server-Merge Scenarios (Legacy AUDIT_CHAIN.jsonl B
       }
     }
   });
+
+  it('v0.4.0 (SPEC-BLK-03b): rejects evil Commit-1 injection on a stale 2-file branch rebased onto a single-parent squashed main commit', async () => {
+    const { dir, cleanup } = createTempGitRepo({ withDevelop: false });
+    cleanups.push(cleanup);
+
+    await withoutReceiptEnv(async () => {
+      process.env.SEALIT_RECEIPT_KEY = 'blk03b-key';
+      try {
+        fs.mkdirSync(path.join(dir, '.git/nohooks'), { recursive: true });
+        gitOk(dir, 'config', 'core.hooksPath', '.git/nohooks');
+        gitOk(dir, 'config', 'commit.gpgsign', 'false');
+        fs.mkdirSync(path.join(dir, '.agent'), { recursive: true });
+        fs.mkdirSync(path.join(dir, 'docs/audit/records'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'docs/audit/records/.gitkeep'), '', 'utf8');
+        fs.writeFileSync(
+          path.join(dir, '.agent/sealit-config.json'),
+          JSON.stringify({
+            version: '0.1.0', level: 3, branching: 'trunk',
+            archlens: { enabled: false, policyPath: '.archlens/policy.json' },
+            modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }],
+            exemptions: []
+          }, null, 2) + '\n',
+          'utf8'
+        );
+        gitOk(dir, 'add', '-A');
+        gitOk(dir, 'commit', '-qm', 'chore: m0');
+        const m0 = gitOk(dir, 'rev-parse', 'main');
+
+        // 1. Cut 2-file branch feat/multi at m0 (Commit 1: a.mjs, Commit 2: b.mjs) and seal it
+        await runCLI(['begin', '--branch', 'feat/multi', '--base', 'main', '--checkout', '--title', 'multi'], null, dir, { isTTY: false });
+        fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'src/a.mjs'), 'export const a = 1;\n', 'utf8');
+        gitOk(dir, 'add', 'src/a.mjs');
+        gitOk(dir, 'commit', '-qm', 'feat: commit 1 a.mjs');
+        fs.writeFileSync(path.join(dir, 'src/b.mjs'), 'export const b = 2;\n', 'utf8');
+        gitOk(dir, 'add', 'src/b.mjs');
+        gitOk(dir, 'commit', '-qm', 'feat: commit 2 b.mjs');
+        assert.equal((await runCLI(['gate', '--no-cache'], null, dir, { isTTY: false })).success, true);
+        assert.equal((await runCLI(['review', 'record', '--verdict', 'approve', '--reviewer', '@lead', '--commit'], null, dir, { isTTY: false })).success, true);
+        const recTip = gitOk(dir, 'rev-parse', 'HEAD');
+        const c2 = gitOk(dir, 'rev-parse', 'HEAD~1');
+        const c1 = gitOk(dir, 'rev-parse', 'HEAD~2');
+
+        // 2. Advance main from m0 -> m1 via a single-parent SQUASH carrying a committed foreign receipt R_other
+        gitOk(dir, 'checkout', '-q', 'main');
+        assert.equal(gitOk(dir, 'rev-parse', 'HEAD'), m0);
+        await runCLI(['begin', '--branch', 'feat/other-sq', '--base', 'main', '--checkout', '--title', 'other'], null, dir, { isTTY: false });
+        fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'src/other.mjs'), 'export const o = 1;\n', 'utf8');
+        gitOk(dir, 'add', 'src/other.mjs');
+        gitOk(dir, 'commit', '-qm', 'feat: other');
+        assert.equal((await runCLI(['gate', '--no-cache'], null, dir, { isTTY: false })).success, true);
+        assert.equal((await runCLI(['review', 'record', '--verdict', 'approve', '--reviewer', '@lead', '--commit'], null, dir, { isTTY: false })).success, true);
+        gitOk(dir, 'checkout', '-q', 'main');
+        gitOk(dir, 'merge', '--squash', 'feat/other-sq');
+        gitOk(dir, 'commit', '-qm', 'Squash feat/other-sq onto main');
+        const m1 = gitOk(dir, 'rev-parse', 'main');
+        assert.equal(verifyGateReceipt({ headSha: m1, repoRoot: dir }).valid, true);
+
+        // 3. Clean rebase of feat/multi onto squashed m1 verifies cleanly
+        gitOk(dir, 'checkout', '-q', '-b', 'feat/clean-rb', m1);
+        gitOk(dir, 'cherry-pick', c1);
+        gitOk(dir, 'cherry-pick', c2);
+        gitOk(dir, 'cherry-pick', recTip);
+        gitOk(dir, 'checkout', '-q', 'main');
+        gitOk(dir, 'merge', '--ff-only', 'feat/clean-rb');
+        assert.equal(verifyGateReceipt({ headSha: gitOk(dir, 'rev-parse', 'main'), repoRoot: dir }).valid, true);
+
+        // 4. Evil rebase onto squashed m1: tamper Commit 1 (hop=0!) to inject src/evil2.mjs -> MUST fail closed!
+        gitOk(dir, 'reset', '-q', '--hard', m1);
+        gitOk(dir, 'cherry-pick', c1);
+        fs.writeFileSync(path.join(dir, 'src/evil2.mjs'), 'export const pwn = true;\n', 'utf8');
+        gitOk(dir, 'add', 'src/evil2.mjs');
+        gitOk(dir, 'commit', '--amend', '-qm', 'feat: commit 1 + evil2');
+        gitOk(dir, 'cherry-pick', c2);
+        gitOk(dir, 'cherry-pick', recTip);
+        assert.equal(
+          verifyGateReceipt({ headSha: gitOk(dir, 'rev-parse', 'main'), repoRoot: dir }).valid,
+          false,
+          'Evil Commit-1 injection on top of single-parent squashed main commit must fail closed'
+        );
+      } finally {
+        delete process.env.SEALIT_RECEIPT_KEY;
+      }
+    });
+  });
 });

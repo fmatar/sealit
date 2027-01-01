@@ -259,11 +259,24 @@ function resolveSingleParentSquashBase(receipt, targetSha, repoRoot, { externalR
       if (reconstructed) {
         let candEligible = candParent === reconstructed.mbSha;
         if (!candEligible) {
-          const candP2 = Boolean((gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${candParent}^2`], repoRoot) || '').trim());
-          candEligible =
-            candP2 ||
-            hasOwnForeignReceipt(candParent, readCommitChain(reconstructed.mbSha, repoRoot), reconstructed.mbSha) ||
-            isDocsOnlyDiff(readChangeSet({ baseSha: reconstructed.mbSha, headSha: candParent, source: 'commit', repoRoot }));
+          let probe = candParent;
+          for (let pHop = 0; pHop < 16 && probe; pHop++) {
+            if (probe === reconstructed.mbSha) { candEligible = true; break; }
+            if ((gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${probe}^2`], repoRoot) || '').trim()) {
+              candEligible = true;
+              break;
+            }
+            const probeP1 = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${probe}^1`], repoRoot) || '').trim();
+            if (!probeP1) break;
+            if (hasOwnForeignReceipt(probe, readCommitChain(probeP1, repoRoot), probeP1)) { candEligible = true; break; }
+            if (
+              !isAuditOnlyCommitRange(probeP1, probe, repoRoot) &&
+              !isDocsOnlyDiff(readChangeSet({ baseSha: probeP1, headSha: probe, source: 'commit', repoRoot }))
+            ) {
+              break;
+            }
+            probe = probeP1;
+          }
         }
         const cleanIntermediates = candEligible && intermediateMaps.every((im) => {
           for (const [p, meta] of im.entries()) {
