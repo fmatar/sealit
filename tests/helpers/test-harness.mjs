@@ -73,7 +73,7 @@ export function createTempGitRepo({ prefix = 'sealit-v001-', withDevelop = true,
   }
   const cleanup = () => {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     } catch {}
   };
   return { dir, cleanup };

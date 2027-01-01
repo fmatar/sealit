@@ -676,7 +676,7 @@ export function cloneCheckWorkspace(absRepo) {
     }
     return tmpRepo;
   } catch (err) {
-    fs.rmSync(tmpRepo, { recursive: true, force: true });
+    try { fs.rmSync(tmpRepo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
     throw err;
   }
 }

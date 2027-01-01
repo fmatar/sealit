@@ -814,7 +814,7 @@ export function runCheck(repoRoot = '.', { baseBranch = null, mutation = 'auto',
       }
     }
   } finally {
-    fs.rmSync(tmpRepo, { recursive: true, force: true });
+    try { fs.rmSync(tmpRepo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
   }
 
   const mutScore = measuredTotal > 0 ? Number(((killedTotal / measuredTotal) * 100).toFixed(1)) : null;
