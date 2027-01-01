@@ -1461,7 +1461,7 @@ describe('Ring 1: lib/receipt.mjs', () => {
       cleanups.push(cleanup);
 
       await withoutReceiptEnv(async () => {
-        process.env.SEALIT_RECEIPT_KEY = 'notes-test-secret-key';
+        process.env.SEALIT_RECEIPT_KEY = 'notes-key';
         try {
           fs.mkdirSync(path.join(dir, '.git/nohooks'), { recursive: true });
           git(dir, 'config', 'core.hooksPath', '.git/nohooks');
