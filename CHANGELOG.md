@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
+### Added
+- **Zero-Config `sealit check` CLI Command (`measure.mjs`, `stack.mjs`, `parsers.mjs`, `cli-format.mjs`, `sealit-engine.mjs`, `ADR-20261231-1baff8`, `ADR-20261231-463d17`)**: Added `sealit check [--base <ref>] [--format text|json|markdown] [--mutation auto|on|off] [--budget <seconds>] [--max-mutants <n>] [--fail-on survived|coverage|any|none]`, a read-only changed-line coverage and mutation checker requiring zero config, session, hooks, or signing keys. Runs inside an isolated temporary workspace copy (preserving clean `git status`), supports zero-setup JS/TS, Python (with zero-dependency stdlib `trace` + `ast` LCOV fallback), and Go repositories via built-in diff-line source mutation when no external mutator is configured, reports partial results when time (`180`s) or mutant (`60`) budgets are reached, and streams JSON/Markdown/text reports to `stdout` for `fmatar/sealit-action@v1`.
+- **Uncovered Line & Surviving Mutant Coordinate Extraction (`parsers.mjs`)**: `parseCoverageReport` now surfaces per-file `uncovered` line arrays, and `parseMutationReport` extracts `survivedMutants` (`{ file, line, mutator, replacement }`) across Stryker, PITest, `cargo-mutants`, and `go-mutesting`.
+
+### Changed
+- **Plain-Language CLI & Skill Display + Concise README (`cli-format.mjs`, `guard.mjs`, `.agent/skills/*`, `README.md`, `docs/demo.svg`, `ADR-20261231-c98050`)**: Applied plain-language display terms (`merge receipt`, `layer rules`, `audit history`, `hard-to-undo` / `easy-to-undo change`, `two independent reviews`, `Sealit engine`) across CLI output, PR summaries, and all 6 canonical skills while preserving all stored JSON schemas and event names, and rewrote `README.md` (`<= 120` lines) around `fmatar/sealit-action@v1` and `sealit check`.
+- **3-vCPU macOS CI Shard-Timeout Hardening (`tests/unit/stryker-runner.test.mjs`, `.github/workflows/cross-platform-tests.yml`)**: Wired `AbortSignal` child termination and explicit `process.exit(0)` on `runParityShard` with CPU-bounded shard counts and `timeout-minutes: 20` in `cross-platform-tests.yml`.
+
 ## [0.2.1] - 2026-12-31
 
 ### Changed

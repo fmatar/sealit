@@ -6,11 +6,11 @@ description: "Use when delivering a feature, bug fix, or wide refactor end-to-en
 # End-to-End Branch & Vertical-Slice Orchestrator (`sealit-flow`)
 
 ## When to use / When NOT to use
-- **Use when** delivering a code or documentation change from branch setup (`begin`) through alignment, vertical-slice TDD, 2-axis review, `gate`, signed merge receipt, PR, and `end`.
-- **Not for** read-only status checks or standalone greenfield discovery (`sealit-spec`).
+- **Use when** delivering a code or documentation change from branch setup (`begin`) through alignment, vertical-slice TDD, two independent reviews (spec and security), `gate`, signed merge receipt, PR, and `end`.
+- **Not for** read-only status checks (`sealit check` / `status`) or standalone greenfield discovery (`sealit-spec`).
 
-## Kernel check
-Check for `.agent/sealit-config.json` first. Without it, **stop**: governed branch sessions, `sealit gate`, merge receipts, and `sealit verify` require the Proof Kernel—offer to run `/sealit init` (or use `sealit-spec` / `sealit-tdd` directly for standalone un-gated work).
+## Engine check
+Check for `.agent/sealit-config.json` first. Without it, **stop**: governed branch sessions, `sealit gate`, merge receipts, and `sealit verify` require the Sealit engine—offer `/sealit init` (or use `sealit-spec` / `sealit-tdd` directly for standalone un-gated work).
 
 ## Core Invariants & Slicing Strategy
 1. **Protected-Branch Git Flow**: Never commit, merge, or push directly to `main` or `develop`. Feature/fix/chore PRs target `develop` (or `main` on trunk-only repos without `develop`); PRs targeting `main` originate exclusively from `develop` when `develop` exists.
@@ -32,7 +32,7 @@ node .agent/scripts/sealit-engine.mjs begin --issue <id> --title "<short-desc>" 
 node .agent/scripts/sealit-engine.mjs drift
 node .agent/scripts/sealit-engine.mjs test --affected-only
 
-# 3. Run 2-axis cold review, commit any refactors, run single gate & seal receipt atomically on clean HEAD (sealit-gate)
+# 3. Run two independent reviews, commit any refactors, run single gate & seal merge receipt atomically on clean HEAD (sealit-gate)
 node .agent/scripts/sealit-engine.mjs gate --no-cache
 # (docs-only: node .agent/scripts/sealit-engine.mjs receipt --docs-only --commit)
 # (code mode: run sealit-gate review plan -> review record --verdict approve --commit)

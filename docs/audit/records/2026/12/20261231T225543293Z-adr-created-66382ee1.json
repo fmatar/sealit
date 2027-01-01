@@ -1,0 +1,19 @@
+{
+  "version": "0.2.0",
+  "id": "20261231T225543293Z-adr-created-66382ee1",
+  "timestamp": "2026-12-31T22:55:43.293Z",
+  "event": "ADR_CREATED",
+  "metadata": {
+    "id": "ADR-20261231-1baff8",
+    "title": "sealit check command: zero-config diff coverage and mutation contract",
+    "scope": "contract",
+    "status": "pending_approval",
+    "ticket": "L-37",
+    "files": [
+      "docs/specs/cap-04-single-path-measured-gate.md",
+      "PRODUCT.md"
+    ],
+    "file": "docs/adr/ADR-20261231-1baff8-sealit-check-command-zero-config-diff-coverage-a.md"
+  },
+  "recordHash": "1bb153a5bbdbebf9c3c28df7ae10465ec981b12a4e0b0d0267e2bc4305aa2119"
+}

@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "id": "20261231T225616988Z-adr-approved-e963897b",
+  "timestamp": "2026-12-31T22:56:16.988Z",
+  "event": "ADR_APPROVED",
+  "metadata": {
+    "id": "ADR-20261231-1baff8",
+    "status": "accepted",
+    "reviewer": "@fmatar",
+    "decisionAlg": "SSHSIG",
+    "reason": "Approved Phase 1 sealit check CLI and JSON/Markdown contract per approved appeal plan",
+    "file": "docs/adr/ADR-20261231-1baff8-sealit-check-command-zero-config-diff-coverage-a.md"
+  },
+  "recordHash": "b272a394812c2b5f0ee20a8cfce9e53783a547e6c212de29bef7d43adcdd0877"
+}

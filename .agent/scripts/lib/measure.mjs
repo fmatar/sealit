@@ -9,7 +9,10 @@ import {
 } from './git.mjs';
 import { resolveWindowsNodeBin } from './io.mjs';
 import {
-  isEngineOwnerRepo, isVendoredEnginePath, loadEffectivePolicy, matchesMutatePatterns, validateConfigFile
+  PYTHON_STDLIB_LCOV_SCRIPT, cloneCheckWorkspace, extractAddedLineNumbers, generateLineMutants, isNestedCheckBlocked, normalizeZeroConfigNodeCmd, resolvePythonBin
+} from './stack.mjs';
+import {
+  isEngineOwnerRepo, isVendoredEnginePath, loadConfig, loadEffectivePolicy, matchesMutatePatterns, validateConfigFile
 } from './config.mjs';
 import { computeTreeHash, readActiveSession, readGateCache, writeActiveSession, writeGateCache } from './session.mjs';
 import {
@@ -689,4 +692,153 @@ export function resolveAffectedTests(repoRoot = '.', { baseBranch = null } = {})
     if (mapped) tests.add(mapped);
   }
   return [...tests].sort();
+}
+
+function execCheckCmd(cmdSpec, cwd, timeoutMs, verbose = false, workspaceRoot = cwd) {
+  const parsed = parseCommandArgv(cmdSpec);
+  const resolved = resolveWindowsNodeBin(parsed.file, parsed.args, cwd);
+  const env = { ...process.env, SEALIT_CHECK_WORKSPACE: workspaceRoot, SEALIT_CHECK_DEPTH: String((Number(process.env.SEALIT_CHECK_DEPTH) || 0) + 1) };
+  for (const k of ['NODE_TEST_CONTEXT', 'NODE_OPTIONS', 'NODE_V8_COVERAGE']) delete env[k];
+  const res = spawnSync(resolved.file, resolved.args, { cwd, env, timeout: Math.max(1, Math.floor(timeoutMs)), maxBuffer: 32 * 1024 * 1024, encoding: 'utf8', stdio: verbose ? 'inherit' : 'pipe' });
+  return { ok: !res.error && res.status === 0, timedOut: res.error?.code === 'ETIMEDOUT' || Boolean(res.signal), status: res.status };
+}
+
+export function runCheck(repoRoot = '.', { baseBranch = null, mutation = 'auto', budgetSeconds = 180, maxMutants = 60, failOn = 'survived', verbose = false, onProgress = null } = {}) {
+  const absRepo = path.resolve(repoRoot);
+  const range = resolveRange({ baseBranch: baseBranch || readCiTargetBranch() || readActiveSession(absRepo)?.baseBranch || null, head: 'HEAD', repoRoot: absRepo });
+  const cs = readChangeSet({ ...range, source: 'worktree', repoRoot: absRepo });
+  const hasOriginBase = Boolean((gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `origin/${range.effectiveBase}`], absRepo) || '').trim());
+  const baseLabel = baseBranch || (hasOriginBase ? `origin/${range.effectiveBase}` : range.effectiveBase);
+  const headLabel = range.headSha || 'HEAD';
+  const keepEngine = isEngineOwnerRepo({ repoRoot: absRepo, baseSha: cs.baseSha ?? EMPTY_TREE_SHA });
+  const changedSources = isNestedCheckBlocked(absRepo) ? [] : cs.entries.filter((e) => e.status !== 'D' && e.newMode !== '160000' && e.newMode !== '120000' && isTrackableSourceFile(e.path) && (keepEngine || !isVendoredEnginePath(e.path))).map((e) => e.path);
+
+  if (changedSources.length === 0) {
+    return { passed: true, exitCode: 0, base: baseLabel, head: headLabel, coverage: { pct: 100, uncovered: [] }, mutation: { score: null, measured: 0, survived: [], budgetExhausted: false }, verdict: 'pass', reasons: [] };
+  }
+
+  const cfgLoaded = loadConfig(absRepo);
+  const deadline = Date.now() + Math.max(1, Number(budgetSeconds) || 180) * 1000;
+  const remMs = () => Math.max(0, deadline - Date.now());
+  let remainingCap = Math.max(1, Math.floor(Number(maxMutants) || 60));
+  const [uncovered, survived] = [[], []];
+  let [covPct, covFloor, killedTotal, measuredTotal, budgetExhausted, testsFailed, mutRequiredFailed] = [null, null, 0, 0, false, false, false];
+  const tmpRepo = cloneCheckWorkspace(absRepo);
+
+  try {
+    for (const rawMod of cfgLoaded.config?.modules || []) {
+      const modPrefix = rawMod.path && rawMod.path !== '.' ? rawMod.path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '') : '';
+      const modSources = changedSources.filter((f) => (!modPrefix ? true : f === modPrefix || f.startsWith(`${modPrefix}/`)));
+      if (modSources.length === 0) continue;
+      const tmpModCwd = modPrefix ? resolveInsideRepo(tmpRepo, modPrefix) : tmpRepo;
+      const mod = structuredClone(rawMod);
+      if (!cfgLoaded.exists && (mod.language === 'javascript' || mod.language === 'typescript')) {
+        mod.commands.test = normalizeZeroConfigNodeCmd(mod.commands.test, tmpModCwd);
+        mod.commands.coverage = normalizeZeroConfigNodeCmd(mod.commands.coverage, tmpModCwd);
+      }
+      if (typeof mod.thresholds?.diffCoverage === 'number') covFloor = covFloor === null ? mod.thresholds.diffCoverage : Math.max(covFloor, mod.thresholds.diffCoverage);
+
+      if (mod.commands?.coverage && remMs() > 0) {
+        if (onProgress) onProgress(`[check] Measuring changed-line coverage (${mod.name})...`);
+        if (mod.commands.coverageFile) fs.mkdirSync(path.dirname(resolveInsideRepo(tmpModCwd, mod.commands.coverageFile)), { recursive: true });
+        let covRun = execCheckCmd(mod.commands.coverage, tmpModCwd, remMs(), verbose, tmpRepo);
+        const pyBin = !covRun.ok && !covRun.timedOut && !cfgLoaded.exists && mod.language === 'python' ? resolvePythonBin() : null;
+        if (pyBin) {
+          fs.writeFileSync(path.join(tmpModCwd, '.sealit-pycov.py'), PYTHON_STDLIB_LCOV_SCRIPT, 'utf8');
+          mod.commands.coverageFile = 'coverage/lcov.info';
+          mod.commands.test = [pyBin.file, ...pyBin.prefixArgs, '.sealit-pycov.py', '--test-only'];
+          covRun = execCheckCmd([pyBin.file, ...pyBin.prefixArgs, '.sealit-pycov.py'], tmpModCwd, remMs(), verbose, tmpRepo);
+        }
+        if (covRun.timedOut) budgetExhausted = true;
+        else if (!covRun.ok) { testsFailed = true; break; }
+        else {
+          const parsedCov = parseCoverageReport(tmpRepo, mod, { baseBranch: range.effectiveBase, changeSet: cs });
+          if (parsedCov.found && typeof parsedCov.diffLineCoverage === 'number') {
+            covPct = covPct === null ? parsedCov.diffLineCoverage : Number(Math.min(covPct, parsedCov.diffLineCoverage).toFixed(2));
+            if (Array.isArray(parsedCov.uncovered)) uncovered.push(...parsedCov.uncovered);
+          }
+        }
+      }
+
+      if (mutation === 'off' || testsFailed) continue;
+      if (remMs() <= 0 || remainingCap <= 0) { budgetExhausted = true; continue; }
+
+      if (mod.commands?.mutation) {
+        if (onProgress) onProgress(`[check] Running configured diff mutation (${mod.name})...`);
+        const plan = buildMutationPlan(tmpRepo, mod, { baseBranch: range.effectiveBase, changeSet: cs });
+        if (!plan.skip && plan.commandArgv) {
+          const mutRun = execCheckCmd(plan.commandArgv, tmpModCwd, remMs(), verbose, tmpRepo);
+          if (mutRun.timedOut) budgetExhausted = true;
+          const mutRep = parseMutationReport(tmpRepo, mod, { targets: plan.diffScoped ? plan.targets : null, exemptions: cfgLoaded.config.exemptions });
+          if (mutRep.found && !mutRep.zeroMutants) {
+            const totalEval = (mutRep.killed || 0) + (mutRep.survived || 0);
+            const take = Math.min(totalEval, remainingCap);
+            if (totalEval > remainingCap) budgetExhausted = true;
+            const survSample = (Array.isArray(mutRep.survivedMutants) ? mutRep.survivedMutants : []).slice(0, take);
+            survived.push(...survSample);
+            killedTotal += totalEval > remainingCap ? Math.max(0, take - survSample.length) : (mutRep.killed || 0);
+            measuredTotal += take;
+            remainingCap -= take;
+          }
+        }
+      } else if (mod.commands?.test) {
+        const t0 = Date.now();
+        const baseTest = execCheckCmd(mod.commands.test, tmpModCwd, remMs(), false, tmpRepo);
+        if (baseTest.timedOut) { budgetExhausted = true; continue; }
+        if (!baseTest.ok) { testsFailed = true; break; }
+        const perMutLimit = Math.max(4000, (Date.now() - t0) * 4 + 1500);
+        const candidates = [];
+        for (let i = 0; i < modSources.length; i++) {
+          const srcRel = modSources[i];
+          const absSrc = resolveInsideRepo(tmpRepo, srcRel);
+          if (!fileExists(absSrc)) continue;
+          const orig = fs.readFileSync(absSrc, 'utf8');
+          const gen = generateLineMutants(srcRel, orig, extractAddedLineNumbers(cs.patches.get(srcRel) || ''), { maxMutants: remainingCap - candidates.length });
+          for (const m of gen.mutants) candidates.push({ ...m, absSrc, orig });
+          if (gen.budgetExhausted || (candidates.length >= remainingCap && i + 1 < modSources.length)) { budgetExhausted = true; break; }
+        }
+        if (onProgress && candidates.length > 0) onProgress(`[check] Testing ${candidates.length} changed-line mutant(s) (${mod.name})...`);
+        for (let idx = 0; idx < candidates.length; idx++) {
+          if (remMs() <= 0) { budgetExhausted = true; break; }
+          const cand = candidates[idx];
+          try {
+            fs.writeFileSync(cand.absSrc, cand.mutatedContent, 'utf8');
+            const run = execCheckCmd(mod.commands.test, tmpModCwd, Math.min(remMs(), perMutLimit), false, tmpRepo);
+            if (run.timedOut && remMs() <= 0) { budgetExhausted = true; break; }
+            measuredTotal++;
+            remainingCap--;
+            if (run.ok) survived.push({ file: cand.file, line: cand.line, mutator: cand.mutator, replacement: cand.replacement });
+            else killedTotal++;
+          } finally {
+            fs.writeFileSync(cand.absSrc, cand.orig, 'utf8');
+          }
+        }
+      } else if (mutation === 'on') {
+        mutRequiredFailed = true;
+      }
+    }
+  } finally {
+    fs.rmSync(tmpRepo, { recursive: true, force: true });
+  }
+
+  const mutScore = measuredTotal > 0 ? Number(((killedTotal / measuredTotal) * 100).toFixed(1)) : null;
+  const effCovFloor = covFloor ?? 85;
+  const covFailed = covPct !== null && covPct < effCovFloor;
+  const reasons = [];
+  if (testsFailed) reasons.push('Tests failed on current changes');
+  if (mutRequiredFailed) reasons.push('Mutation check requested (--mutation on) but no test runner was detected');
+  if (survived.length > 0) reasons.push(`${survived.length} mutant${survived.length === 1 ? '' : 's'} survived on changed lines`);
+  if (covFailed) reasons.push(`Changed-line coverage ${covPct.toFixed(1)}% is below ${effCovFloor}%`);
+
+  const verdict = reasons.length === 0 ? 'pass' : 'fail';
+  const failedByMode = failOn === 'none' ? false
+    : failOn === 'survived' ? (testsFailed || mutRequiredFailed || survived.length > 0)
+      : failOn === 'coverage' ? (testsFailed || mutRequiredFailed || covFailed) : reasons.length > 0;
+
+  return {
+    passed: !failedByMode, exitCode: failedByMode ? 1 : 0, base: baseLabel, head: headLabel,
+    coverage: { pct: covPct !== null ? Number(covPct.toFixed(1)) : null, uncovered },
+    mutation: { score: mutScore, measured: measuredTotal, survived, budgetExhausted },
+    verdict, reasons
+  };
 }

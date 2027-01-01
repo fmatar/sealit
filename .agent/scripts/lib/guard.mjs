@@ -804,11 +804,11 @@ export function buildPrSummary(repoRoot = '.', { baseBranch = null } = {}) {
     fileTree,
     '',
     '## Evidence',
-    `- **Gate Mode**: \`${mode}\` | **Concentric Rings**: \`${arch.passed ? 'PASS' : 'FAIL'}\` | **Spec/ADR Drift**: \`${drift.passed ? 'PASS' : 'DRIFT'}\``,
-    `- **Measured Proof**: Diff Coverage \`${covText}\` | Diff Mutation \`${mutText}\` | Stage 7 Receipt \`${rec?.receiptId || 'unsigned'}\``,
+    `- **Gate Mode**: \`${mode}\` | **Layer Rules**: \`${arch.passed ? 'PASS' : 'FAIL'}\` | **Spec/ADR Drift**: \`${drift.passed ? 'PASS' : 'DRIFT'}\``,
+    `- **Measured Proof**: Diff Coverage \`${covText}\` | Diff Mutation \`${mutText}\` | Merge Receipt \`${rec?.receiptId || 'unsigned'}\``,
     '',
     '## Merge Danger',
-    `**Door:** ${door}`,
+    `**Door:** ${door} (${door === 'One-Way' ? 'hard-to-undo change' : 'easy-to-undo change'})`,
     `**Blast Radius:** ${blastRadius}`,
     drift.triggers.length > 0
       ? `- Structural triggers (${drift.triggers.length}): ${drift.triggers.map((t) => `\`${t.file}\` (${t.type})`).join(', ')}`

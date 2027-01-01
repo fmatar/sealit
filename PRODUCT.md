@@ -58,6 +58,8 @@ Open-source Alignment and Proof Kernel for AI coding agents (`Antigravity`, `Cla
 | ADR-035 | Multi-OS CI Matrix, SSHSIG Init, Monorepo Discovery, Parallel Mutation Shards, GitLab CI, and Audit Checkpoints | `architectural` | `accepted` | L-25 | None |
 | ADR-036 | Audit Remediation: Locked Checkpoints, Fail-Closed LCOV, Recursive Workspaces, Atomic Review & Hardened Windows CI | `architectural` | `accepted` | L-26 | None |
 | ADR-037 | Standalone OSS Hardening: Signed ADRs, Per-Record Audit Store, Stale-Branch Squash Verifier, Path Aliases, and SHA-Pinned Adoption | `architectural` | `accepted` | L-31 | CAP-01, CAP-03, CAP-05, CAP-06 |
+| ADR-20261231-1baff8 | sealit check command: zero-config diff coverage and mutation contract | `contract` | `accepted` | L-37 | None |
+| ADR-20261231-463d17 | Phase 1 v0.3.0 engine implementation, plain-language CLI display, and sealit-action execution model | `architectural` | `accepted` | L-37 | None |
 | ADR-20261231-52d9c4 | v0.2.1 Supply-Chain Remediation, Lockfile-Hashed Stryker CI Cache, Docs Release Dispatch, and Per-Record Audit Migration | `architectural` | `accepted` | L-34 | CAP-04, CAP-05 |
 | ADR-20261231-c98050 | Adoption ladder: lead with sealit check and make branch guards and signed receipts a Level 3 opt-in | `product` | `accepted` | L-36 | None |
 | ADR-20261231-dc46d3 | Kernel boundary: keep the 19-file zero-dependency engine fixed and ship companions as separate packages | `architectural` | `accepted` | L-36 | None |
