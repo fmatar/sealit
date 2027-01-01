@@ -1,0 +1,22 @@
+{
+  "version": "0.2.0",
+  "id": "20270101T051125611Z-adr-created-bb4a6621",
+  "timestamp": "2027-01-01T05:11:25.611Z",
+  "event": "ADR_CREATED",
+  "metadata": {
+    "id": "ADR-20270101-575a7b",
+    "title": "Level-dependent governance, trunk-by-default branching, and optional docs-only merge receipts",
+    "scope": "product",
+    "status": "pending_approval",
+    "ticket": "L-39",
+    "files": [
+      "PRODUCT.md",
+      "docs/specs/cap-01-git-and-worktree-guard.md",
+      "docs/specs/cap-02-config-and-shell-free-execution.md",
+      "docs/specs/cap-06-canonical-skills-and-installer.md",
+      ".agent/schemas/sealit-config.schema.json"
+    ],
+    "file": "docs/adr/ADR-20270101-575a7b-level-dependent-governance-trunk-by-default-bran.md"
+  },
+  "recordHash": "aeac50b694dda748da523a23f5cf3f3c12c94508d85f76d95098e764285aac84"
+}

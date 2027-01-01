@@ -22,7 +22,8 @@ import {
   isEngineOwnerRepo,
   isVendoredEnginePath,
   listExemptions,
-  addExemption
+  addExemption,
+  parseAdoptionLevel
 } from '../../.agent/scripts/lib/config.mjs';
 import { runGate } from '../../.agent/scripts/lib/measure.mjs';
 
@@ -852,5 +853,98 @@ describe('Ring 0: lib/config.mjs', () => {
     const added = addExemption({ id: '42', file: 'packages/api/src/calc.ts', reason: 'Equivalent mutant in sub-module', repoRoot: modDir });
     assert.match(added.exemption.id, /^ArithmeticOperator@7:3#[0-9a-f]{8}$/);
     assert.equal(added.exemption.file, 'packages/api/src/calc.ts');
+  });
+
+  it('v0.4.0: validates level (0..3), branching (trunk|gitflow), and receipts schema fields and enforces monotonic downgrade triggers', () => {
+    assert.equal(parseAdoptionLevel('check'), 0);
+    assert.equal(parseAdoptionLevel('0'), 0);
+    assert.equal(parseAdoptionLevel(0), 0);
+    assert.equal(parseAdoptionLevel('agent'), 1);
+    assert.equal(parseAdoptionLevel(1), 1);
+    assert.equal(parseAdoptionLevel('drift'), 2);
+    assert.equal(parseAdoptionLevel(2), 2);
+    assert.equal(parseAdoptionLevel('proof'), 3);
+    assert.equal(parseAdoptionLevel('3'), 3);
+    assert.equal(parseAdoptionLevel('invalid'), null);
+    assert.equal(parseAdoptionLevel(-1), null);
+    assert.equal(parseAdoptionLevel(4), null);
+
+    const trunkRepo = createTempGitRepo({ withDevelop: false });
+    cleanups.push(trunkRepo.cleanup);
+    const genTrunk = generateConfig(trunkRepo.dir, { level: 3, receipts: { requireForDocsOnly: false, storage: 'notes' } });
+    assert.equal(genTrunk.level, 3);
+    assert.equal(genTrunk.branching, 'trunk');
+    assert.deepEqual(genTrunk.receipts, { requireForDocsOnly: false, storage: 'notes' });
+
+    fs.mkdirSync(path.join(trunkRepo.dir, '.agent'), { recursive: true });
+    fs.writeFileSync(path.join(trunkRepo.dir, '.agent/sealit-config.json'), JSON.stringify(genTrunk, null, 2), 'utf8');
+    assert.equal(validateConfigFile(trunkRepo.dir).valid, true);
+
+    for (const bad of [
+      { ...genTrunk, level: 5 },
+      { ...genTrunk, level: 'agent' },
+      { ...genTrunk, branching: 'git-flow' },
+      { ...genTrunk, receipts: { requireForDocsOnly: 'no' } },
+      { ...genTrunk, receipts: { storage: 'cloud' } },
+      { ...genTrunk, receipts: { extra: true } }
+    ]) {
+      fs.writeFileSync(path.join(trunkRepo.dir, '.agent/sealit-config.json'), JSON.stringify(bad, null, 2), 'utf8');
+      assert.equal(validateConfigFile(trunkRepo.dir).valid, false);
+    }
+
+    // Monotonic downgrade triggers: lowering level (implicit 3 -> 2), loosening requireForDocsOnly (true -> false), or gitflow -> trunk
+    const polRepo = createTempGitRepo();
+    cleanups.push(polRepo.cleanup);
+    fs.mkdirSync(path.join(polRepo.dir, '.agent'), { recursive: true });
+    fs.writeFileSync(
+      path.join(polRepo.dir, '.agent/sealit-config.json'),
+      JSON.stringify({
+        version: '0.1.0',
+        branching: 'gitflow',
+        receipts: { requireForDocsOnly: true, storage: 'records' },
+        modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }]
+      }, null, 2),
+      'utf8'
+    );
+    git(polRepo.dir, 'add', '.agent/sealit-config.json');
+    git(polRepo.dir, 'commit', '-q', '-m', 'chore: base level 3 policy');
+    const baseSha = git(polRepo.dir, 'rev-parse', 'develop').stdout.trim();
+
+    git(polRepo.dir, 'checkout', '-q', '-b', 'feat/downgrade-level', 'develop');
+    fs.writeFileSync(
+      path.join(polRepo.dir, '.agent/sealit-config.json'),
+      JSON.stringify({
+        version: '0.1.0',
+        level: 2,
+        branching: 'gitflow',
+        receipts: { requireForDocsOnly: true, storage: 'records' },
+        modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }]
+      }, null, 2),
+      'utf8'
+    );
+    git(polRepo.dir, 'add', '.agent/sealit-config.json');
+    git(polRepo.dir, 'commit', '-q', '-m', 'evil: lower level 3 -> 2');
+    const downHead = git(polRepo.dir, 'rev-parse', 'HEAD').stdout.trim();
+    const effDown = loadEffectivePolicy({ repoRoot: polRepo.dir, baseSha, headSha: downHead });
+    assert.ok(effDown.policyTriggers.some((t) => t.file === '.agent/sealit-config.json'));
+    assert.equal(effDown.config.level, 3, 'effective policy must enforce monotonic base level floor');
+
+    git(polRepo.dir, 'checkout', '-q', '-b', 'feat/loosen-docs-receipt', 'develop');
+    fs.writeFileSync(
+      path.join(polRepo.dir, '.agent/sealit-config.json'),
+      JSON.stringify({
+        version: '0.1.0',
+        branching: 'trunk',
+        receipts: { requireForDocsOnly: false, storage: 'records' },
+        modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }]
+      }, null, 2),
+      'utf8'
+    );
+    git(polRepo.dir, 'add', '.agent/sealit-config.json');
+    git(polRepo.dir, 'commit', '-q', '-m', 'evil: loosen docs receipt & branching');
+    const looseHead = git(polRepo.dir, 'rev-parse', 'HEAD').stdout.trim();
+    const effLoose = loadEffectivePolicy({ repoRoot: polRepo.dir, baseSha, headSha: looseHead });
+    assert.ok(effLoose.policyTriggers.some((t) => t.file === '.agent/sealit-config.json'));
+    assert.equal(effLoose.config.receipts.requireForDocsOnly, true);
   });
 });

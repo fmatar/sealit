@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-01
+
+### Added
+- **4-Level Adoption Ladder & Clean Uninstall (`stack.mjs`, `config.mjs`, `hooks.mjs`, `workflow.mjs`, `install.mjs`, `adopt.mjs`, `guard.mjs`, `ADR-20270101-575a7b`)**: Added `sealit init --level check|agent|drift|proof` (defaulting fresh CLI `init` to Level `1` `agent`), `sealit upgrade --level <0..3>` (drafting a step-up ADR only at Level `2+`), and `sealit init --uninstall` / `sealit uninstall`. Level `0` (`check`) writes `.github/workflows/sealit-check.yml`; Level `1` (`agent`) installs skills, rules, and Claude Code `Stop` / `PreToolUse` (`sealit guard pre-tool`) hooks without blocking commits; Level `2` (`drift`) enforces `pre-push` + CI spec/dependency/contract ADR drift checks; and Level `3` (`proof`) enables protected branches and signed merge receipts. Omitting `level` in existing configs defaults to `3`, and lowering `level` triggers `GATE_POLICY_DRIFT`.
+- **Off-Tree Merge Receipts in `refs/notes/sealit` & 3-Store Verification (`ledger.mjs`, `receipt.mjs`, `hooks.mjs`, `workflow.mjs`, `ADR-20270101-d56b0d`)**: Added `receipts.storage` (`"notes" | "records" | "both"`, default `"notes"` for newly initialized explicit Level `3` configs) and `sealit receipt --notes` / `--storage`, storing signed `v0.2.0` receipts in `refs/notes/sealit` with zero audit-only commits on `main`, automatic `pre-push` notes sync, CI notes fetch across GitHub Actions and GitLab CI, and unified `verifyGateReceipt` verification across committed repo files (`docs/audit/records/` + `AUDIT_CHAIN.jsonl`), `refs/notes/sealit`, and in-toto Statement v1 attestations (`.agent/attestations/` / `docs/audit/attestations/`).
+
+### Changed
+- **Trunk-by-Default Branching & Receipt-Free Docs-Only Merges (`git.mjs`, `guard.mjs`, `workflow.mjs`, `release.yml`, `ADR-20270101-575a7b`)**: New repositories without `develop` default to `branching: "trunk"` (`feature -> PR -> main` with no `develop` branch requirement), and pure `docs-only` pull requests passing secret and drift checks merge without a signed receipt when `receipts.requireForDocsOnly` is `false` (default).
+- **Content-Tree-Bound CI Gate Cache Reuse (`session.mjs`, `measure.mjs`, `workflow.mjs`, `release.yml`, `ADR-20270101-77816e`)**: Keyed `computeTreeHash` on `(KERNEL_DIGEST, Node major, modulePolicy, baseTreeSha, treeSha)` instead of commit SHAs, added fail-closed rejection of git-tracked `.agent/.cache/gate-cache.json`, and restored/saved `.agent/.cache/gate-cache.json` alongside Stryker incremental caches so audit-only commits, merges, and `develop -> main` promotions reuse verified measurements in seconds.
+
+### Fixed
+- **Squash & Multi-Commit Linear Rebase Verification Across `EPOCH_CHECKPOINT` (`receipt.mjs`, `ADR-20270101-d56b0d`)**: Forwarded `{ repoRoot, commitRef }` through `preservesLedgerRecords` across `EPOCH_CHECKPOINT` migrations and extended `resolveSingleParentSquashBase` to verify multi-commit linear rebases onto protected branches (validated by an 18-cell `{merge, squash, rebase} x {fresh, stale, migrated} x {JSONL, per-record}` regression matrix).
+
 ## [0.3.0] - 2026-12-31
 
 ### Added

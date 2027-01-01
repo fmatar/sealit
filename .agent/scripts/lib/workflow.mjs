@@ -18,8 +18,39 @@ export const PINNED_GITHUB_ACTIONS = Object.freeze({
   pnpmSetup: 'pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4',
   setupBun: 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2',
   rustToolchain: 'dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable',
-  installAction: 'taiki-e/install-action@060e1ca5efb86145f8fb4674e9806917e262b5a8 # cargo-llvm-cov'
+  installAction: 'taiki-e/install-action@060e1ca5efb86145f8fb4674e9806917e262b5a8 # cargo-llvm-cov',
+  sealitAction: 'fmatar/sealit-action@e1558ce8460a1065689cfc4f9cf109f42838e9b1 # v1'
 });
+
+export function buildCheckOnlyWorkflow({ repoRoot = null } = {}) {
+  const usesMasterOnly = Boolean(repoRoot && fileExists(path.join(path.resolve(repoRoot), '.git')) && !hasBranch('main', repoRoot) && hasBranch('master', repoRoot));
+  const primaryBranch = usesMasterOnly ? 'master' : 'main';
+  return `name: Sealit Check
+
+on:
+  pull_request:
+    branches: [${primaryBranch}]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: ${PINNED_GITHUB_ACTIONS.checkout}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run Sealit Check
+        uses: ${PINNED_GITHUB_ACTIONS.sealitAction}
+        with:
+          fail-on: survived
+`;
+}
 
 function detectNodeCache(repoRoot = null) {
   if (!repoRoot) return null;
@@ -171,9 +202,54 @@ export function buildQualityGateWorkflow({
   const ownerRepo = Boolean(repoRoot && isEngineOwnerRepo({ repoRoot }));
   const detectedLangs = detectWorkflowLanguages(repoRoot, languages);
   const useStrykerCache = hasStrykerMutation(repoRoot);
+  let repoCfg = null;
+  if (repoRoot) {
+    try { const l = loadConfig(repoRoot); repoCfg = l.exists ? l.config : null; } catch {}
+  }
+  const cfgLevel = Number.isInteger(repoCfg?.level) ? repoCfg.level : 3;
   const usesMasterOnly = Boolean(repoRoot && fileExists(path.join(path.resolve(repoRoot), '.git')) && !hasBranch('main', repoRoot) && hasBranch('master', repoRoot));
-  const triggerBranches = usesMasterOnly ? '[master, develop]' : '[main, develop]';
   const primaryBranch = usesMasterOnly ? 'master' : 'main';
+  const isTrunk = repoCfg?.branching === 'trunk' || (repoRoot && fileExists(path.join(path.resolve(repoRoot), '.git')) && !hasBranch('develop', repoRoot) && repoCfg?.branching !== 'gitflow');
+  const triggerBranches = isTrunk ? `[${primaryBranch}]` : `[${primaryBranch}, develop]`;
+  if (cfgLevel === 2) {
+    return `name: Sealit Drift Guard
+
+on:
+  push:
+    branches: ${triggerBranches}
+  pull_request:
+    branches: ${triggerBranches}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sealit-drift-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  drift-guard:
+    name: ${JSON.stringify(safeCheckName)}
+    runs-on: ${runsOnYaml}
+
+    steps:
+      - name: Checkout Code
+        uses: ${PINNED_GITHUB_ACTIONS.checkout}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js Runtime
+        uses: ${PINNED_GITHUB_ACTIONS.setupNode}
+        with:
+          node-version: "lts/*"${nodeCache ? `\n          cache: '${nodeCache}'` : '\n          package-manager-cache: false'}
+
+      - name: Verify Spec, Dependency & Contract Drift
+        run: |
+          node .agent/scripts/sealit-engine.mjs config check
+          node .agent/scripts/sealit-engine.mjs drift
+`;
+  }
   // No npm lockfile: also disable setup-node's packageManager-driven auto caching (package.json is PR-controlled).
   const cacheLine = nodeCache ? `\n          cache: '${nodeCache}'` : '\n          package-manager-cache: false';
   const ownerGuardStep = ownerRepo
@@ -189,24 +265,31 @@ export function buildQualityGateWorkflow({
   const lockHashExpr = "${{ hashFiles('package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock*') || 'nolock' }}";
   const strykerRestoreStep = useStrykerCache
     ? `\n\n      - name: Clean Untrusted Stryker Cache
-        run: rm -rf reports/stryker*-incremental.json
+        run: rm -rf .agent/.cache/gate-cache.json reports/stryker*-incremental.json
 
       - name: Restore Stryker Incremental Cache
         uses: ${PINNED_GITHUB_ACTIONS.cacheRestore}
         with:
-          path: reports/stryker*-incremental.json
+          path: |
+            .agent/.cache/gate-cache.json
+            reports/stryker*-incremental.json
           key: sealit-stryker-\${{ runner.os }}-${lockHashExpr}-\${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}-\${{ github.sha }}
           restore-keys: |
             sealit-stryker-\${{ runner.os }}-${lockHashExpr}-\${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}-
             sealit-stryker-\${{ runner.os }}-${lockHashExpr}-develop-
             sealit-stryker-\${{ runner.os }}-${lockHashExpr}-${primaryBranch}-`
     : '';
+  const saveCond = isTrunk
+    ? `github.event_name == 'push' && github.ref == 'refs/heads/${primaryBranch}'`
+    : `github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/${primaryBranch}')`;
   const strykerSaveStep = useStrykerCache
     ? `\n\n      - name: Save Stryker Incremental Cache
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/${primaryBranch}')
+        if: ${saveCond}
         uses: ${PINNED_GITHUB_ACTIONS.cacheSave}
         with:
-          path: reports/stryker*-incremental.json
+          path: |
+            .agent/.cache/gate-cache.json
+            reports/stryker*-incremental.json
           key: sealit-stryker-\${{ runner.os }}-${lockHashExpr}-\${{ github.ref_name }}-\${{ github.sha }}`
     : '';
   const gateStep = ownerRepo
@@ -219,7 +302,7 @@ export function buildQualityGateWorkflow({
             node .agent/scripts/sealit-engine.mjs config check
             node .agent/scripts/sealit-engine.mjs verify --chain-only
             node .agent/scripts/sealit-engine.mjs skill-audit
-            node .agent/scripts/sealit-engine.mjs gate --no-cache
+            node .agent/scripts/sealit-engine.mjs gate
           else
             npm test
           fi`
@@ -248,10 +331,25 @@ export function buildQualityGateWorkflow({
             node "$GATE_BIN" config check
             node "$GATE_BIN" verify --chain-only
             node "$GATE_BIN" skill-audit
-            node "$GATE_BIN" gate --no-cache
+            node "$GATE_BIN" gate
           else
             npm test
           fi`;
+  const branchFlowStep = isTrunk
+    ? ''
+    : `
+      - name: Enforce Branch Flow Policy
+        if: github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'master')
+        env:
+          HEAD_REF: \${{ github.head_ref }}
+          PR_HEAD_REPO: \${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: \${{ github.repository }}
+        run: |
+          if git show-ref --verify --quiet refs/remotes/origin/develop && { [ "$PR_HEAD_REPO" != "$BASE_REPO" ] || [ "$HEAD_REF" != "develop" ]; }; then
+            echo "::error::Pull requests targeting '${primaryBranch}' must originate exclusively from same-repo 'develop' (got '$PR_HEAD_REPO:$HEAD_REF')."
+            exit 1
+          fi
+`;
   return `name: Sealit Quality Gate
 
 on:
@@ -287,19 +385,7 @@ ${ownerGuardStep}      - name: Block Unverified Fork Pull Requests
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Enforce Branch Flow Policy
-        if: github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'master')
-        env:
-          HEAD_REF: \${{ github.head_ref }}
-          PR_HEAD_REPO: \${{ github.event.pull_request.head.repo.full_name }}
-          BASE_REPO: \${{ github.repository }}
-        run: |
-          if git show-ref --verify --quiet refs/remotes/origin/develop && { [ "$PR_HEAD_REPO" != "$BASE_REPO" ] || [ "$HEAD_REF" != "develop" ]; }; then
-            echo "::error::Pull requests targeting '${primaryBranch}' must originate exclusively from same-repo 'develop' (got '$PR_HEAD_REPO:$HEAD_REF')."
-            exit 1
-          fi
-
+${branchFlowStep}
       - name: Setup Node.js Runtime
         uses: ${PINNED_GITHUB_ACTIONS.setupNode}
         with:
@@ -330,6 +416,7 @@ ${ownerGuardStep}      - name: Block Unverified Fork Pull Requests
             echo "::error::Missing .agent/scripts/sealit-engine.mjs on base branch 'origin/$BASE_REF'; refusing to execute untrusted PR code with SEALIT_RECEIPT_KEY."
             exit 1
           fi
+          git fetch --no-tags origin +refs/notes/sealit:refs/notes/sealit 2>/dev/null || true
           if { [ "$BASE_REF" = "main" ] || [ "$BASE_REF" = "master" ]; } && [ "$GITHUB_HEAD_REF" = "develop" ]; then
             node "$ENGINE_BIN" guard verify --sha "$PR_HEAD_SHA"
           else
@@ -403,6 +490,9 @@ export function workflowNeedsUpgrade(raw = '', repoRoot = null) {
 
 export function buildGitLabCIWorkflow({ repoRoot = '.', languages = null } = {}) {
   const absRoot = path.resolve(repoRoot);
+  let repoCfg = null;
+  try { const l = loadConfig(absRoot); repoCfg = l.exists ? l.config : null; } catch {}
+  const isTrunk = repoCfg?.branching === 'trunk';
   const langSet = new Set(detectWorkflowLanguages(absRoot, languages));
   const pm = fileExists(path.join(absRoot, 'pnpm-lock.yaml'))
     ? 'pnpm'
@@ -449,15 +539,16 @@ sealit-verify:
   script:
     - apk add --no-cache git openssh-client
     - git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" "+refs/heads/develop:refs/remotes/origin/develop" || git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - git fetch --no-tags origin "+refs/notes/sealit:refs/notes/sealit" 2>/dev/null || true
     - |
       if [ -n "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" ] && [ "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" != "$CI_PROJECT_ID" ]; then
         echo "Fork merge request requires maintainer branch verification and a signed Stage 7 gate receipt (import locally with: sealit fork-pr --provider gitlab $CI_MERGE_REQUEST_IID)." >&2
         exit 1
-      fi
+      fi${isTrunk ? '' : `
       if { [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ] || [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "master" ]; } && git show-ref --verify --quiet refs/remotes/origin/develop && [ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" != "develop" ]; then
         echo "Merge requests targeting $CI_MERGE_REQUEST_TARGET_BRANCH_NAME must originate from develop." >&2
         exit 1
-      fi
+      fi`}
       if [ -z "$SEALIT_RECEIPT_KEY" ] && ! git cat-file -e "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:.agent/allowed_signers" 2>/dev/null; then
         echo "Missing SEALIT_RECEIPT_KEY secret (and no .agent/allowed_signers on target branch)." >&2
         exit 1
@@ -515,7 +606,7 @@ sealit-gate:
       node "$GATE_BIN" config check
       node "$GATE_BIN" verify --chain-only
       node "$GATE_BIN" skill-audit
-      node "$GATE_BIN" gate --no-cache
+      node "$GATE_BIN" gate
 `;
 }
 

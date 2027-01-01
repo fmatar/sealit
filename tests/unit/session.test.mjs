@@ -162,4 +162,117 @@ describe('Ring 1: lib/session.mjs', () => {
     assert.equal(Boolean(pruned.entries['root:newest-hash']), true);
     assert.equal(Boolean(pruned.entries['root:h0']), false);
   });
+
+  it('v0.4.0: computeTreeHash reuses identical hash across audit-only receipt commits and protected-branch merge commits while runGate rejects git-tracked gate-cache.json', async () => {
+    const { runGate } = await import('../../.agent/scripts/lib/measure.mjs');
+    const { dir, cleanup } = createTempGitRepo({ withDevelop: true });
+    cleanups.push(cleanup);
+
+    fs.mkdirSync(path.join(dir, '.agent'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, '.agent/sealit-config.json'),
+      JSON.stringify({
+        version: '0.1.0',
+        archlens: { enabled: false, policyPath: '.archlens/policy.json' },
+        modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }],
+        exemptions: []
+      }, null, 2) + '\n',
+      'utf8'
+    );
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'chore: baseline');
+    git(dir, 'branch', '-f', 'main', 'develop');
+
+    const pol = { commands: { test: 'npm test' }, thresholds: { diffCoverage: 85, mutationScore: 80 } };
+    git(dir, 'checkout', '-q', '-b', 'feat/tree-reuse', 'develop');
+    fs.writeFileSync(path.join(dir, 'app.mjs'), 'export const x = 1;\n', 'utf8');
+    git(dir, 'add', 'app.mjs');
+    git(dir, 'commit', '-qm', 'feat: add app');
+    const hBeforeReceipt = computeTreeHash({ repoRoot: dir, modulePath: '.', checkType: 'gate', baseBranch: 'develop', modulePolicy: pol });
+    assert.equal(hBeforeReceipt.cacheable, true);
+
+    // 1. Audit-only receipt commit changes headSha, NOT content tree -> computeTreeHash MUST match!
+    fs.mkdirSync(path.join(dir, 'docs/audit/records/2027/01'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'docs/audit/records/2027/01/20270101T000000000Z-receipt-11223344.json'), '{"ok":true}\n', 'utf8');
+    git(dir, 'add', 'docs/audit/records');
+    git(dir, 'commit', '-qm', 'chore(audit): seal receipt');
+    const hAfterReceipt = computeTreeHash({ repoRoot: dir, modulePath: '.', checkType: 'gate', baseBranch: 'develop', modulePolicy: pol });
+    assert.equal(hAfterReceipt.hash, hBeforeReceipt.hash, 'Audit-only receipt commit must preserve computeTreeHash');
+
+    // 2. Merging feat/tree-reuse -> develop and opening develop -> main PR (or merging into main) preserves (baseTreeSha, treeSha) -> computeTreeHash MUST match!
+    git(dir, 'checkout', '-q', 'develop');
+    git(dir, 'merge', '--no-ff', '-qm', 'Merge feat/tree-reuse', 'feat/tree-reuse');
+    const hOnDevelop = computeTreeHash({ repoRoot: dir, modulePath: '.', checkType: 'gate', baseBranch: 'main', modulePolicy: pol });
+    assert.equal(hOnDevelop.hash, hBeforeReceipt.hash, 'develop push against main with identical trees must reuse computeTreeHash');
+
+    git(dir, 'checkout', '-q', 'main');
+    git(dir, 'merge', '--no-ff', '-qm', 'Release to main', 'develop');
+    const hOnMain = computeTreeHash({ repoRoot: dir, modulePath: '.', checkType: 'gate', modulePolicy: pol });
+    assert.equal(hOnMain.hash, hBeforeReceipt.hash, 'main merge commit with identical base/head content trees must reuse computeTreeHash');
+
+    // 3. Changing source content invalidates immediately
+    git(dir, 'checkout', '-q', '-b', 'feat/changed', 'main');
+    fs.writeFileSync(path.join(dir, 'app.mjs'), 'export const x = 2;\n', 'utf8');
+    git(dir, 'add', 'app.mjs');
+    git(dir, 'commit', '-qm', 'feat: edit app');
+    const hEdited = computeTreeHash({ repoRoot: dir, modulePath: '.', checkType: 'gate', baseBranch: 'main', modulePolicy: pol });
+    assert.notEqual(hEdited.hash, hBeforeReceipt.hash);
+
+    // 4. Security: git-tracked .agent/.cache/gate-cache.json is ignored by readGateCache and rejected fail-closed by runGate!
+    writeGateCache(dir, 'root', hEdited.hash, { passed: true, diffCoveragePct: 100, mutationPct: 100 });
+    assert.equal(readGateCache(dir, 'root', hEdited.hash)?.passed, true);
+    git(dir, 'add', '-f', '.agent/.cache/gate-cache.json');
+    git(dir, 'commit', '-qm', 'evil: commit poisoned gate-cache.json');
+    assert.equal(readGateCache(dir, 'root', hEdited.hash), null, 'Git-tracked gate-cache.json must never be trusted');
+    const poisonedGate = runGate(dir, { baseBranch: 'main' });
+    assert.equal(poisonedGate.passed, false);
+    assert.match(poisonedGate.reason || '', /gate-cache\.json/i);
+
+    // BLK-06a: Symlinked .agent/.cache/gate-cache.json is also rejected fail-closed!
+    git(dir, 'rm', '-q', '-f', '.agent/.cache/gate-cache.json');
+    git(dir, 'commit', '-qm', 'chore: remove tracked cache');
+    const extCache = path.join(os.tmpdir(), `sealit-ext-cache-${process.pid}.json`);
+    cleanups.push(() => fs.rmSync(extCache, { force: true }));
+    fs.writeFileSync(extCache, JSON.stringify({ entries: { [`root:${hEdited.hash}`]: { passed: true } } }), 'utf8');
+    fs.mkdirSync(path.join(dir, '.agent/.cache'), { recursive: true });
+    fs.symlinkSync(extCache, path.join(dir, '.agent/.cache/gate-cache.json'));
+    assert.equal(readGateCache(dir, 'root', hEdited.hash), null, 'Symlinked gate-cache.json must be rejected');
+
+    // readEffectiveRepoLevel monotonic & fail-closed boundaries
+    const { isTrackedGateCache, readEffectiveRepoLevel } = await import('../../.agent/scripts/lib/session.mjs');
+    assert.equal(isTrackedGateCache(dir), false);
+
+    // Non-git Level 0 repo (sealit-check.yml without config) -> 0; without either -> 3
+    const nonGit = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-nongit-lvl-'));
+    cleanups.push(() => fs.rmSync(nonGit, { recursive: true, force: true }));
+    assert.equal(readEffectiveRepoLevel(nonGit), 3);
+    fs.mkdirSync(path.join(nonGit, '.github/workflows'), { recursive: true });
+    fs.writeFileSync(path.join(nonGit, '.github/workflows/sealit-check.yml'), 'name: Check\n', 'utf8');
+    assert.equal(readEffectiveRepoLevel(nonGit), 0);
+
+    // Malformed JSON or out-of-range level in config fails closed as Level 3
+    fs.mkdirSync(path.join(nonGit, '.agent'), { recursive: true });
+    fs.writeFileSync(path.join(nonGit, '.agent/sealit-config.json'), '{corrupt', 'utf8');
+    assert.equal(readEffectiveRepoLevel(nonGit), 3);
+    fs.writeFileSync(path.join(nonGit, '.agent/sealit-config.json'), '{"level":99}', 'utf8');
+    assert.equal(readEffectiveRepoLevel(nonGit), 3);
+    fs.writeFileSync(path.join(nonGit, '.agent/sealit-config.json'), '{"level":1}', 'utf8');
+    assert.equal(readEffectiveRepoLevel(nonGit), 1);
+
+    // Git Level 0 repo returns 0; monotonic base=2 + worktree=1 returns 2
+    const l0Git = createTempGitRepo({ withDevelop: false });
+    cleanups.push(l0Git.cleanup);
+    fs.mkdirSync(path.join(l0Git.dir, '.github/workflows'), { recursive: true });
+    fs.writeFileSync(path.join(l0Git.dir, '.github/workflows/sealit-check.yml'), 'name: Check\n', 'utf8');
+    git(l0Git.dir, 'add', '-A');
+    git(l0Git.dir, 'commit', '-qm', 'chore: l0');
+    assert.equal(readEffectiveRepoLevel(l0Git.dir), 0);
+    fs.mkdirSync(path.join(l0Git.dir, '.agent'), { recursive: true });
+    fs.writeFileSync(path.join(l0Git.dir, '.agent/sealit-config.json'), '{"level":2}\n', 'utf8');
+    git(l0Git.dir, 'add', '-A');
+    git(l0Git.dir, 'commit', '-qm', 'chore: l2');
+    git(l0Git.dir, 'checkout', '-q', '-b', 'feat/try-down');
+    fs.writeFileSync(path.join(l0Git.dir, '.agent/sealit-config.json'), '{"level":1}\n', 'utf8');
+    assert.equal(readEffectiveRepoLevel(l0Git.dir, { baseBranch: 'main' }), 2);
+  });
 });

@@ -947,4 +947,207 @@ describe('Ring 2: lib/guard.mjs', () => {
       assert.match(r.prompt, /truncated at 32kB; inspect omitted modifiedFiles directly/i);
     }
   });
+
+  it('v0.4.0: trunk-by-default merges pure docs-only PRs directly to main without a signed receipt (unless receipts.requireForDocsOnly=true) while failing closed on secrets or code/spec drift', async () => {
+    const { runCLI } = await import('../../.agent/scripts/sealit-engine.mjs');
+    const { dir, cleanup } = createTempGitRepo({ withDevelop: false });
+    cleanups.push(cleanup);
+
+    await withoutReceiptEnv(async () => {
+      process.env.SEALIT_RECEIPT_KEY = 'trunk-docs-key';
+      try {
+        fs.mkdirSync(path.join(dir, '.agent'), { recursive: true });
+        fs.writeFileSync(
+          path.join(dir, '.agent/sealit-config.json'),
+          JSON.stringify(
+            {
+              version: '0.1.0',
+              level: 3,
+              branching: 'trunk',
+              receipts: { requireForDocsOnly: false },
+              archlens: { enabled: false, policyPath: '.archlens/policy.json' },
+              modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }],
+              exemptions: []
+            },
+            null,
+            2
+          ) + '\n',
+          'utf8'
+        );
+        fs.writeFileSync(path.join(dir, 'README.md'), '# App\n', 'utf8');
+        fs.writeFileSync(path.join(dir, 'PRODUCT.md'), '# Product\n', 'utf8');
+        git(dir, 'add', '-A');
+        git(dir, 'commit', '-qm', 'chore: trunk baseline');
+
+        // 1. Pure docs-only badge edit on trunk feature branch -> 1 PR to main, zero receipt signing!
+        const s1 = beginSession({ issueId: 'DOC-1', title: 'add badge', type: 'docs', branch: 'docs/badge', checkout: true, repoRoot: dir });
+        assert.equal(s1.success, true);
+        assert.equal(s1.session.baseBranch, 'main');
+        fs.writeFileSync(path.join(dir, 'README.md'), '# App\n\n![Sealit](https://img.shields.io/badge/sealit-checked-green)\n', 'utf8');
+        git(dir, 'add', 'README.md');
+        git(dir, 'commit', '-qm', 'docs: add badge');
+        const docsSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+
+        // Standalone `sealit verify` stays strict on cryptographic receipts
+        const strictVer = await runCLI(['verify', '--sha', docsSha, '--branch', 'docs/badge'], null, dir, { isTTY: false });
+        assert.equal(strictVer.success, false);
+
+        // `sealit guard verify` and `verifyMergeGuard` permit pure docs-only PRs without a receipt
+        const guardVer = await runCLI(['guard', 'verify', '--sha', docsSha, '--branch', 'docs/badge'], null, dir, { isTTY: false });
+        assert.equal(guardVer.success, true, guardVer.error);
+        assert.equal(guardVer.verify?.docsOnlyBypass, true);
+
+        git(dir, 'checkout', '-q', 'main');
+        const mg = verifyMergeGuard({ targetBranch: 'main', sourceBranch: 'docs/badge', sourceSha: docsSha, repoRoot: dir });
+        assert.equal(mg.allowed, true, mg.message);
+        assert.equal(mg.docsOnlyBypass, true);
+
+        git(dir, 'merge', '--no-ff', '-qm', 'Merge docs/badge into main', 'docs/badge');
+        const mainAfterDocs = git(dir, 'rev-parse', 'main').stdout.trim();
+        const postMergeVer = await runCLI(['guard', 'verify', '--sha', mainAfterDocs], null, dir, { isTTY: false });
+        assert.equal(postMergeVer.success, true, postMergeVer.error);
+
+        // 2. Secret leaked inside README.md MUST fail closed
+        beginSession({ issueId: 'DOC-2', title: 'leak secret', type: 'docs', branch: 'docs/leak', checkout: true, repoRoot: dir });
+        fs.writeFileSync(path.join(dir, 'README.md'), `# App\ntoken = ghp_${'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'}\n`, 'utf8');
+        git(dir, 'add', 'README.md');
+        git(dir, 'commit', '-qm', 'docs: leak');
+        const leakSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+        git(dir, 'checkout', '-q', 'main');
+        assert.equal(verifyMergeGuard({ targetBranch: 'main', sourceBranch: 'docs/leak', sourceSha: leakSha, repoRoot: dir }).allowed, false);
+        assert.equal((await runCLI(['guard', 'verify', '--sha', leakSha, '--branch', 'docs/leak'], null, dir, { isTTY: false })).success, false);
+
+        // 3. PRODUCT.md / code changes are NOT docs-only and MUST fail closed without a signed receipt
+        beginSession({ issueId: 'DOC-3', title: 'product edit', type: 'docs', branch: 'docs/prod', checkout: true, repoRoot: dir });
+        fs.writeFileSync(path.join(dir, 'PRODUCT.md'), '# Product v2\n', 'utf8');
+        git(dir, 'add', 'PRODUCT.md');
+        git(dir, 'commit', '-qm', 'docs: prod');
+        const prodSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+        git(dir, 'checkout', '-q', 'main');
+        assert.equal(verifyMergeGuard({ targetBranch: 'main', sourceBranch: 'docs/prod', sourceSha: prodSha, repoRoot: dir }).allowed, false);
+
+        // 4. When receipts.requireForDocsOnly is true on main, unsigned docs-only merges are blocked
+        const cfg = JSON.parse(fs.readFileSync(path.join(dir, '.agent/sealit-config.json'), 'utf8'));
+        cfg.receipts = { requireForDocsOnly: true };
+        fs.writeFileSync(path.join(dir, '.agent/sealit-config.json'), JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+        git(dir, 'add', '.agent/sealit-config.json');
+        git(dir, 'commit', '-qm', 'chore: require docs receipts');
+
+        beginSession({ issueId: 'DOC-4', title: 'strict docs', type: 'docs', branch: 'docs/strict', checkout: true, repoRoot: dir });
+        fs.writeFileSync(path.join(dir, 'README.md'), '# App strict\n', 'utf8');
+        git(dir, 'add', 'README.md');
+        git(dir, 'commit', '-qm', 'docs: strict');
+        const strictSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+        git(dir, 'checkout', '-q', 'main');
+        assert.equal(verifyMergeGuard({ targetBranch: 'main', sourceBranch: 'docs/strict', sourceSha: strictSha, repoRoot: dir }).allowed, false);
+        assert.equal((await runCLI(['guard', 'verify', '--sha', strictSha, '--branch', 'docs/strict'], null, dir, { isTTY: false })).success, false);
+
+        // 5. BLK-03a: Branch cut from an OLDER ancestor before main enabled requireForDocsOnly=true MUST still honor main's requireForDocsOnly=true!
+        git(dir, 'checkout', '-q', '-b', 'docs/old-base', mainAfterDocs);
+        fs.writeFileSync(path.join(dir, 'README.md'), '# App old-base bypass attempt\n', 'utf8');
+        git(dir, 'add', 'README.md');
+        git(dir, 'commit', '-qm', 'docs: old base');
+        const oldBaseSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+        git(dir, 'checkout', '-q', 'main');
+        assert.equal(verifyMergeGuard({ targetBranch: 'main', sourceBranch: 'docs/old-base', sourceSha: oldBaseSha, repoRoot: dir }).allowed, false);
+        assert.equal((await runCLI(['guard', 'verify', '--sha', oldBaseSha, '--branch', 'docs/old-base'], null, dir, { isTTY: false })).success, false);
+
+        // 6. SPEC-BLK-04: On-base [unsealed_code_commit, 1_line_README_commit] on main MUST fail closed in `guard verify`!
+        cfg.receipts = { requireForDocsOnly: false };
+        fs.writeFileSync(path.join(dir, '.agent/sealit-config.json'), JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+        fs.writeFileSync(path.join(dir, 'unsealed.js'), 'export const pwn = 1;\n', 'utf8');
+        git(dir, 'add', '-A');
+        git(dir, 'commit', '-qm', 'evil: unsealed code commit on main');
+        fs.writeFileSync(path.join(dir, 'README.md'), '# Masking docs edit\n', 'utf8');
+        git(dir, 'add', 'README.md');
+        git(dir, 'commit', '-qm', 'docs: 1-line readme mask');
+        const maskedMainSha = git(dir, 'rev-parse', 'main').stdout.trim();
+        const maskedVer = await runCLI(['guard', 'verify', '--sha', maskedMainSha], null, dir, { isTTY: false });
+        assert.equal(maskedVer.success, false, 'Unsealed code commit topped by 1-line README commit on main must fail guard verify');
+
+        // 7. SPEC-BLK-01 / BLK-01: PR working-tree level=1 downgrade (or config delete + sealit-check.yml) against Level 3 base MUST fail closed!
+        git(dir, 'reset', '-q', '--hard', mainAfterDocs);
+        git(dir, 'checkout', '-q', '-b', 'feat/level-downgrade', 'main');
+        const dgCfg = JSON.parse(fs.readFileSync(path.join(dir, '.agent/sealit-config.json'), 'utf8'));
+        dgCfg.level = 1;
+        fs.writeFileSync(path.join(dir, '.agent/sealit-config.json'), JSON.stringify(dgCfg, null, 2) + '\n', 'utf8');
+        fs.writeFileSync(path.join(dir, 'exploit.js'), 'export const x = 1;\n', 'utf8');
+        git(dir, 'add', '-A');
+        git(dir, 'commit', '-qm', 'evil: downgrade level to 1 in PR');
+        const dgSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+        assert.equal((await runCLI(['guard', 'verify', '--sha', dgSha, '--branch', 'feat/level-downgrade'], null, dir, { isTTY: false })).success, false);
+        assert.equal(verifyCommitGuard({ repoRoot: dir }).allowed, false, 'Working-tree level=1 downgrade without session must still enforce base Level 3');
+
+        // Deleting sealit-config.json and adding sealit-check.yml also cannot drop level below base Level 3
+        fs.rmSync(path.join(dir, '.agent/sealit-config.json'));
+        fs.mkdirSync(path.join(dir, '.github/workflows'), { recursive: true });
+        fs.writeFileSync(path.join(dir, '.github/workflows/sealit-check.yml'), 'name: Check\n', 'utf8');
+        git(dir, 'add', '-A');
+        git(dir, 'commit', '-qm', 'evil: delete config and add level-0 workflow');
+        const delCfgSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+        assert.equal((await runCLI(['guard', 'verify', '--sha', delCfgSha, '--branch', 'feat/level-downgrade'], null, dir, { isTTY: false })).success, false);
+
+        // 8. BLK-02: Implicit gitflow repo (omitted branching + develop branch) blocks branching="trunk" PR merge into main and flags GATE_POLICY_DRIFT
+        const { loadEffectivePolicy } = await import('../../.agent/scripts/lib/config.mjs');
+        const gfRepo = createTempGitRepo({ withDevelop: true });
+        cleanups.push(gfRepo.cleanup);
+        fs.mkdirSync(path.join(gfRepo.dir, '.agent'), { recursive: true });
+        fs.writeFileSync(
+          path.join(gfRepo.dir, '.agent/sealit-config.json'),
+          JSON.stringify({ version: '0.1.0', modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }] }, null, 2) + '\n',
+          'utf8'
+        );
+        git(gfRepo.dir, 'add', '-A');
+        git(gfRepo.dir, 'commit', '-qm', 'chore: implicit gitflow');
+        git(gfRepo.dir, 'branch', '-f', 'main', 'develop');
+        const gfBaseSha = git(gfRepo.dir, 'rev-parse', 'main').stdout.trim();
+        git(gfRepo.dir, 'checkout', '-q', '-b', 'feat/sneak-trunk', 'develop');
+        fs.writeFileSync(
+          path.join(gfRepo.dir, '.agent/sealit-config.json'),
+          JSON.stringify({ version: '0.1.0', branching: 'trunk', modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }] }, null, 2) + '\n',
+          'utf8'
+        );
+        git(gfRepo.dir, 'add', '-A');
+        git(gfRepo.dir, 'commit', '-qm', 'evil: set branching=trunk');
+        const sneakSha = git(gfRepo.dir, 'rev-parse', 'HEAD').stdout.trim();
+        const effGf = loadEffectivePolicy({ repoRoot: gfRepo.dir, baseSha: gfBaseSha, headSha: sneakSha });
+        assert.equal(effGf.config.branching, 'gitflow');
+        assert.ok(effGf.policyTriggers.some((t) => t.type === 'GATE_POLICY_DRIFT'));
+        git(gfRepo.dir, 'checkout', '-q', 'main');
+        // Stage incoming branching="trunk" in working tree as git merge --no-commit does before pre-merge-commit!
+        fs.writeFileSync(path.join(gfRepo.dir, '.agent/sealit-config.json'), JSON.stringify({ version: '0.1.0', branching: 'trunk', modules: [{ name: 'root', path: '.', commands: {}, thresholds: {} }] }), 'utf8');
+        const sneakMg = verifyMergeGuard({ targetBranch: 'main', sourceBranch: 'feat/sneak-trunk', sourceSha: sneakSha, repoRoot: gfRepo.dir });
+        assert.equal(sneakMg.allowed, false);
+        assert.equal(sneakMg.reasonCode, 'DIRECT_MERGE_TO_MAIN_FORBIDDEN');
+
+        // 9. BLK-05: guard pre-tool fails closed with exitCode=2 on malformed stdin, dot-segment traversal, notebook_path, and symlinks!
+        const badJsonPre = await runCLI(['guard', 'pre-tool'], null, dir, { readStdinFn: () => '{malformed' });
+        assert.equal(badJsonPre.success, false);
+        assert.equal(badJsonPre.exitCode, 2);
+        fs.writeFileSync(path.join(dir, '.env'), 'SECRET=1\n', 'utf8');
+        fs.symlinkSync(path.join(dir, '.env'), path.join(dir, 'sneaky-link.txt'));
+        for (const payload of [
+          { tool_input: { file_path: '.agent/./allowed_signers' } },
+          { tool_input: { file_path: '.agent/skills/../.receipt-key' } },
+          { tool_input: { path: 'src/../.env' } },
+          { tool_input: { notebook_path: '.env.production' } },
+          { tool_input: { file_path: path.join(dir, 'sneaky-link.txt') } }
+        ]) {
+          const preRes = await runCLI(['guard', 'pre-tool'], null, dir, { readStdinFn: () => JSON.stringify(payload) });
+          assert.equal(preRes.success, false, `Expected guard pre-tool to block ${JSON.stringify(payload)}`);
+          assert.equal(preRes.exitCode, 2);
+        }
+
+        // 10. Direct verifyDocsOnlyBypass & verifyGuardTarget boundary checks (short SHA, unresolved SHA, branch resolution, HEAD fallback)
+        const { verifyDocsOnlyBypass, verifyGuardTarget } = await import('../../.agent/scripts/lib/guard.mjs');
+        assert.match(verifyDocsOnlyBypass({ headSha: 'abc12', repoRoot: dir }).reason, /at least 7 hex/);
+        assert.match(verifyDocsOnlyBypass({ headSha: 'f'.repeat(40), repoRoot: dir }).reason, /Cannot resolve commit/);
+        assert.equal(verifyDocsOnlyBypass({ headSha: null, branch: 'docs/badge', baseBranch: 'main', repoRoot: dir }).valid, true);
+        assert.equal(verifyDocsOnlyBypass({ headSha: null, branch: 'docs/missing-branch', baseBranch: 'main', repoRoot: dir }).valid, false);
+        assert.equal(verifyGuardTarget({ headSha: 'f'.repeat(40), repoRoot: dir }).valid, false);
+      } finally {
+        delete process.env.SEALIT_RECEIPT_KEY;
+      }
+    });
+  });
 });

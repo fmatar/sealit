@@ -199,7 +199,7 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
       const ver = await runCLI(['--version'], null, dir);
       assert.equal(ver.success, true);
       assert.equal(ver.version, expectedPkgVer);
-      assert.equal(ver.version, '0.3.0');
+      assert.equal(ver.version, '0.4.0');
       assert.match(formatCLIResult('version', ver), /^\d+\.\d+\.\d+/);
 
       fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'sealit', version: '9.8.7' }), 'utf8');
@@ -332,7 +332,7 @@ describe('Ring 3: sealit-engine.mjs CLI registry', () => {
 
     const verRes = await capture(['--version']);
     assert.equal(verRes.code, 0);
-    assert.equal(verRes.out.trim(), '0.3.0');
+    assert.equal(verRes.out.trim(), '0.4.0');
     assert.equal(verRes.err, '');
 
     const jsonRes = await capture(['config', 'check', '--json'], async (_argv, _cfg, _root, opts) => {

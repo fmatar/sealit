@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "id": "20270101T051155450Z-adr-approved-455b06bc",
+  "timestamp": "2027-01-01T05:11:55.450Z",
+  "event": "ADR_APPROVED",
+  "metadata": {
+    "id": "ADR-20270101-77816e",
+    "status": "accepted",
+    "reviewer": "@fmatar",
+    "decisionAlg": "SSHSIG",
+    "reason": "Approved per Phase 2 plan Workstream 3 (<3m content-tree CI gate cache reuse).",
+    "file": "docs/adr/ADR-20270101-77816e-phase-2-v0-4-0-kernel-implementation-and-content.md"
+  },
+  "recordHash": "fc969365e5e2594c7e8a2165cae54863abff43075cc8d76982e68666f0472107"
+}

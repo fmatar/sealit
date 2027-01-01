@@ -73,6 +73,7 @@ const HEAVY_SUITES_DESC = [
   'tests/unit/ledger.test.mjs',
   'tests/unit/signing.test.mjs',
   'tests/unit/adopt.test.mjs',
+  'tests/unit/hooks.test.mjs',
   'tests/unit/parsers.test.mjs',
   'tests/unit/git.test.mjs',
   'tests/unit/config.test.mjs'
@@ -92,7 +93,7 @@ function orderParityWorkQueue(allFiles) {
 }
 
 describe('Stryker in-process node:test runner parity & configuration', () => {
-  it('stryker.config.json omits Node-22-incompatible --test-isolation=none and passes full-suite parity under SdlcNodeTestRunner', { timeout: 360_000 }, async (t) => {
+  it('stryker.config.json omits Node-22-incompatible --test-isolation=none and passes full-suite parity under SdlcNodeTestRunner', { timeout: 600_000 }, async (t) => {
     const cfg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'stryker.config.json'), 'utf8'));
     assert.equal(strykerValidationSchema?.properties?.tap?.type, 'object');
     assert.equal((cfg.plugins || []).includes('@stryker-mutator/tap-runner'), false);
@@ -104,7 +105,7 @@ describe('Stryker in-process node:test runner parity & configuration', () => {
     // Run every configured Stryker test file through SdlcNodeTestRunner.init() + dryRun() via heaviest-first dynamic work stealing
     const queue = orderParityWorkQueue(allFiles);
     const cpuPar = typeof os.availableParallelism === 'function' ? os.availableParallelism() : 4;
-    const workerCount = Math.min(Math.max(2, cpuPar), 4, queue.length);
+    const workerCount = Math.min(Math.max(3, cpuPar), 4, queue.length);
     const results = [];
     let cursor = 0;
     await Promise.all(

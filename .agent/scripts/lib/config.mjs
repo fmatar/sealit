@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   EMPTY_TREE_SHA,
   fileExists,
+  hasBranch,
   readBlobs,
   readChangeSet,
   readFileSafe,
@@ -13,6 +14,8 @@ import {
   withFileLock
 } from './git.mjs';
 import {
+  ADOPTION_LEVEL_DESCRIPTIONS,
+  ADOPTION_LEVEL_NAMES,
   COMMAND_KEYS,
   CONFIG_SCHEMA_KEYS,
   DEFAULT_CI_RUNS_ON,
@@ -21,11 +24,14 @@ import {
   detectStack,
   generateConfig,
   migrateConfigObject,
+  parseAdoptionLevel,
   upgradeConfigToV010
 } from './stack.mjs';
 import { globSegmentToRegex, stableJson } from './io.mjs';
 
 export {
+  ADOPTION_LEVEL_DESCRIPTIONS,
+  ADOPTION_LEVEL_NAMES,
   CONFIG_SCHEMA_KEYS,
   DEFAULT_CI_RUNS_ON,
   DEFAULT_QUALITY_GATE_CHECK,
@@ -33,6 +39,7 @@ export {
   detectStack,
   generateConfig,
   migrateConfigObject,
+  parseAdoptionLevel,
   stableJson,
   upgradeConfigToV010
 };
@@ -98,6 +105,25 @@ export function validateConfigFile(repoRoot = '.', customConfigPath = null) {
 
   if (typeof parsed.version !== 'string' || !parsed.version.trim()) {
     errors.push('Configuration requires a non-empty string "version".');
+  }
+  if (parsed.level !== undefined && (!Number.isInteger(parsed.level) || parsed.level < 0 || parsed.level > 3)) {
+    errors.push('"level" must be an integer between 0 and 3.');
+  }
+  if (parsed.branching !== undefined && parsed.branching !== 'trunk' && parsed.branching !== 'gitflow') {
+    errors.push('"branching" must be "trunk" or "gitflow".');
+  }
+  if (parsed.receipts !== undefined) {
+    if (!parsed.receipts || typeof parsed.receipts !== 'object' || Array.isArray(parsed.receipts)) {
+      errors.push('"receipts" must be an object.');
+    } else {
+      pushUnknownKeys(parsed.receipts, CONFIG_SCHEMA_KEYS.receipts, 'receipts', errors);
+      if (parsed.receipts.requireForDocsOnly !== undefined && typeof parsed.receipts.requireForDocsOnly !== 'boolean') {
+        errors.push('receipts.requireForDocsOnly must be a boolean.');
+      }
+      if (parsed.receipts.storage !== undefined && !['notes', 'records', 'both'].includes(parsed.receipts.storage)) {
+        errors.push('receipts.storage must be "notes", "records", or "both".');
+      }
+    }
   }
 
   if (parsed.ci !== undefined) {
@@ -542,6 +568,19 @@ export function loadEffectivePolicy({ repoRoot = '.', baseSha = null, headSha = 
     headCfg = migrateConfigObject(headCfgParsed.value).config;
   }
 
+  const baseLevel = Number.isInteger(baseCfg.level) ? baseCfg.level : 3;
+  const headLevel = Number.isInteger(headCfg.level) ? headCfg.level : 3;
+  if (headLevel < baseLevel) addTrigger(headCfgLabel);
+
+  const hasDev = hasBranch('develop', repoRoot);
+  const baseBranching = baseCfg.branching || (hasDev ? 'gitflow' : 'trunk');
+  const headBranching = headCfg.branching || (hasDev ? 'gitflow' : 'trunk');
+  if (baseBranching === 'gitflow' && headBranching === 'trunk') addTrigger(headCfgLabel);
+
+  const baseDocsReq = baseCfg.receipts?.requireForDocsOnly === true;
+  const headDocsReq = headCfg.receipts?.requireForDocsOnly === true;
+  if (baseDocsReq && !headDocsReq) addTrigger(headCfgLabel);
+
   const baseArchEn = baseCfg.archlens?.enabled !== false;
   const headArchEn = headCfg.archlens?.enabled !== false;
   const basePolPath = baseCfg.archlens?.policyPath || '.archlens/policy.json';
@@ -719,6 +758,12 @@ export function loadEffectivePolicy({ repoRoot = '.', baseSha = null, headSha = 
   return {
     config: {
       ...structuredClone(headCfg),
+      level: Math.max(baseLevel, headLevel),
+      branching: baseBranching === 'gitflow' ? 'gitflow' : headBranching,
+      receipts: {
+        ...(headCfg.receipts || {}),
+        requireForDocsOnly: Boolean(baseDocsReq || headDocsReq)
+      },
       archlens: { enabled: Boolean(baseArchEn || headArchEn), policyPath: baseArchEn ? basePolPath : headPolPath },
       modules: effModules,
       exemptions: structuredClone(baseEx)
