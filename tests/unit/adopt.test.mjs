@@ -402,6 +402,41 @@ describe('Ring 2: lib/adopt.mjs — Fork PR Import (O7), Upgrade (U1), and Start
       fs.symlinkSync(extSkillsDir, path.join(symUnRepo.dir, '.claude/skills'));
       uninstallFramework({ targetDir: symUnRepo.dir });
       assert.equal(fs.existsSync(path.join(extSkillsDir, 'sealit/SKILL.md')), true, 'uninstallFramework must never delete through symlinked .claude/skills outside repo');
+
+      // Edge cases on upgradeFramework & uninstallFramework preservation
+      const uninitRepo = createTempGitRepo({ withDevelop: false });
+      cleanups.push(uninitRepo.cleanup);
+      const failUninit = await upgradeFramework({ targetDir: uninitRepo.dir, sourceRoot: REPO_ROOT, yes: true });
+      assert.equal(failUninit.success, false);
+      assert.match(failUninit.error, /not initialized/i);
+
+      const failBadLvl = await upgradeFramework({ targetDir: stepRepo.dir, sourceRoot: REPO_ROOT, level: 'bogus', yes: true });
+      assert.equal(failBadLvl.success, false);
+      assert.match(failBadLvl.error, /Invalid --level/);
+
+      // uninstallFramework preserves custom user rules in CLAUDE.md, custom hooks/permissions in .claude/settings.json, and non-empty .archlens/policy.json
+      fs.writeFileSync(path.join(stepRepo.dir, 'CLAUDE.md'), '# Team Header\n\n<!-- SEALIT-RULES:START -->\nmanaged\n<!-- SEALIT-RULES:END -->\n', 'utf8');
+      fs.writeFileSync(
+        path.join(stepRepo.dir, '.claude/settings.json'),
+        JSON.stringify({
+          permissions: { allow: ['Bash(npm test)', 'Bash(node .agent/scripts/sealit-engine.mjs status)'], deny: ['Read(.env)', 'Read(secrets.txt)'] },
+          hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo keep' }] }, { hooks: [{ type: 'command', command: 'node .agent/scripts/sealit-engine.mjs check' }] }] }
+        }, null, 2),
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(stepRepo.dir, '.archlens/policy.json'),
+        JSON.stringify({ title: 'custom', levels: [['src/domain/**']] }, null, 2),
+        'utf8'
+      );
+      const presUn = uninstallFramework({ targetDir: stepRepo.dir });
+      assert.equal(presUn.success, true);
+      assert.equal(fs.readFileSync(path.join(stepRepo.dir, 'CLAUDE.md'), 'utf8').trim(), '# Team Header');
+      const keptClaude = JSON.parse(fs.readFileSync(path.join(stepRepo.dir, '.claude/settings.json'), 'utf8'));
+      assert.deepEqual(keptClaude.permissions.allow, ['Bash(npm test)']);
+      assert.deepEqual(keptClaude.permissions.deny, ['Read(secrets.txt)']);
+      assert.equal(keptClaude.hooks.Stop.length, 1);
+      assert.equal(fs.existsSync(path.join(stepRepo.dir, '.archlens/policy.json')), true, 'Custom non-empty .archlens/policy.json must be preserved');
     });
   });
 });

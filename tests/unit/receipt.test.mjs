@@ -1559,6 +1559,45 @@ describe('Ring 1: lib/receipt.mjs', () => {
             inTotoStatement.predicate = { ...inTotoStatement.predicate, diffCoveragePct: 0 };
             fs.writeFileSync(path.join(dir, '.agent/attestations/merge-receipt.json'), JSON.stringify(inTotoStatement, null, 2) + '\n', 'utf8');
             assert.equal(verifyGateReceipt({ headSha: mainTip, repoRoot: dir }).valid, false);
+
+            // External receipt store fail-closed boundaries: subject mismatch, unsupported predicateType, malformed JSON, symlinked dir, and storage='both'
+            inTotoStatement.predicate = parsedNote.metadata;
+            inTotoStatement.subject = [{ name: 'gitCommit', digest: { sha1: '0'.repeat(40) } }];
+            fs.writeFileSync(path.join(dir, '.agent/attestations/merge-receipt.json'), JSON.stringify(inTotoStatement, null, 2) + '\n', 'utf8');
+            assert.equal(verifyGateReceipt({ headSha: mainTip, repoRoot: dir }).valid, false, 'Mismatched in-toto subject digest must fail');
+
+            inTotoStatement.predicateType = 'https://example.com/other/v1';
+            fs.writeFileSync(path.join(dir, '.agent/attestations/merge-receipt.json'), JSON.stringify(inTotoStatement, null, 2) + '\n', 'utf8');
+            assert.match(verifyGateReceipt({ headSha: mainTip, repoRoot: dir }).reason, /Unsupported in-toto predicate/);
+
+            fs.writeFileSync(path.join(dir, '.agent/attestations/merge-receipt.json'), '{bad-json', 'utf8');
+            assert.match(verifyGateReceipt({ headSha: mainTip, repoRoot: dir }).reason, /Malformed attestation JSON/);
+            fs.rmSync(path.join(dir, '.agent/attestations'), { recursive: true, force: true });
+
+            // Standalone record JSON in docs/audit/attestations/ verifies cleanly; symlinked attestation file is refused
+            fs.mkdirSync(path.join(dir, 'docs/audit/attestations'), { recursive: true });
+            fs.writeFileSync(path.join(dir, 'docs/audit/attestations/standalone.json'), `${rawNote.split('\n')[0]}\n`, 'utf8');
+            assert.equal(verifyGateReceipt({ headSha: mainTip, repoRoot: dir }).valid, true);
+            const extAtt = path.join(os.tmpdir(), `sealit-att-sym-${process.pid}.json`);
+            cleanups.push(() => fs.rmSync(extAtt, { force: true }));
+            fs.writeFileSync(extAtt, '{}', 'utf8');
+            fs.symlinkSync(extAtt, path.join(dir, 'docs/audit/attestations/sym.json'));
+            assert.match(verifyGateReceipt({ headSha: mainTip, repoRoot: dir }).reason, /symlink/i);
+            fs.rmSync(path.join(dir, 'docs/audit/attestations'), { recursive: true, force: true });
+
+            // Tampered recordHash inside refs/notes/sealit fails closed
+            const badNote = { ...parsedNote, recordHash: 'f'.repeat(64) };
+            git(dir, 'notes', '--ref=refs/notes/sealit', 'add', '-f', '-m', JSON.stringify(badNote), mainTip);
+            assert.match(verifyGateReceipt({ headSha: mainTip, repoRoot: dir }).reason, /tampering detected/i);
+            git(dir, 'update-ref', '-d', 'refs/notes/sealit');
+
+            // appendAuditRecord with storage='both' writes to BOTH refs/notes/sealit and docs/audit/records/
+            fs.mkdirSync(path.join(dir, 'docs/audit/records'), { recursive: true });
+            fs.writeFileSync(path.join(dir, 'docs/audit/records/.gitkeep'), '', 'utf8');
+            const bothRes = appendAuditRecord({ event: 'DUAL_STORE_CHECK', metadata: { ok: true }, storage: 'both', targetSha: mainTip, repoRoot: dir });
+            assert.equal(bothRes.storage, 'both');
+            assert.equal(fs.existsSync(bothRes.auditPath), true);
+            assert.match(git(dir, 'notes', '--ref=refs/notes/sealit', 'show', mainTip).stdout, /DUAL_STORE_CHECK/);
           }
 
           if (mergeKind === 'merge') {

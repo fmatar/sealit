@@ -265,4 +265,126 @@ describe('Ring 2: lib/hooks.mjs — Marker-Delimited Hook Chaining & Husky/Lefth
     assert.ok(remoteNotesList.includes(shaA), `Expected remote notes to preserve Clone A note (${shaA}), got:\n${remoteNotesList}`);
     assert.ok(remoteNotesList.includes(shaB), `Expected remote notes to include Clone B note (${shaB}), got:\n${remoteNotesList}`);
   });
+
+  it('v0.4.0 behavioral unit seam: verifyPreToolGuard, buildRulesBlock, updateClaudeSettingsJson, uninstallHooks, applyBranchProtection, gitignore/policy & context helpers', async () => {
+    const {
+      applyBranchProtection, buildRulesBlock, collectContextPointers, inspectGitignore, resolveMergeSourceState,
+      resolveSafeWorktreePath, resolveUserFileTarget, scaffoldArchlensPolicy, uninstallHooks,
+      updateClaudeSettingsJson, upsertGitignore, verifyPreToolGuard
+    } = await import('../../.agent/scripts/lib/hooks.mjs');
+
+    const { dir, cleanup } = createTempGitRepo({ withDevelop: false });
+    cleanups.push(cleanup);
+
+    // 1. verifyPreToolGuard edge cases
+    assert.deepEqual(verifyPreToolGuard(''), { allowed: true });
+    assert.deepEqual(verifyPreToolGuard('   '), { allowed: true });
+    assert.equal(verifyPreToolGuard('', { stdinError: new Error('EIO') }).allowed, false);
+    assert.equal(verifyPreToolGuard('', { stdinError: new Error('EIO') }).exitCode, 2);
+    assert.equal(verifyPreToolGuard('{bad-json').allowed, false);
+    assert.equal(verifyPreToolGuard('{bad-json').exitCode, 2);
+    assert.deepEqual(verifyPreToolGuard(JSON.stringify({ tool_input: {} })), { allowed: true });
+    assert.deepEqual(verifyPreToolGuard(JSON.stringify({ tool_input: { file_path: '.env.example' } })), { allowed: true });
+    assert.deepEqual(verifyPreToolGuard(JSON.stringify({ tool_input: { file_path: 'src/index.js' } })), { allowed: true });
+    assert.equal(verifyPreToolGuard(JSON.stringify({ input: { target_file: '.agent/.sdlc-session.json' } }), { repoRoot: dir }).allowed, false);
+
+    // 2. buildRulesBlock across Levels 1, 2, 3
+    const r1 = buildRulesBlock(undefined, { level: 1 });
+    assert.match(r1, /Level 1 \(Agent Rules\)/);
+    assert.doesNotMatch(r1, /Level 2 Drift Guard/);
+    assert.match(r1, /## 2\. Canonical Skills/);
+    const r2 = buildRulesBlock(undefined, { level: 2 });
+    assert.match(r2, /Level 2 \(Drift Guard\)/);
+    assert.match(r2, /## 3\. Canonical Skills/);
+    const r3 = buildRulesBlock(undefined, { level: 3 });
+    assert.match(r3, /Alignment \+ Proof Kernel Rules/);
+
+    // 3. updateClaudeSettingsJson: fresh Level 1, merging with existing user hooks & permissions, malformed & array JSON warnings
+    const sPath = path.join(dir, '.claude/settings.json');
+    const warns = [];
+    updateClaudeSettingsJson(sPath, warns, dir, { level: 1 });
+    let sJson = JSON.parse(fs.readFileSync(sPath, 'utf8'));
+    assert.ok(Array.isArray(sJson.hooks?.Stop));
+    assert.ok(Array.isArray(sJson.hooks?.PreToolUse));
+    assert.ok(sJson.permissions.deny.includes('Read(.env)'));
+
+    // Preserve custom user Stop hook while refreshing sealit hook
+    sJson.hooks.Stop.unshift({ hooks: [{ type: 'command', command: 'echo user-stop' }] });
+    sJson.permissions.allow.push('Bash(git status)');
+    fs.writeFileSync(sPath, JSON.stringify(sJson, null, 2), 'utf8');
+    updateClaudeSettingsJson(sPath, warns, dir, { level: 2 });
+    sJson = JSON.parse(fs.readFileSync(sPath, 'utf8'));
+    assert.equal(sJson.hooks.Stop.length, 2);
+    assert.ok(sJson.permissions.allow.includes('Bash(git status)'));
+
+    // Malformed & non-object JSON leave file untouched and push warnings
+    fs.writeFileSync(sPath, '{corrupt', 'utf8');
+    updateClaudeSettingsJson(sPath, warns, dir, { level: 1 });
+    assert.ok(warns.some((w) => /Unreadable or malformed JSON/.test(w)));
+    fs.writeFileSync(sPath, '[]', 'utf8');
+    updateClaudeSettingsJson(sPath, warns, dir, { level: 1 });
+    assert.ok(warns.some((w) => /Non-object JSON/.test(w)));
+
+    // 4. upsertGitignore, inspectGitignore, resolveUserFileTarget & scaffoldArchlensPolicy
+    fs.writeFileSync(path.join(dir, 'Cargo.toml'), '[package]\nname="x"\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'build.gradle'), '', 'utf8');
+    const gi1 = upsertGitignore(dir);
+    assert.equal(gi1.updated, true);
+    assert.ok(gi1.added.includes('target/'));
+    assert.ok(gi1.added.includes('.gradle/'));
+    assert.equal(upsertGitignore(dir).updated, false);
+    const giCheck = inspectGitignore(dir);
+    assert.equal(giCheck.exists, true);
+    assert.equal(giCheck.upToDate, true);
+    assert.equal(giCheck.criticalOk, true);
+
+    const extTmp = path.join(os.tmpdir(), `sealit-outside-${process.pid}.txt`);
+    fs.writeFileSync(extTmp, 'ext\n', 'utf8');
+    cleanups.push(() => fs.rmSync(extTmp, { force: true }));
+    const symSkip = path.join(dir, 'skip-sym.txt');
+    fs.symlinkSync(extTmp, symSkip);
+    const skipWarns = [];
+    assert.equal(resolveUserFileTarget(symSkip, dir, skipWarns, { onOutside: 'skip' }), null);
+    assert.equal(skipWarns.length, 1);
+
+    const pol1 = scaffoldArchlensPolicy(dir);
+    assert.equal(pol1.created, true);
+    assert.equal(scaffoldArchlensPolicy(dir).created, false);
+    fs.mkdirSync(path.join(dir, 'src/domain'), { recursive: true });
+    assert.equal(scaffoldArchlensPolicy(dir, { force: true }).created, true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(pol1.path, 'utf8')).order, ['domain', 'application', 'adapters', 'entrypoints']);
+
+    // 5. uninstallHooks preserves user chained lines and deletes standalone hooks; installHooks({ onlyHooks }) prunes others
+    fs.writeFileSync(path.join(dir, '.git/hooks/pre-commit'), '#!/usr/bin/env bash\necho "custom-pre-commit"\n', { mode: 0o755 });
+    installHooks({ repoRoot: dir });
+    assert.equal(fs.existsSync(path.join(dir, '.git/hooks/pre-push')), true);
+    installHooks({ repoRoot: dir, onlyHooks: ['pre-push'] });
+    assert.equal(fs.existsSync(path.join(dir, '.git/hooks/pre-merge-commit')), false);
+    assert.match(fs.readFileSync(path.join(dir, '.git/hooks/pre-commit'), 'utf8'), /custom-pre-commit/);
+    const unRes = uninstallHooks({ repoRoot: dir });
+    assert.ok(unRes.removed.includes('pre-push'));
+
+    // 6. collectContextPointers, resolveSafeWorktreePath, resolveMergeSourceState & trunk applyBranchProtection
+    fs.writeFileSync(path.join(dir, 'PRODUCT.md'), '# P\n', 'utf8');
+    fs.mkdirSync(path.join(dir, 'docs/specs/sub'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'docs/specs/sub/s.md'), '# S\n', 'utf8');
+    fs.mkdirSync(path.join(dir, 'docs/adr'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'docs/adr/ADR-001.md'), '# A\n', 'utf8');
+    const ptrs = collectContextPointers(dir, ['docs/adr/ADR-001.md']);
+    assert.ok(ptrs.includes('PRODUCT.md') && ptrs.includes('docs/specs/sub/s.md') && ptrs.includes('docs/adr/ADR-001.md'));
+    assert.equal(resolveSafeWorktreePath(dir, '.hidden'), null);
+    assert.ok(resolveSafeWorktreePath(dir, '.worktrees/w1')?.endsWith(path.join('.worktrees', 'w1')));
+    assert.equal(resolveMergeSourceState(dir, 'abc1234', 'feat/x').sourceBranch, 'feat/x');
+
+    const protectedCalls = [];
+    const protRes = applyBranchProtection({
+      repoRoot: dir,
+      execFn: (_cmd, args) => {
+        if (args.includes('PUT')) protectedCalls.push(args[3]);
+        return '';
+      }
+    });
+    assert.equal(protRes.success, true);
+    assert.deepEqual(protectedCalls, ['repos/:owner/:repo/branches/main/protection']);
+  });
 });

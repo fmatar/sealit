@@ -1137,6 +1137,14 @@ describe('Ring 2: lib/guard.mjs', () => {
           assert.equal(preRes.success, false, `Expected guard pre-tool to block ${JSON.stringify(payload)}`);
           assert.equal(preRes.exitCode, 2);
         }
+
+        // 10. Direct verifyDocsOnlyBypass & verifyGuardTarget boundary checks (short SHA, unresolved SHA, branch resolution, HEAD fallback)
+        const { verifyDocsOnlyBypass, verifyGuardTarget } = await import('../../.agent/scripts/lib/guard.mjs');
+        assert.match(verifyDocsOnlyBypass({ headSha: 'abc12', repoRoot: dir }).reason, /at least 7 hex/);
+        assert.match(verifyDocsOnlyBypass({ headSha: 'f'.repeat(40), repoRoot: dir }).reason, /Cannot resolve commit/);
+        assert.equal(verifyDocsOnlyBypass({ headSha: null, branch: 'docs/badge', baseBranch: 'main', repoRoot: dir }).valid, true);
+        assert.equal(verifyDocsOnlyBypass({ headSha: null, branch: 'docs/missing-branch', baseBranch: 'main', repoRoot: dir }).valid, false);
+        assert.equal(verifyGuardTarget({ headSha: 'f'.repeat(40), repoRoot: dir }).valid, false);
       } finally {
         delete process.env.SEALIT_RECEIPT_KEY;
       }

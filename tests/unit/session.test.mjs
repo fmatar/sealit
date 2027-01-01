@@ -237,5 +237,42 @@ describe('Ring 1: lib/session.mjs', () => {
     fs.mkdirSync(path.join(dir, '.agent/.cache'), { recursive: true });
     fs.symlinkSync(extCache, path.join(dir, '.agent/.cache/gate-cache.json'));
     assert.equal(readGateCache(dir, 'root', hEdited.hash), null, 'Symlinked gate-cache.json must be rejected');
+
+    // readEffectiveRepoLevel monotonic & fail-closed boundaries
+    const { isTrackedGateCache, readEffectiveRepoLevel } = await import('../../.agent/scripts/lib/session.mjs');
+    assert.equal(isTrackedGateCache(dir), false);
+
+    // Non-git Level 0 repo (sealit-check.yml without config) -> 0; without either -> 3
+    const nonGit = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-nongit-lvl-'));
+    cleanups.push(() => fs.rmSync(nonGit, { recursive: true, force: true }));
+    assert.equal(readEffectiveRepoLevel(nonGit), 3);
+    fs.mkdirSync(path.join(nonGit, '.github/workflows'), { recursive: true });
+    fs.writeFileSync(path.join(nonGit, '.github/workflows/sealit-check.yml'), 'name: Check\n', 'utf8');
+    assert.equal(readEffectiveRepoLevel(nonGit), 0);
+
+    // Malformed JSON or out-of-range level in config fails closed as Level 3
+    fs.mkdirSync(path.join(nonGit, '.agent'), { recursive: true });
+    fs.writeFileSync(path.join(nonGit, '.agent/sealit-config.json'), '{corrupt', 'utf8');
+    assert.equal(readEffectiveRepoLevel(nonGit), 3);
+    fs.writeFileSync(path.join(nonGit, '.agent/sealit-config.json'), '{"level":99}', 'utf8');
+    assert.equal(readEffectiveRepoLevel(nonGit), 3);
+    fs.writeFileSync(path.join(nonGit, '.agent/sealit-config.json'), '{"level":1}', 'utf8');
+    assert.equal(readEffectiveRepoLevel(nonGit), 1);
+
+    // Git Level 0 repo returns 0; monotonic base=2 + worktree=1 returns 2
+    const l0Git = createTempGitRepo({ withDevelop: false });
+    cleanups.push(l0Git.cleanup);
+    fs.mkdirSync(path.join(l0Git.dir, '.github/workflows'), { recursive: true });
+    fs.writeFileSync(path.join(l0Git.dir, '.github/workflows/sealit-check.yml'), 'name: Check\n', 'utf8');
+    git(l0Git.dir, 'add', '-A');
+    git(l0Git.dir, 'commit', '-qm', 'chore: l0');
+    assert.equal(readEffectiveRepoLevel(l0Git.dir), 0);
+    fs.mkdirSync(path.join(l0Git.dir, '.agent'), { recursive: true });
+    fs.writeFileSync(path.join(l0Git.dir, '.agent/sealit-config.json'), '{"level":2}\n', 'utf8');
+    git(l0Git.dir, 'add', '-A');
+    git(l0Git.dir, 'commit', '-qm', 'chore: l2');
+    git(l0Git.dir, 'checkout', '-q', '-b', 'feat/try-down');
+    fs.writeFileSync(path.join(l0Git.dir, '.agent/sealit-config.json'), '{"level":1}\n', 'utf8');
+    assert.equal(readEffectiveRepoLevel(l0Git.dir, { baseBranch: 'main' }), 2);
   });
 });
