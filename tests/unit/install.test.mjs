@@ -1328,4 +1328,124 @@ describe('Ring 2: lib/install.mjs', () => {
       }
     });
   });
+
+  it('v0.4.0: interactive level wizard (0..3), runDoctor across Levels 0..2 with --fix, config/stack level migration, and CLI formatting/validation seams', async () => {
+    const { runCLI, formatCLIResult } = await import('../../.agent/scripts/sealit-engine.mjs');
+    const { upgradeConfigToV010, validateConfigFile } = await import('../../.agent/scripts/lib/config.mjs');
+
+    await withoutReceiptEnv(async () => {
+      // 1. Invalid --level rejected cleanly by installFramework & CLI
+      const badDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-badlvl-'));
+      cleanups.push(() => fs.rmSync(badDir, { recursive: true, force: true }));
+      const badRes = await installFramework({ targetDir: badDir, sourceRoot: REPO_ROOT, level: 'invalid-lvl', yes: true });
+      assert.equal(badRes.success, false);
+      assert.match(badRes.errors[0], /Invalid --level/);
+      assert.match(formatCLIResult('init', { command: 'init', init: badRes }), /Init failed:/);
+
+      // 2. Interactive prompt selecting Level 0 ('check') skips agent prompt and writes sealit-check.yml
+      const l0Repo = createTempGitRepo({ withDevelop: false });
+      cleanups.push(l0Repo.cleanup);
+      const in0 = new PassThrough();
+      let out0Txt = '';
+      const out0 = new PassThrough();
+      out0.on('data', (c) => { out0Txt += String(c); });
+      in0.end('check\n');
+      const r0 = await installFramework({ targetDir: l0Repo.dir, sourceRoot: REPO_ROOT, promptLevel: true, input: in0, output: out0 });
+      assert.equal(r0.success, true);
+      assert.equal(r0.level, 0);
+      assert.deepEqual(r0.agents, []);
+      assert.match(out0Txt, /Adoption levels:/);
+      assert.equal(fs.existsSync(path.join(l0Repo.dir, '.github/workflows/sealit-check.yml')), true);
+      assert.match(formatCLIResult('init', { command: 'init', init: r0 }), /Initialized sealit level 0 \(check\): wrote \.github\/workflows\/sealit-check\.yml\./);
+      const doc0 = runDoctor({ repoRoot: l0Repo.dir, fix: false });
+      assert.equal(doc0.passed, true);
+      assert.equal(doc0.level, 0);
+      fs.writeFileSync(path.join(l0Repo.dir, '.github/workflows/sealit-check.yml'), 'stale\n', 'utf8');
+      const doc0Fix = runDoctor({ repoRoot: l0Repo.dir, fix: true });
+      assert.equal(doc0Fix.passed, true);
+      assert.equal(doc0Fix.level, 0);
+      assert.match(fs.readFileSync(path.join(l0Repo.dir, '.github/workflows/sealit-check.yml'), 'utf8'), /fmatar\/sealit-action@/);
+
+      // 3. Interactive prompt with empty lines defaults to Level 1 ('agent') and default agents; runDoctor passes & fixes rules
+      const l1Repo = createTempGitRepo({ withDevelop: false });
+      cleanups.push(l1Repo.cleanup);
+      const in1 = new PassThrough();
+      in1.end('\nclaude,cursor\n');
+      const r1 = await installFramework({ targetDir: l1Repo.dir, sourceRoot: REPO_ROOT, promptLevel: true, input: in1, output: new PassThrough() });
+      assert.equal(r1.success, true);
+      assert.equal(r1.level, 1);
+      assert.equal(r1.levelName, 'agent');
+      assert.equal(fs.existsSync(path.join(l1Repo.dir, '.archlens/policy.json')), false);
+      assert.equal(fs.existsSync(path.join(l1Repo.dir, '.git/hooks/pre-commit')), false);
+      assert.equal(fs.existsSync(path.join(l1Repo.dir, '.github/workflows/sealit-quality-gate.yml')), false);
+      assert.match(fs.readFileSync(path.join(l1Repo.dir, '.cursor/rules/sealit.mdc'), 'utf8'), /Level 1 \(Agent Rules\)/);
+      assert.match(formatCLIResult('init', { command: 'init', init: r1 }), /Initialized sealit level 1 \(agent\)/);
+      const doc1 = runDoctor({ repoRoot: l1Repo.dir, fix: true });
+      assert.equal(doc1.passed, true);
+      assert.equal(doc1.level, 1);
+      assert.equal(fs.existsSync(path.join(l1Repo.dir, '.archlens/policy.json')), false, 'doctor --fix on Level 1 must not scaffold Level 2+ policy');
+
+      // Step-up l1Repo to Level 2 ('drift') and verify runDoctor + Level 2 workflow
+      const r2 = await installFramework({ targetDir: l1Repo.dir, sourceRoot: REPO_ROOT, level: 2, agents: ['claude', 'copilot'], hmac: true, yes: true });
+      assert.equal(r2.success, true);
+      assert.equal(r2.level, 2);
+      assert.equal(fs.existsSync(path.join(l1Repo.dir, '.git/hooks/pre-push')), true);
+      assert.equal(fs.existsSync(path.join(l1Repo.dir, '.git/hooks/pre-commit')), false);
+      assert.match(fs.readFileSync(path.join(l1Repo.dir, '.github/workflows/sealit-quality-gate.yml'), 'utf8'), /Sealit Drift Guard/);
+      assert.match(fs.readFileSync(path.join(l1Repo.dir, '.github/copilot-instructions.md'), 'utf8'), /Level 2 \(Drift Guard\)/);
+      const doc2 = runDoctor({ repoRoot: l1Repo.dir, fix: false });
+      assert.equal(doc2.passed, true);
+      assert.equal(doc2.level, 2);
+
+      // Step-up l1Repo to Level 3 ('proof') seeds receipts.storage='notes'
+      const r3 = await installFramework({ targetDir: l1Repo.dir, sourceRoot: REPO_ROOT, level: 'proof', agents: ['claude'], hmac: true, yes: true });
+      assert.equal(r3.success, true);
+      assert.equal(r3.level, 3);
+      const cfg3 = JSON.parse(fs.readFileSync(path.join(l1Repo.dir, '.agent/sealit-config.json'), 'utf8'));
+      assert.equal(cfg3.receipts?.storage, 'notes');
+      assert.equal(cfg3.receipts?.requireForDocsOnly, false);
+
+      // Interactive prompt choosing 'proof' on a fresh repo also seeds receipts.storage='notes'
+      const l3PromptRepo = createTempGitRepo({ withDevelop: false });
+      cleanups.push(l3PromptRepo.cleanup);
+      const in3 = new PassThrough();
+      in3.end('proof\nclaude\n');
+      const r3p = await installFramework({ targetDir: l3PromptRepo.dir, sourceRoot: REPO_ROOT, promptLevel: true, hmac: true, input: in3, output: new PassThrough() });
+      assert.equal(r3p.level, 3);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(l3PromptRepo.dir, '.agent/sealit-config.json'), 'utf8')).receipts?.storage, 'notes');
+
+      // 4. upgradeConfigToV010 & validateConfigFile boundaries + CLI flag validation
+      const upCfg = upgradeConfigToV010({ version: '0.1.0', level: 2, branching: 'trunk', receipts: { requireForDocsOnly: true, storage: 'both' }, modules: [] });
+      assert.equal(upCfg.level, 2);
+      assert.equal(upCfg.branching, 'trunk');
+      assert.deepEqual(upCfg.receipts, { requireForDocsOnly: true, storage: 'both' });
+
+      const vDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-vcfg-'));
+      cleanups.push(() => fs.rmSync(vDir, { recursive: true, force: true }));
+      fs.mkdirSync(path.join(vDir, '.agent'), { recursive: true });
+      for (const [badObj, pat] of [
+        [{ version: '0.1.0', level: 4, modules: [{ name: 'r', path: '.', commands: {}, thresholds: {} }] }, /"level" must be an integer/],
+        [{ version: '0.1.0', branching: 'svn', modules: [{ name: 'r', path: '.', commands: {}, thresholds: {} }] }, /"branching" must be/],
+        [{ version: '0.1.0', receipts: [], modules: [{ name: 'r', path: '.', commands: {}, thresholds: {} }] }, /"receipts" must be an object/],
+        [{ version: '0.1.0', receipts: { requireForDocsOnly: 'no' }, modules: [{ name: 'r', path: '.', commands: {}, thresholds: {} }] }, /requireForDocsOnly must be a boolean/],
+        [{ version: '0.1.0', receipts: { storage: 's3' }, modules: [{ name: 'r', path: '.', commands: {}, thresholds: {} }] }, /receipts\.storage must be/]
+      ]) {
+        fs.writeFileSync(path.join(vDir, '.agent/sealit-config.json'), JSON.stringify(badObj), 'utf8');
+        const vc = validateConfigFile(vDir);
+        assert.equal(vc.valid, false);
+        assert.ok(vc.errors.some((e) => pat.test(e)), `Expected ${pat} in ${JSON.stringify(vc.errors)}`);
+      }
+
+      // CLI flag guards & uninstall format
+      assert.equal((await runCLI(['init', '--level', 'check', '--hmac'], null, l3PromptRepo.dir)).exitCode, 2);
+      assert.equal((await runCLI(['init', '--level', 'bad'], null, l3PromptRepo.dir)).exitCode, 2);
+      assert.equal((await runCLI(['upgrade', '--level', 'bad'], null, l3PromptRepo.dir)).exitCode, 2);
+      assert.equal((await runCLI(['review', 'record', '--verdict', 'approve', '--storage', 'bad'], null, l3PromptRepo.dir)).exitCode, 2);
+      assert.equal((await runCLI(['receipt', '--storage', 'bad'], null, l3PromptRepo.dir)).exitCode, 2);
+      assert.equal((await runCLI(['guard', 'verify', '--chain-only'], null, l3PromptRepo.dir)).success, true);
+      const unCli = await runCLI(['uninstall'], null, l3PromptRepo.dir);
+      assert.equal(unCli.success, true);
+      assert.match(formatCLIResult('uninstall', unCli), /Uninstalled Sealit/);
+    });
+  });
 });
