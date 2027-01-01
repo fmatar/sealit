@@ -1500,10 +1500,13 @@ describe('Ring 1: lib/receipt.mjs', () => {
           assert.match(git(dir, 'notes', '--ref=refs/notes/sealit', 'show', featSha).stdout, /STAGE_7_GATE_RECEIPT_SIGNED/);
           assert.equal(verifyGateReceipt({ headSha: featSha, branch: 'feat/notes', baseBranch: 'main', repoRoot: dir }).valid, true);
 
-          // Integrate into main via mergeKind
+          // Integrate into main via mergeKind (SPEC-BLK-02: exercise verifyMergeGuard during real --no-ff MERGE_HEAD!)
           git(dir, 'checkout', '-q', 'main');
           if (mergeKind === 'merge') {
-            git(dir, 'merge', '--no-ff', '-qm', 'Merge feat/notes', 'feat/notes');
+            git(dir, 'merge', '--no-ff', '--no-commit', 'feat/notes');
+            const activeMg = verifyMergeGuard({ targetBranch: 'main', sourceBranch: 'feat/notes', sourceSha: featSha, repoRoot: dir });
+            assert.equal(activeMg.allowed, true, `Active MERGE_HEAD notes merge blocked: ${activeMg.message}`);
+            git(dir, 'commit', '-qm', 'Merge feat/notes');
           } else if (mergeKind === 'squash') {
             git(dir, 'merge', '--squash', 'feat/notes');
             git(dir, 'commit', '-qm', 'Squash feat/notes');
@@ -1556,6 +1559,115 @@ describe('Ring 1: lib/receipt.mjs', () => {
             inTotoStatement.predicate = { ...inTotoStatement.predicate, diffCoveragePct: 0 };
             fs.writeFileSync(path.join(dir, '.agent/attestations/merge-receipt.json'), JSON.stringify(inTotoStatement, null, 2) + '\n', 'utf8');
             assert.equal(verifyGateReceipt({ headSha: mainTip, repoRoot: dir }).valid, false);
+          }
+
+          if (mergeKind === 'merge') {
+            // BLK-03b: Cross-branch hijacking (`feat/attacker` topping an unmerged sealed commit of `feat/victim` with 1-line README) MUST fail!
+            await runCLI(['begin', '--branch', 'feat/victim', '--base', 'main', '--checkout', '--title', 'victim'], null, dir, { isTTY: false });
+            fs.writeFileSync(path.join(dir, 'victim.mjs'), 'export const v = 1;\n', 'utf8');
+            git(dir, 'add', 'victim.mjs');
+            git(dir, 'commit', '-qm', 'feat: victim');
+            assert.equal((await runCLI(['gate', '--no-cache'], null, dir, { isTTY: false })).success, true);
+            assert.equal((await runCLI(['review', 'record', '--verdict', 'approve', '--reviewer', '@lead', '--commit'], null, dir, { isTTY: false })).success, true);
+            git(dir, 'checkout', '-q', '-b', 'feat/attacker', 'feat/victim');
+            fs.writeFileSync(path.join(dir, 'README.md'), '# hijacked\n', 'utf8');
+            git(dir, 'add', 'README.md');
+            git(dir, 'commit', '-qm', 'docs: hijack');
+            const hijackSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+            assert.equal((await runCLI(['guard', 'verify', '--sha', hijackSha, '--branch', 'feat/attacker'], null, dir, { isTTY: false })).success, false);
+
+            // SPEC-BLK-06(3): issueGateReceipt refuses Level < 3 without creating .agent/.receipt-key
+            const lvl1Repo = createTempGitRepo({ withDevelop: false });
+            cleanups.push(lvl1Repo.cleanup);
+            const savedKey = process.env.SEALIT_RECEIPT_KEY;
+            delete process.env.SEALIT_RECEIPT_KEY;
+            try {
+              fs.mkdirSync(path.join(lvl1Repo.dir, '.agent'), { recursive: true });
+              fs.writeFileSync(path.join(lvl1Repo.dir, '.agent/sealit-config.json'), JSON.stringify({ version: '0.1.0', level: 1, modules: [{ name: 'root', path: '.', commands: {}, thresholds: {} }] }), 'utf8');
+              git(lvl1Repo.dir, 'add', '-A');
+              git(lvl1Repo.dir, 'commit', '-qm', 'chore: lvl1');
+              await runCLI(['begin', '--branch', 'feat/l1', '--base', 'main', '--checkout', '--title', 'l1'], null, lvl1Repo.dir, { isTTY: false });
+              fs.writeFileSync(path.join(lvl1Repo.dir, 'x.js'), 'export const x = 1;\n', 'utf8');
+              git(lvl1Repo.dir, 'add', 'x.js');
+              git(lvl1Repo.dir, 'commit', '-qm', 'feat: x');
+              assert.equal((await runCLI(['gate', '--no-cache'], null, lvl1Repo.dir, { isTTY: false })).success, true);
+              const l1Rec = issueGateReceipt({ repoRoot: lvl1Repo.dir });
+              assert.equal(l1Rec.success, false);
+              assert.match(l1Rec.reason, /Level 3/i);
+              assert.equal(fs.existsSync(path.join(lvl1Repo.dir, '.agent/.receipt-key')), false);
+            } finally {
+              process.env.SEALIT_RECEIPT_KEY = savedKey;
+            }
+
+            // BLK-04a/b/c: Gitflow develop -> main --no-ff merge on top of notes-squashed develop verifies AND blocks post-release replay + stale-overwrite!
+            const gfNotes = createTempGitRepo({ withDevelop: true });
+            cleanups.push(gfNotes.cleanup);
+            fs.mkdirSync(path.join(gfNotes.dir, '.git/nohooks'), { recursive: true });
+            git(gfNotes.dir, 'config', 'core.hooksPath', '.git/nohooks');
+            fs.mkdirSync(path.join(gfNotes.dir, '.agent'), { recursive: true });
+            fs.writeFileSync(
+              path.join(gfNotes.dir, '.agent/sealit-config.json'),
+              JSON.stringify({
+                version: '0.1.0', level: 3, branching: 'gitflow', receipts: { storage: 'notes' },
+                archlens: { enabled: false, policyPath: '.archlens/policy.json' },
+                modules: [{ name: 'root', path: '.', commands: {}, thresholds: { diffCoverage: null, mutationScore: null } }],
+                exemptions: []
+              }, null, 2) + '\n',
+              'utf8'
+            );
+            git(gfNotes.dir, 'add', '-A');
+            git(gfNotes.dir, 'commit', '-qm', 'chore: gf notes baseline');
+            git(gfNotes.dir, 'branch', '-f', 'main', 'develop');
+            const b0 = git(gfNotes.dir, 'rev-parse', 'develop').stdout.trim();
+
+            // Cut stale branch feat/stale-clobber at b0 touching shared.mjs
+            await runCLI(['begin', '--branch', 'feat/stale-clobber', '--base', 'develop', '--checkout', '--title', 'clobber'], null, gfNotes.dir, { isTTY: false });
+            fs.writeFileSync(path.join(gfNotes.dir, 'shared.mjs'), 'export const v = "clobber";\n', 'utf8');
+            git(gfNotes.dir, 'add', 'shared.mjs');
+            git(gfNotes.dir, 'commit', '-qm', 'feat: stale clobber');
+            assert.equal((await runCLI(['gate', '--no-cache'], null, gfNotes.dir, { isTTY: false })).success, true);
+            assert.equal((await runCLI(['review', 'record', '--verdict', 'approve', '--reviewer', '@lead', '--commit'], null, gfNotes.dir, { isTTY: false })).success, true);
+
+            // Cut feat/g1 at b0 touching shared.mjs, squash-merge into develop, then --no-ff merge develop -> main!
+            git(gfNotes.dir, 'checkout', '-q', 'develop');
+            await runCLI(['begin', '--branch', 'feat/g1', '--base', 'develop', '--checkout', '--title', 'g1'], null, gfNotes.dir, { isTTY: false });
+            fs.writeFileSync(path.join(gfNotes.dir, 'shared.mjs'), 'export const v = "g1";\n', 'utf8');
+            git(gfNotes.dir, 'add', 'shared.mjs');
+            git(gfNotes.dir, 'commit', '-qm', 'feat: g1');
+            assert.equal((await runCLI(['gate', '--no-cache'], null, gfNotes.dir, { isTTY: false })).success, true);
+            assert.equal((await runCLI(['review', 'record', '--verdict', 'approve', '--reviewer', '@lead', '--commit'], null, gfNotes.dir, { isTTY: false })).success, true);
+
+            git(gfNotes.dir, 'checkout', '-q', 'develop');
+            git(gfNotes.dir, 'merge', '--squash', 'feat/g1');
+            git(gfNotes.dir, 'commit', '-qm', 'Squash feat/g1');
+            assert.equal(verifyGateReceipt({ headSha: git(gfNotes.dir, 'rev-parse', 'develop').stdout.trim(), repoRoot: gfNotes.dir }).valid, true);
+
+            // BLK-04b: Single-parent commit on top of develop overwriting shared.mjs using feat/stale-clobber's b0 note receipt MUST fail!
+            git(gfNotes.dir, 'checkout', '-q', '-b', 'tmp/clobber-dev', 'develop');
+            fs.writeFileSync(path.join(gfNotes.dir, 'shared.mjs'), 'export const v = "clobber";\n', 'utf8');
+            git(gfNotes.dir, 'add', 'shared.mjs');
+            git(gfNotes.dir, 'commit', '-qm', 'evil: overwrite g1 using b0 stale note');
+            const clobberSha = git(gfNotes.dir, 'rev-parse', 'HEAD').stdout.trim();
+            git(gfNotes.dir, 'branch', '-f', 'develop', clobberSha);
+            assert.equal(verifyGateReceipt({ headSha: clobberSha, repoRoot: gfNotes.dir }).valid, false, 'Stale note receipt must not step over and clobber notes-sealed base commit');
+            git(gfNotes.dir, 'branch', '-f', 'develop', `${clobberSha}~1`);
+
+            // BLK-04c: --no-ff release merge develop -> main on top of notes-squashed develop MUST verify!
+            git(gfNotes.dir, 'checkout', '-q', 'main');
+            git(gfNotes.dir, 'merge', '--no-ff', '-qm', 'Release develop to main', 'develop');
+            const gfMainTip = git(gfNotes.dir, 'rev-parse', 'main').stdout.trim();
+            const gfRelVer = verifyGateReceipt({ headSha: gfMainTip, repoRoot: gfNotes.dir });
+            assert.equal(gfRelVer.valid, true, `Gitflow release merge of notes-squashed develop failed: ${gfRelVer.reason}`);
+
+            // BLK-04a: Replaying feat/g1's note receipt on a new commit after main^2 merge MUST fail!
+            git(gfNotes.dir, 'checkout', '-q', '-b', 'feat/g1', 'main');
+            fs.writeFileSync(path.join(gfNotes.dir, 'tmp.mjs'), '1\n', 'utf8');
+            git(gfNotes.dir, 'add', 'tmp.mjs');
+            git(gfNotes.dir, 'commit', '-qm', 'tmp');
+            fs.rmSync(path.join(gfNotes.dir, 'tmp.mjs'));
+            git(gfNotes.dir, 'add', '-A');
+            git(gfNotes.dir, 'commit', '-qm', 'evil: replay g1 note after main^2 merge');
+            assert.equal(verifyGateReceipt({ headSha: git(gfNotes.dir, 'rev-parse', 'HEAD').stdout.trim(), repoRoot: gfNotes.dir }).valid, false);
           }
         } finally {
           delete process.env.SEALIT_RECEIPT_KEY;

@@ -4,12 +4,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   EMPTY_TREE_SHA,
+  assertNoSymlinkAncestors,
   computeContentTreeSha,
   fileExists,
   getCurrentGitBranch,
+  gitExec,
   gitOutput,
   hasDirtyNonGovernanceFiles,
   normalizeTicketId,
+  readBlobs,
+  readFileSafe,
+  resolveEffectiveDiffBase,
   resolveGitCommonRepoRoot,
   resolveRange,
   withFileLock,
@@ -148,14 +153,62 @@ function resolveGateCachePaths(repoRoot = '.') {
 
 export function isTrackedGateCache(repoRoot = '.') {
   const absRoot = path.resolve(repoRoot);
-  return Boolean((gitOutput(['ls-files', '--', '.agent/.cache'], absRoot) || '').trim());
+  const res = gitExec(['ls-files', '--', ':(icase).agent/.cache'], absRoot);
+  if (res.error || res.status !== 0) return false;
+  return Boolean(String(res.stdout || '').trim());
+}
+
+function parseConfigLevel(raw) {
+  if (raw === null || raw === undefined) return null;
+  try {
+    const p = JSON.parse(raw);
+    return Number.isInteger(p?.level) && p.level >= 0 && p.level <= 3 ? p.level : 3;
+  } catch {
+    return 3;
+  }
+}
+
+export function readEffectiveRepoLevel(repoRoot = '.', { targetSha = null, baseBranch = null } = {}) {
+  const absRoot = path.resolve(repoRoot);
+  const levels = [];
+  const wtRaw = readFileSafe(path.join(absRoot, '.agent/sealit-config.json')) ?? readFileSafe(path.join(absRoot, '.agent/sdlc-config.json'));
+  if (wtRaw !== null) levels.push(parseConfigLevel(wtRaw));
+  const effBase = resolveEffectiveDiffBase(baseBranch, absRoot);
+  const headCommit = (gitOutput(['rev-parse', '--verify', '-q', 'HEAD^{commit}'], absRoot) || '').trim();
+  const resolvedTarget = targetSha ? (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^{commit}`], absRoot) || '').trim() : '';
+  let baseTip = '';
+  for (const cand of [`origin/${effBase}`, effBase]) {
+    const sha = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${cand}^{commit}`], absRoot) || '').trim();
+    if (sha) { baseTip = sha; break; }
+  }
+  const mb = baseTip && (resolvedTarget || headCommit)
+    ? (gitOutput(['merge-base', '--end-of-options', baseTip, resolvedTarget || headCommit], absRoot) || '').trim()
+    : '';
+  const commits = [...new Set([headCommit, resolvedTarget, baseTip, mb].filter(Boolean))];
+  if (commits.length > 0) {
+    const specs = commits.flatMap((c) => [`${c}:.agent/sealit-config.json`, `${c}:.agent/sdlc-config.json`, `${c}:.github/workflows/sealit-check.yml`]);
+    const blobs = readBlobs(specs, absRoot);
+    for (const c of commits) {
+      const cRaw = blobs.get(`${c}:.agent/sealit-config.json`) ?? blobs.get(`${c}:.agent/sdlc-config.json`);
+      if (cRaw !== null && cRaw !== undefined) levels.push(parseConfigLevel(cRaw));
+    }
+    if (levels.length === 0 && (fileExists(path.join(absRoot, '.github/workflows/sealit-check.yml')) || commits.some((c) => blobs.get(`${c}:.github/workflows/sealit-check.yml`) !== null))) {
+      return 0;
+    }
+  } else if (levels.length === 0 && fileExists(path.join(absRoot, '.github/workflows/sealit-check.yml'))) {
+    return 0;
+  }
+  return levels.length > 0 ? Math.max(...levels) : 3;
 }
 
 export function readGateCache(repoRoot = '.', moduleName = 'root', treeHash = '') {
   if (!treeHash || isTrackedGateCache(repoRoot)) return null;
+  const commonRoot = resolveGitCommonRepoRoot(repoRoot);
   const { cachePath } = resolveGateCachePaths(repoRoot);
-  if (!fileExists(cachePath)) return null;
   try {
+    assertNoSymlinkAncestors(commonRoot, path.dirname(cachePath));
+    const st = fs.lstatSync(cachePath, { throwIfNoEntry: false });
+    if (!st || !st.isFile() || st.isSymbolicLink()) return null;
     const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
     return parsed?.entries?.[`${moduleName}:${treeHash}`] ?? null;
   } catch {

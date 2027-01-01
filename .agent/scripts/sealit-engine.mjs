@@ -712,13 +712,17 @@ export async function runCLI(customArgs = null, customConfigPath = null, repoRoo
         const p = parseFlags(subArgs, {});
         if (p.error) return failInvalid(result, p.error, p.exitCode);
         let stdinText = '';
+        let stdinError = null;
         if (readStdinFn || (customArgs === null && !process.stdin.isTTY)) {
-          try { stdinText = readStdinFn ? readStdinFn() : fs.readFileSync(0, 'utf8'); } catch {}
+          try { stdinText = readStdinFn ? readStdinFn() : fs.readFileSync(0, 'utf8'); } catch (err) { stdinError = err; }
         }
-        const g = verifyPreToolGuard(stdinText);
+        const g = verifyPreToolGuard(stdinText, { stdinError, repoRoot });
         result.guard = g;
         result.success = g.allowed;
-        if (!g.allowed) result.error = g.message;
+        if (!g.allowed) {
+          result.error = g.message;
+          result.exitCode = g.exitCode || 2;
+        }
         return result;
       }
       if (sub === 'receipt') {

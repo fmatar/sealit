@@ -9,7 +9,7 @@ import { PassThrough } from 'node:stream';
 import { createTempGitRepo, git, withoutReceiptEnv } from '../helpers/test-harness.mjs';
 import { importForkPullRequest, uninstallFramework, upgradeFramework } from '../../.agent/scripts/lib/adopt.mjs';
 import { listADRs, checkSpecDrift, decideADR } from '../../.agent/scripts/lib/drift.mjs';
-import { installFramework } from '../../.agent/scripts/lib/install.mjs';
+import { installFramework, runDoctor } from '../../.agent/scripts/lib/install.mjs';
 import { runCLI, formatCLIResult } from '../../.agent/scripts/sealit-engine.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -376,6 +376,32 @@ describe('Ring 2: lib/adopt.mjs — Fork PR Import (O7), Upgrade (U1), and Start
       assert.ok(up2.adr, 'Upgrading to Level 2 must draft an ADR');
       assert.equal(fs.existsSync(path.join(stepRepo.dir, '.git/hooks/pre-commit')), false, 'Level 2 must not block commits with pre-commit');
       assert.equal(fs.existsSync(path.join(stepRepo.dir, '.git/hooks/pre-push')), true, 'Level 2 installs pre-push drift guard');
+
+      // SPEC-BLK-06 & BLK-06b: upgrade --level proof seeds receipts.storage='notes', doctor --fix on Level 0 stays Level 0, and uninstall refuses symlinked .claude/skills outside repo
+      const up3 = await upgradeFramework({ targetDir: stepRepo.dir, sourceRoot: REPO_ROOT, level: 'proof', agents: ['claude'], hmac: true, yes: true });
+      assert.equal(up3.success, true);
+      assert.equal(up3.level, 3);
+      const up3Cfg = JSON.parse(fs.readFileSync(path.join(stepRepo.dir, '.agent/sealit-config.json'), 'utf8'));
+      assert.equal(up3Cfg.receipts?.storage, 'notes');
+
+      const l0FixRepo = createTempGitRepo({ withDevelop: false });
+      cleanups.push(l0FixRepo.cleanup);
+      await runCLI(['init', '--yes', '--level', 'check'], null, l0FixRepo.dir);
+      const docFixL0 = runDoctor({ repoRoot: l0FixRepo.dir, fix: true });
+      assert.equal(docFixL0.passed, true);
+      assert.equal(docFixL0.level, 0);
+      assert.equal(fs.existsSync(path.join(l0FixRepo.dir, '.agent/sealit-config.json')), false, 'doctor --fix on Level 0 must not scaffold partial Level 3 config');
+
+      const extSkillsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-ext-skills-'));
+      cleanups.push(() => fs.rmSync(extSkillsDir, { recursive: true, force: true }));
+      fs.mkdirSync(path.join(extSkillsDir, 'sealit'), { recursive: true });
+      fs.writeFileSync(path.join(extSkillsDir, 'sealit/SKILL.md'), 'external\n', 'utf8');
+      const symUnRepo = createTempGitRepo({ withDevelop: false });
+      cleanups.push(symUnRepo.cleanup);
+      fs.mkdirSync(path.join(symUnRepo.dir, '.claude'), { recursive: true });
+      fs.symlinkSync(extSkillsDir, path.join(symUnRepo.dir, '.claude/skills'));
+      uninstallFramework({ targetDir: symUnRepo.dir });
+      assert.equal(fs.existsSync(path.join(extSkillsDir, 'sealit/SKILL.md')), true, 'uninstallFramework must never delete through symlinked .claude/skills outside repo');
     });
   });
 });

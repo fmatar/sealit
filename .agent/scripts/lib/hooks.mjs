@@ -139,25 +139,53 @@ export function scaffoldArchlensPolicy(repoRoot = '.', { force = false } = {}) {
 
 const PROTECTED_TOOL_REL_RE = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$).+)?|\.agent\/(?:\.receipt-key|allowed_signers|\.sealit-session\.json|\.sdlc-session\.json))$/i;
 
-export function verifyPreToolGuard(stdinText = '') {
+function resolveExistingRealTarget(absTarget) {
+  let probe = absTarget;
+  const rest = [];
+  while (!fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) return absTarget;
+    rest.unshift(path.basename(probe));
+    probe = parent;
+  }
+  const rp = fs.realpathSync.native || fs.realpathSync;
+  return path.join(rp(probe), ...rest);
+}
+
+export function verifyPreToolGuard(stdinText = '', { stdinError = null, repoRoot = '.' } = {}) {
+  if (stdinError) {
+    return { allowed: false, exitCode: 2, message: 'Sealit agent guard blocked tool call: unreadable PreToolUse stdin.' };
+  }
   const raw = String(stdinText || '').trim();
   if (!raw) return { allowed: true };
   let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return { allowed: true };
+    return { allowed: false, exitCode: 2, message: 'Sealit agent guard blocked tool call: malformed PreToolUse JSON payload.' };
   }
   const toolInput = parsed?.tool_input || parsed?.input || {};
-  const rawPath = String(toolInput.file_path || toolInput.path || toolInput.target_file || '').trim();
-  if (!rawPath) return { allowed: true };
-  const norm = rawPath.replace(/\\/g, '/').replace(/^\.\//, '');
-  if (PROTECTED_TOOL_REL_RE.test(norm)) {
-    return {
-      allowed: false,
-      filePath: rawPath,
-      message: `Sealit agent guard blocked tool access to protected secret/governance file '${rawPath}'.`
-    };
+  const candidates = [toolInput.file_path, toolInput.path, toolInput.target_file, toolInput.notebook_path]
+    .filter((v) => typeof v === 'string' && v.trim())
+    .map((v) => v.trim());
+  if (candidates.length === 0) return { allowed: true };
+  const absRoot = path.resolve(repoRoot);
+  const rp = fs.realpathSync.native || fs.realpathSync;
+  const realRoot = fs.existsSync(absRoot) ? rp(absRoot) : absRoot;
+  for (const rawPath of candidates) {
+    const slashNorm = path.posix.normalize(rawPath.replace(/\\/g, '/')).replace(/^\/+|\/+$/g, '').replace(/^\.\//, '');
+    const absTarget = path.resolve(absRoot, rawPath);
+    const relToRepo = path.relative(absRoot, absTarget).replace(/\\/g, '/');
+    let realRel = '';
+    try { realRel = path.relative(realRoot, resolveExistingRealTarget(absTarget)).replace(/\\/g, '/'); } catch {}
+    if ([slashNorm, relToRepo, realRel].some((p) => p && PROTECTED_TOOL_REL_RE.test(p))) {
+      return {
+        allowed: false,
+        exitCode: 2,
+        filePath: rawPath,
+        message: `Sealit agent guard blocked tool access to protected secret/governance file '${rawPath}'.`
+      };
+    }
   }
   return { allowed: true };
 }
@@ -322,7 +350,13 @@ export function buildManagedHookBlock(sub) {
       'exec < "$_SEALIT_STDIN_FILE"',
       'if [ "$_sealit_rc" -ne 0 ]; then rm -f "$_SEALIT_STDIN_FILE"; exit "$_sealit_rc"; fi',
       'if [ "${SEALIT_NOTES_SYNCING:-0}" != "1" ] && [ -n "${1:-}" ] && git show-ref --verify --quiet refs/notes/sealit; then',
-      '  SEALIT_NOTES_SYNCING=1 git push --no-verify "$1" refs/notes/sealit:refs/notes/sealit </dev/null >/dev/null 2>&1 || true',
+      '  if ! SEALIT_NOTES_SYNCING=1 git push --no-verify "$1" refs/notes/sealit:refs/notes/sealit </dev/null >/dev/null 2>&1; then',
+      '    if git fetch --no-tags "$1" +refs/notes/sealit:refs/notes/sealit-remote </dev/null >/dev/null 2>&1; then',
+      '      git notes --ref=refs/notes/sealit merge -s cat_sort_uniq refs/notes/sealit-remote </dev/null >/dev/null 2>&1 || true',
+      '      git update-ref -d refs/notes/sealit-remote </dev/null >/dev/null 2>&1 || true',
+      '    fi',
+      '    SEALIT_NOTES_SYNCING=1 git push --no-verify "$1" refs/notes/sealit:refs/notes/sealit </dev/null >/dev/null 2>&1 || echo "Warning: Sealit failed to sync refs/notes/sealit to $1." >&2',
+      '  fi',
       'fi',
       end
     ].join('\n');

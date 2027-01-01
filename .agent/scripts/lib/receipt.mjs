@@ -15,7 +15,7 @@ import {
   usesPerRecordAuditStore, verifyAuditChain, verifyAuditChainContent, verifyCheckpointContinuity
 } from './ledger.mjs';
 import {
-  computeKernelDigest, computeTreeHash, readActiveSession, readGateCache,
+  computeKernelDigest, computeTreeHash, readActiveSession, readEffectiveRepoLevel, readGateCache,
   readSessionStore, writeActiveSession, writeGateCache
 } from './session.mjs';
 import {
@@ -32,7 +32,7 @@ export {
   appendAuditRecord, calculateRecordHash, checkpointAuditChain, computeKernelDigest,
   computeTreeHash, inspectReceiptKeyStatus, isSupportedReceiptVersion, loadReceiptKey,
   mergeAuditChainFiles, migrateAuditChainToRecords, readActiveSession, readCommitAuditState,
-  readGateCache, readSessionStore, reindexAuditChain, resolveSshSigningKey,
+  readEffectiveRepoLevel, readGateCache, readSessionStore, reindexAuditChain, resolveSshSigningKey,
   signReceiptPayload, signReceiptSsh, usesPerRecordAuditStore, verifyAuditChain,
   verifyAuditChainContent, verifyReceiptSignature, verifyReceiptSsh, writeActiveSession,
   writeGateCache
@@ -105,21 +105,21 @@ function splitChainParts(chainObj) {
   return { jsonl, filesMap };
 }
 
-export function verifyStagedMergeAuditChain({ indexTree, headRef = 'HEAD', p2Ref, receiptSig, repoRoot = '.' } = {}) {
+export function verifyStagedMergeAuditChain({ indexTree, headRef = 'HEAD', p2Ref, receiptSig, externalReceipt = false, repoRoot = '.' } = {}) {
   if (!indexTree || !p2Ref) return { valid: false, reason: 'Missing merge index tree or source commit.' };
   const indexChain = readCommitChain(indexTree, repoRoot);
-  if (!indexChain.present || !indexChain.valid) {
+  const headChain = readCommitChain(headRef, repoRoot);
+  const p2Chain = readCommitChain(p2Ref, repoRoot);
+  if (!indexChain.valid || (!indexChain.present && (headChain.present || p2Chain.present || (receiptSig && !externalReceipt)))) {
     return { valid: false, reason: `Staged audit store in merge index is missing or corrupted (${AUDIT_LEDGER_FILE} / ${AUDIT_RECORDS_DIR}).` };
   }
-  const headChain = readCommitChain(headRef, repoRoot);
   if (headChain.present && !extendsLedgerStrict(indexChain, headChain, { repoRoot, commitRef: indexTree })) {
     return { valid: false, reason: 'Staged merge index truncates or rewrites target branch audit history.' };
   }
-  const p2Chain = readCommitChain(p2Ref, repoRoot);
   if (p2Chain.present && !preservesLedgerRecords(indexChain, p2Chain, { repoRoot, commitRef: indexTree })) {
     return { valid: false, reason: 'Staged merge index omits audit records from merged branch.' };
   }
-  if (receiptSig && !hasReceiptSig(indexChain, receiptSig)) {
+  if (receiptSig && !externalReceipt && !hasReceiptSig(indexChain, receiptSig)) {
     return { valid: false, reason: 'Staged merge index does not contain the verified Stage 7 receipt.' };
   }
   return { valid: true };
@@ -194,7 +194,7 @@ function reconstructSealedTreeMaps(receipt, sqParent, repoRoot) {
   return { mbSha, mapMb, mapSealed };
 }
 
-function resolveSingleParentSquashBase(receipt, targetSha, repoRoot, { externalReceipt = false } = {}) {
+function resolveSingleParentSquashBase(receipt, targetSha, repoRoot, { externalReceipt = false, extRecords = [] } = {}) {
   const sigVal = receipt?.signature?.value;
   if (!receipt?.treeSha || !sigVal || !targetSha) return null;
   const targetChain = readCommitChain(targetSha, repoRoot);
@@ -213,6 +213,26 @@ function resolveSingleParentSquashBase(receipt, targetSha, repoRoot, { externalR
   const hasReachableHead = Boolean(
     receipt.headSha && (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${receipt.headSha}^{commit}`], repoRoot) || '').trim()
   );
+  const hasOwnForeignReceipt = (sha, priorChain, priorSha) => {
+    const ch = readCommitChain(sha, repoRoot);
+    if (
+      (ch.records || []).some(
+        (r) =>
+          (r.event === 'STAGE_7_GATE_RECEIPT_SIGNED' || r.event === 'GATE_RECEIPT_ISSUED') &&
+          r.metadata?.signature?.value &&
+          r.metadata.signature.value !== sigVal &&
+          (!priorChain || !hasReceiptSig(priorChain, r.metadata.signature.value, { repoRoot, commitRef: priorSha }))
+      )
+    ) {
+      return true;
+    }
+    const shaTree = computeContentTreeSha(sha, repoRoot);
+    return (extRecords || []).some((r) => {
+      const rSig = r?.metadata?.signature?.value;
+      if (!rSig || rSig === sigVal) return false;
+      return r._noteObjectSha === sha || r.metadata?.headSha === sha || (Boolean(shaTree) && r.metadata?.treeSha === shaTree);
+    });
+  };
 
   const intermediateMaps = [];
   let curStep = sqCommit;
@@ -224,15 +244,7 @@ function resolveSingleParentSquashBase(receipt, targetSha, repoRoot, { externalR
     if (hasReceiptSig(candChain, sigVal, { repoRoot, commitRef: candParent })) return null;
 
     if (hop > 0) {
-      const interChain = readCommitChain(curStep, repoRoot);
-      const foreignReceipt = (interChain.records || []).some(
-        (r) =>
-          (r.event === 'STAGE_7_GATE_RECEIPT_SIGNED' || r.event === 'GATE_RECEIPT_ISSUED') &&
-          r.metadata?.signature?.value &&
-          r.metadata.signature.value !== sigVal &&
-          !hasReceiptSig(candChain, r.metadata.signature.value, { repoRoot, commitRef: candParent })
-      );
-      if (foreignReceipt) return null;
+      if (hasOwnForeignReceipt(curStep, candChain, candParent)) return null;
       const interMap = readTreeBlobMap(curStep, repoRoot);
       if (!interMap) return null;
       intermediateMaps.push(interMap);
@@ -245,7 +257,15 @@ function resolveSingleParentSquashBase(receipt, targetSha, repoRoot, { externalR
       const mapCand = readTreeBlobMap(candParent, repoRoot);
       const reconstructed = mapCand ? reconstructSealedTreeMaps(receipt, candParent, repoRoot) : null;
       if (reconstructed) {
-        const cleanIntermediates = intermediateMaps.every((im) => {
+        let candEligible = candParent === reconstructed.mbSha;
+        if (!candEligible) {
+          const candP2 = Boolean((gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${candParent}^2`], repoRoot) || '').trim());
+          candEligible =
+            candP2 ||
+            hasOwnForeignReceipt(candParent, readCommitChain(reconstructed.mbSha, repoRoot), reconstructed.mbSha) ||
+            isDocsOnlyDiff(readChangeSet({ baseSha: reconstructed.mbSha, headSha: candParent, source: 'commit', repoRoot }));
+        }
+        const cleanIntermediates = candEligible && intermediateMaps.every((im) => {
           for (const [p, meta] of im.entries()) {
             if (meta !== mapCand.get(p) && reconstructed.mapSealed.get(p) === reconstructed.mapMb.get(p)) return false;
           }
@@ -266,18 +286,18 @@ function resolveSingleParentSquashBase(receipt, targetSha, repoRoot, { externalR
   return null;
 }
 
-function verifySingleParentCleanSquash(receipt, targetSha, repoRoot) {
-  return Boolean(resolveSingleParentSquashBase(receipt, targetSha, repoRoot));
+function verifySingleParentCleanSquash(receipt, targetSha, repoRoot, opts = {}) {
+  return Boolean(resolveSingleParentSquashBase(receipt, targetSha, repoRoot, opts));
 }
 
-function verifySquashedProtectedParent(receipt, p1, p2, repoRoot) {
+function verifySquashedProtectedParent(receipt, p1, p2, repoRoot, opts = {}) {
   const sigVal = receipt?.signature?.value;
   if (!sigVal || !isProtectedBranchHistory(p2, repoRoot)) return false;
   if (hasReceiptSig(readCommitChain(p1, repoRoot), sigVal, { repoRoot, commitRef: p1 })) return false;
-  return verifySingleParentCleanSquash(receipt, p2, repoRoot);
+  return verifySingleParentCleanSquash(receipt, p2, repoRoot, opts);
 }
 
-function verifyTwoParentCleanMerge(receipt, targetSha, repoRoot, depth = 0) {
+function verifyTwoParentCleanMerge(receipt, targetSha, repoRoot, depth = 0, opts = {}) {
   const receiptHeadSha = receipt?.headSha;
   const p1 = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^1`], repoRoot) || '').trim();
   const p2 = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^2`], repoRoot) || '').trim();
@@ -289,8 +309,8 @@ function verifyTwoParentCleanMerge(receipt, targetSha, repoRoot, depth = 0) {
   const p2Matches =
     receiptHeadSha === p2 ||
     isAuditOnlyCommitRange(receiptHeadSha, p2, repoRoot) ||
-    (depth === 0 && !p2MultiParent && verifySquashedProtectedParent(receipt, p1, p2, repoRoot)) ||
-    (depth < 1 && p2MultiParent && verifyTwoParentCleanMerge(receipt, p2, repoRoot, depth + 1));
+    (depth === 0 && !p2MultiParent && verifySquashedProtectedParent(receipt, p1, p2, repoRoot, opts)) ||
+    (depth < 1 && p2MultiParent && verifyTwoParentCleanMerge(receipt, p2, repoRoot, depth + 1, opts));
   if (!p2Matches) return false;
 
   const mb = (gitOutput(['merge-base', '--end-of-options', p1, p2], repoRoot) || '').trim();
@@ -366,6 +386,10 @@ export function issueGateReceipt({ repoRoot = '.', docsOnly = false, reviewerOve
 
   const effectiveMode = isDocsDiff ? (lastGate.mode || 'docs-only') : 'code';
   const { config } = loadEffectivePolicy({ repoRoot, baseSha: range.baseSha, headSha, changedPaths: cs.paths });
+  const effLevel = Number.isInteger(config?.level) ? config.level : 3;
+  if (effLevel < 3) {
+    return { success: false, reason: `Refusing to issue gate receipt at Level ${effLevel}: merge receipts require Level 3 (proof).` };
+  }
   const mods = config?.modules || [];
 
   if (effectiveMode === 'code') {
@@ -650,11 +674,14 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
     if (r._attestationSubjectSha && r._attestationSubjectSha !== targetSha && r._attestationSubjectSha !== m?.headSha) return true;
     for (const anc of [...new Set([trust.trustAnchorCommit, baseCommit].filter(Boolean))]) {
       if (isCommitAncestor(r._noteObjectSha, anc) || isCommitAncestor(m?.headSha, anc)) return true;
-      let cur = anc;
-      for (let i = 0; i < 32 && cur && cur !== m?.baseSha; i++) {
-        if (m?.treeSha && computeContentTreeSha(cur, absRoot) === m.treeSha) return true;
-        if (resolveSingleParentSquashBase(m, cur, absRoot, { externalReceipt: true })) return true;
-        cur = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${cur}^1`], absRoot) || '').trim();
+      const rangeArg = m?.baseSha && m.baseSha !== EMPTY_TREE_SHA && isCommitAncestor(m.baseSha, anc) ? `${m.baseSha}..${anc}` : anc;
+      const revRaw = (gitOutput(['rev-list', '--max-count=257', '--end-of-options', rangeArg], absRoot) || '').trim();
+      const ancCommits = revRaw ? revRaw.split(/\r?\n/).filter(Boolean) : [];
+      if (ancCommits.length > 256) return true;
+      for (const c of ancCommits) {
+        if (c === m?.baseSha) continue;
+        if (m?.treeSha && computeContentTreeSha(c, absRoot) === m.treeSha) return true;
+        if (resolveSingleParentSquashBase(m, c, absRoot, { externalReceipt: true, extRecords: ext.records })) return true;
       }
     }
     return false;
@@ -694,13 +721,13 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
           }
         }
         if (!isMultiParent && !effectiveBranch) {
-          const sqBase = resolveSingleParentSquashBase(m, targetSha, absRoot, { externalReceipt: isExt });
+          const sqBase = resolveSingleParentSquashBase(m, targetSha, absRoot, { externalReceipt: isExt, extRecords: ext.records });
           if (sqBase) {
             matchedSquashBase = sqBase;
             return true;
           }
         }
-        if (!effectiveBranch && verifyTwoParentCleanMerge(m, targetSha, absRoot)) return true;
+        if (!effectiveBranch && verifyTwoParentCleanMerge(m, targetSha, absRoot, 0, { externalReceipt: isExt, extRecords: ext.records })) return true;
         return false;
       });
 
@@ -752,5 +779,5 @@ export function verifyGateReceipt({ headSha = null, branch = null, baseBranch = 
     });
     if (!adrVer.valid) return { valid: false, targetSha, branch, reason: adrVer.reason };
   }
-  return { valid: true, targetSha, receipt: matched.metadata, chainHash: matched.currentHash, chainHead: activeChain.chainHead };
+  return { valid: true, external: Boolean(matched._fromExternal), targetSha, receipt: matched.metadata, chainHash: matched.currentHash, chainHead: activeChain.chainHead };
 }

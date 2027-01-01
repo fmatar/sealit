@@ -12,7 +12,10 @@ import {
   isAuditArtifactPath,
   isDocsOnlyDiff,
   normalizeTicketId,
+  readBlobs,
   readChangeSet,
+  readConfiguredBranching,
+  readFileSafe,
   resolveDefaultBaseBranch,
   resolveEffectiveDiffBase,
   resolveGitCommonRepoRoot,
@@ -24,6 +27,7 @@ import {
   issueGateReceipt,
   readActiveSession,
   readCommitAuditState,
+  readEffectiveRepoLevel,
   readSessionStore,
   verifyAuditChain,
   verifyGateReceipt,
@@ -56,16 +60,6 @@ export {
   uninstallHooks,
   verifyPreToolGuard
 };
-
-function readEffectiveRepoLevel(repoRoot = '.') {
-  try {
-    const loaded = loadConfig(repoRoot);
-    if (!loaded.exists) return fileExists(path.resolve(repoRoot, '.github/workflows/sealit-check.yml')) ? 0 : 3;
-    return Number.isInteger(loaded.config?.level) ? loaded.config.level : 3;
-  } catch {
-    return 3;
-  }
-}
 
 export const PROTECTED_BRANCHES = Object.freeze(['main', 'master', 'develop']);
 const isProtectedBranch = (name) => PROTECTED_BRANCHES.includes(String(name || '').trim().toLowerCase());
@@ -429,6 +423,11 @@ export function verifyDocsOnlyBypass({ headSha = null, branch = null, baseBranch
   }
   if (!targetSha) return { valid: false, reason: 'Cannot resolve commit for docs-only check.' };
 
+  const targetCommitChain = readCommitAuditState(targetSha, absRoot);
+  if (targetCommitChain.present && !targetCommitChain.valid) {
+    return { valid: false, reason: `Audit hash chain in ${targetSha} corrupted: ${targetCommitChain.error}` };
+  }
+
   const effBase = resolveEffectiveDiffBase(baseBranch, absRoot);
   let baseTip = '';
   for (const cand of [`origin/${effBase}`, effBase]) {
@@ -438,20 +437,24 @@ export function verifyDocsOnlyBypass({ headSha = null, branch = null, baseBranch
   const isMulti = Boolean((gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${targetSha}^2`], absRoot) || '').trim());
   const parentSha = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', isMulti ? `${targetSha}^1` : `${targetSha}~1`], absRoot) || '').trim();
   let anchorSha = '';
-  if (baseTip && baseTip !== targetSha) {
+  let isOnTargetBranch = !baseTip || baseTip === targetSha;
+  if (!isOnTargetBranch) {
     const mb = (gitOutput(['merge-base', '--end-of-options', baseTip, targetSha], absRoot) || '').trim();
     if (!mb) return { valid: false, reason: 'Orphan commit cannot bypass receipt verification.' };
-    anchorSha = mb === targetSha ? parentSha : mb;
+    if (mb === targetSha) { anchorSha = parentSha; isOnTargetBranch = true; }
+    else anchorSha = mb;
   } else {
     anchorSha = parentSha;
   }
   if (!anchorSha) return { valid: false, reason: 'Cannot resolve base commit for docs-only check.' };
 
-  const checkDocsRange = (fromSha) => {
-    const cs = readChangeSet({ baseSha: fromSha, headSha: targetSha, source: 'commit', repoRoot: absRoot });
+  const checkDocsRange = (fromSha, toSha = targetSha) => {
+    const cs = readChangeSet({ baseSha: fromSha, headSha: toSha, source: 'commit', repoRoot: absRoot });
     if (cs.entries.length === 0 || !isDocsOnlyDiff(cs)) return null;
-    const policy = loadEffectivePolicy({ repoRoot: absRoot, baseSha: anchorSha, headSha: targetSha, changedPaths: cs.paths });
-    if (policy.config?.receipts?.requireForDocsOnly === true) return null;
+    for (const polBase of [...new Set([anchorSha, baseTip].filter(Boolean))]) {
+      const policy = loadEffectivePolicy({ repoRoot: absRoot, baseSha: polBase, headSha: toSha, changedPaths: cs.paths });
+      if (policy.config?.receipts?.requireForDocsOnly === true) return null;
+    }
     const secrets = scanDiffSecrets(absRoot, { baseBranch: effBase, changeSet: cs, runNpmAudit: false });
     if (!secrets.passed) return null;
     const drift = checkSpecDrift({ baseBranch: effBase, changeSet: cs, repoRoot: absRoot });
@@ -459,8 +462,23 @@ export function verifyDocsOnlyBypass({ headSha = null, branch = null, baseBranch
     return { valid: true, docsOnlyBypass: true, targetSha, baseSha: fromSha, mode: 'docs-only' };
   };
 
+  const isTrustedOnBaseAncestor = (startSha) => {
+    let curBase = startSha;
+    for (let i = 0; i < 32 && curBase; i++) {
+      if (verifyGateReceipt({ headSha: curBase, repoRoot: absRoot }).valid) return true;
+      const p1 = (gitOutput(['rev-parse', '--verify', '-q', '--end-of-options', `${curBase}^1`], absRoot) || '').trim();
+      if (!p1) return readCommitAuditState(curBase, absRoot).gateReceiptsCount === 0;
+      const p1Blobs = readBlobs([`${p1}:.agent/sealit-config.json`, `${p1}:.agent/sdlc-config.json`], absRoot);
+      const p1HadCfg = p1Blobs.get(`${p1}:.agent/sealit-config.json`) !== null || p1Blobs.get(`${p1}:.agent/sdlc-config.json`) !== null;
+      if (!p1HadCfg && readCommitAuditState(curBase, absRoot).gateReceiptsCount === 0) return true;
+      if (!checkDocsRange(p1, curBase)) return false;
+      curBase = p1;
+    }
+    return false;
+  };
+
   const direct = checkDocsRange(anchorSha);
-  if (direct) return direct;
+  if (direct && (!isOnTargetBranch || isTrustedOnBaseAncestor(anchorSha))) return direct;
 
   let cur = targetSha;
   for (let step = 0; step < 8; step++) {
@@ -470,14 +488,14 @@ export function verifyDocsOnlyBypass({ headSha = null, branch = null, baseBranch
     if (anc.error || anc.status !== 0) break;
     const subDocs = checkDocsRange(prev);
     if (!subDocs) break;
-    if (verifyGateReceipt({ headSha: prev, baseBranch: effBase, repoRoot: absRoot }).valid) return subDocs;
+    if (verifyGateReceipt({ headSha: prev, branch, baseBranch: effBase, repoRoot: absRoot }).valid) return subDocs;
     cur = prev;
   }
   return { valid: false, reason: 'Diff is not eligible for docs-only receipt bypass.' };
 }
 
 export function verifyGuardTarget({ headSha = null, branch = null, baseBranch = null, repoRoot = '.' } = {}) {
-  const level = readEffectiveRepoLevel(repoRoot);
+  const level = readEffectiveRepoLevel(repoRoot, { targetSha: headSha, baseBranch });
   if (level < 3) return { valid: true, level, skippedReceipt: true };
   const ver = verifyGateReceipt({ headSha, branch, baseBranch, repoRoot });
   if (ver.valid) return ver;
@@ -487,16 +505,16 @@ export function verifyGuardTarget({ headSha = null, branch = null, baseBranch = 
 
 export function verifyMergeGuard({ targetBranch = null, sourceBranch = null, sourceSha = null, repoRoot = '.' } = {}) {
   const currentTarget = targetBranch || getCurrentGitBranch(repoRoot) || 'main';
-  const level = readEffectiveRepoLevel(repoRoot);
+  const { sourceSha: resolvedSha, sourceBranch: resolvedBranch } = resolveMergeSourceState(repoRoot, sourceSha, sourceBranch);
+  const level = readEffectiveRepoLevel(repoRoot, { targetSha: resolvedSha, baseBranch: currentTarget });
   if (level < 3 || !isProtectedBranch(currentTarget)) {
     return { allowed: true, level, targetBranch: currentTarget, message: `Merge into '${currentTarget}' permitted.` };
   }
 
-  const { sourceSha: resolvedSha, sourceBranch: resolvedBranch } = resolveMergeSourceState(repoRoot, sourceSha, sourceBranch);
   const targetLower = String(currentTarget).toLowerCase();
   const normSourceBranch = resolvedBranch ? String(resolvedBranch).replace(/^refs\/(?:heads|remotes\/origin)\//, '').replace(/^origin\//, '') : null;
 
-  if ((targetLower === 'main' || targetLower === 'master') && hasDevelopBranch(repoRoot)) {
+  if ((targetLower === 'main' || targetLower === 'master') && hasDevelopBranch(repoRoot, 'HEAD')) {
     if (normSourceBranch && normSourceBranch !== 'develop') {
       return {
         allowed: false,
@@ -572,6 +590,7 @@ export function verifyMergeGuard({ targetBranch = null, sourceBranch = null, sou
       headRef: 'HEAD',
       p2Ref: resolvedSha,
       receiptSig: receiptCheck.valid ? receiptCheck.receipt?.signature?.value : null,
+      externalReceipt: Boolean(receiptCheck.external),
       repoRoot
     });
     if (!stagedAudit.valid) {
@@ -630,7 +649,7 @@ function evaluatePushCommitRange({ destBranch, sessionBranch = null, localSha, r
 }
 
 export function verifyPushGuard({ remoteBranch = null, stdinText = '', stdinError = null, stdinProvided = false, repoRoot = '.' } = {}) {
-  const level = readEffectiveRepoLevel(repoRoot);
+  const level = readEffectiveRepoLevel(repoRoot, { baseBranch: remoteBranch });
   if (level <= 1) {
     return { allowed: true, layer: 'PASSED', level, branch: remoteBranch || getCurrentGitBranch(repoRoot) || null };
   }

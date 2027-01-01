@@ -207,4 +207,62 @@ describe('Ring 2: lib/hooks.mjs — Marker-Delimited Hook Chaining & Husky/Lefth
     assert.equal(bareRes.installed.length, 4);
     assert.equal(fs.existsSync(path.join(bareDir, 'hooks/pre-push')), true);
   });
+
+  it('v0.4.0 (SPEC-BLK-05): pre-push hook automatically fetches and merges concurrent refs/notes/sealit updates via cat_sort_uniq without dropping notes', () => {
+    const { dir: seedDir, cleanup } = createTempGitRepo({ withDevelop: false });
+    cleanups.push(cleanup);
+    fs.mkdirSync(path.join(seedDir, '.agent/scripts/lib'), { recursive: true });
+    // Copy engine into repo so standalone pre-push hook executes real guard + notes sync
+    const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
+    fs.cpSync(path.join(repoRoot, '.agent/scripts'), path.join(seedDir, '.agent/scripts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(seedDir, '.agent/sealit-config.json'),
+      JSON.stringify({ version: '0.1.0', level: 1, branching: 'trunk', modules: [{ name: 'root', path: '.', commands: {}, thresholds: {} }] }) + '\n',
+      'utf8'
+    );
+    git(seedDir, 'add', '-A');
+    git(seedDir, 'commit', '-qm', 'chore: seed');
+
+    const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-notes-remote-'));
+    const cloneA = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-notes-a-'));
+    const cloneB = fs.mkdtempSync(path.join(os.tmpdir(), 'sealit-notes-b-'));
+    fs.rmSync(cloneA, { recursive: true, force: true });
+    fs.rmSync(cloneB, { recursive: true, force: true });
+    cleanups.push(() => fs.rmSync(remoteDir, { recursive: true, force: true }));
+    cleanups.push(() => fs.rmSync(cloneA, { recursive: true, force: true }));
+    cleanups.push(() => fs.rmSync(cloneB, { recursive: true, force: true }));
+
+    assert.equal(git(seedDir, 'clone', '--bare', '-q', seedDir, remoteDir).status, 0);
+    assert.equal(git(seedDir, 'clone', '-q', remoteDir, cloneA).status, 0);
+    assert.equal(git(seedDir, 'clone', '-q', remoteDir, cloneB).status, 0);
+    for (const c of [cloneA, cloneB]) {
+      git(c, 'config', 'user.email', 'dev@test.local');
+      git(c, 'config', 'user.name', 'Dev');
+      installHooks({ repoRoot: c, onlyHooks: ['pre-push'] });
+    }
+
+    // Clone A creates branch feat/a, writes a note to refs/notes/sealit, and pushes (pre-push syncs note A!)
+    git(cloneA, 'checkout', '-q', '-b', 'feat/a');
+    fs.writeFileSync(path.join(cloneA, 'a.txt'), 'a\n', 'utf8');
+    git(cloneA, 'add', 'a.txt');
+    git(cloneA, 'commit', '-qm', 'feat: a');
+    const shaA = git(cloneA, 'rev-parse', 'HEAD').stdout.trim();
+    git(cloneA, 'notes', '--ref=refs/notes/sealit', 'add', '-m', '{"note":"A"}', shaA);
+    assert.equal(git(cloneA, 'push', '-q', 'origin', 'feat/a').status, 0);
+
+    // Clone B (without fetching notes first!) creates branch feat/b, writes a note to refs/notes/sealit, and pushes!
+    git(cloneB, 'checkout', '-q', '-b', 'feat/b');
+    fs.writeFileSync(path.join(cloneB, 'b.txt'), 'b\n', 'utf8');
+    git(cloneB, 'add', 'b.txt');
+    git(cloneB, 'commit', '-qm', 'feat: b');
+    const shaB = git(cloneB, 'rev-parse', 'HEAD').stdout.trim();
+    git(cloneB, 'notes', '--ref=refs/notes/sealit', 'add', '-m', '{"note":"B"}', shaB);
+    const pushB = git(cloneB, 'push', '-q', 'origin', 'feat/b');
+    assert.equal(pushB.status, 0, pushB.stderr);
+
+    // Remote origin MUST now hold BOTH note A (on shaA) AND note B (on shaB)!
+    const remoteNotesList = git(remoteDir, 'notes', '--ref=refs/notes/sealit', 'list').stdout;
+    assert.ok(remoteNotesList.includes(shaA), `Expected remote notes to preserve Clone A note (${shaA}), got:\n${remoteNotesList}`);
+    assert.ok(remoteNotesList.includes(shaB), `Expected remote notes to include Clone B note (${shaB}), got:\n${remoteNotesList}`);
+  });
 });

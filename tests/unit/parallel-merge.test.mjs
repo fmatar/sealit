@@ -630,6 +630,33 @@ describe('Parallel Worktree & Server-Merge Scenarios (Legacy AUDIT_CHAIN.jsonl B
                 gitOk(dir, 'cherry-pick', mainTip);
                 const evilVer = verifyGateReceipt({ headSha: gitOk(dir, 'rev-parse', 'main'), repoRoot: dir });
                 assert.equal(evilVer.valid, false, 'Evil modified rebase commit must fail receipt verification');
+
+                // SPEC-BLK-03: 2-commit multi-file rebase (Commit 1 touches a.mjs, Commit 2 touches b.mjs) where Commit 1 (hop=0!) injects evil2.mjs MUST ALSO fail closed!
+                gitOk(dir, 'reset', '-q', '--hard', m0);
+                await runCLI(['begin', '--branch', 'feat/multi-file', '--base', 'main', '--checkout', '--title', 'multi'], null, dir, { isTTY: false });
+                fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+                fs.writeFileSync(path.join(dir, 'src/a.mjs'), 'export const a = 1;\n', 'utf8');
+                gitOk(dir, 'add', 'src/a.mjs');
+                gitOk(dir, 'commit', '-qm', 'feat: commit 1 a.mjs');
+                fs.writeFileSync(path.join(dir, 'src/b.mjs'), 'export const b = 2;\n', 'utf8');
+                gitOk(dir, 'add', 'src/b.mjs');
+                gitOk(dir, 'commit', '-qm', 'feat: commit 2 b.mjs');
+                assert.equal((await runCLI(['gate', '--no-cache'], null, dir, { isTTY: false })).success, true);
+                const mfSealed = await runCLI(['review', 'record', '--verdict', 'approve', '--reviewer', '@lead', '--commit'], null, dir, { isTTY: false });
+                assert.equal(mfSealed.success, true);
+                const mfRecTip = gitOk(dir, 'rev-parse', 'HEAD');
+                const mfC2 = gitOk(dir, 'rev-parse', 'HEAD~1');
+                const mfC1 = gitOk(dir, 'rev-parse', 'HEAD~2');
+
+                // Evil rebase onto main: tamper Commit 1 to inject src/evil2.mjs, then cherry-pick Commit 2 and the receipt commit!
+                gitOk(dir, 'checkout', '-q', 'main');
+                gitOk(dir, 'cherry-pick', mfC1);
+                fs.writeFileSync(path.join(dir, 'src/evil2.mjs'), 'export const pwn2 = true;\n', 'utf8');
+                gitOk(dir, 'add', 'src/evil2.mjs');
+                gitOk(dir, 'commit', '--amend', '-qm', 'feat: commit 1 + evil2');
+                gitOk(dir, 'cherry-pick', mfC2);
+                gitOk(dir, 'cherry-pick', mfRecTip);
+                assert.equal(verifyGateReceipt({ headSha: gitOk(dir, 'rev-parse', 'main'), repoRoot: dir }).valid, false, 'Evil injection in Commit 1 of multi-file rebase must fail verification');
               }
             } finally {
               delete process.env.SEALIT_RECEIPT_KEY;

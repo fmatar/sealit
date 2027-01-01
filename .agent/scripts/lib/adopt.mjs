@@ -253,6 +253,7 @@ export function uninstallFramework({ targetDir = '.' } = {}) {
   }
 
   const claudeSettings = path.join(absTarget, '.claude/settings.json');
+  try { assertNoSymlinkAncestors(absTarget, path.dirname(claudeSettings)); } catch {}
   if (fileExists(claudeSettings) && !fs.lstatSync(claudeSettings).isSymbolicLink()) {
     try {
       const parsed = JSON.parse(readFileSafe(claudeSettings) || '{}');
@@ -289,13 +290,16 @@ export function uninstallFramework({ targetDir = '.' } = {}) {
 
   for (const baseRel of ['.claude/skills', '.cursor/skills', '.codex/skills']) {
     const baseAbs = path.join(absTarget, baseRel);
-    if (!fileExists(baseAbs)) continue;
+    try { assertNoSymlinkAncestors(absTarget, path.dirname(baseAbs)); } catch { continue; }
+    const baseSt = fs.lstatSync(baseAbs, { throwIfNoEntry: false });
+    if (!baseSt || baseSt.isSymbolicLink()) continue;
     for (const sk of [...CANONICAL_SKILLS, ...RETIRED_SKILLS]) {
       const skAbs = path.join(baseAbs, sk);
-      if (fileExists(skAbs)) {
-        fs.rmSync(skAbs, { recursive: true, force: true });
-        removed.push(`${baseRel}/${sk}`);
-      }
+      const skSt = fs.lstatSync(skAbs, { throwIfNoEntry: false });
+      if (!skSt) continue;
+      if (skSt.isSymbolicLink()) fs.unlinkSync(skAbs);
+      else fs.rmSync(skAbs, { recursive: true, force: true });
+      removed.push(`${baseRel}/${sk}`);
     }
   }
 
@@ -307,6 +311,7 @@ export function uninstallFramework({ targetDir = '.' } = {}) {
     '.agent'
   ]) {
     const absPath = path.join(absTarget, rel);
+    try { assertNoSymlinkAncestors(absTarget, path.dirname(absPath)); } catch { continue; }
     const st = fs.lstatSync(absPath, { throwIfNoEntry: false });
     if (!st) continue;
     if (st.isSymbolicLink()) fs.unlinkSync(absPath);

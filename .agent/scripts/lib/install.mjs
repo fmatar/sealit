@@ -225,7 +225,11 @@ export function runDoctor({ repoRoot = '.', fix = false, gitVersionRaw = null } 
   const cfgPath = path.join(absRoot, '.agent/sealit-config.json');
   const legacyCfgPath = path.join(absRoot, '.agent/sdlc-config.json');
   const checkOnlyWfPath = path.join(absRoot, '.github/workflows/sealit-check.yml');
-  if (!fix && !fileExists(cfgPath) && !fileExists(legacyCfgPath) && fileExists(checkOnlyWfPath)) {
+  if (!fileExists(cfgPath) && !fileExists(legacyCfgPath) && fileExists(checkOnlyWfPath)) {
+    if (fix) {
+      assertNoSymlinkAncestors(absRoot, path.dirname(checkOnlyWfPath));
+      writeFileAtomic(checkOnlyWfPath, buildCheckOnlyWorkflow({ repoRoot: absRoot }));
+    }
     return {
       passed: nodeOk && gitOk,
       level: 0,
@@ -623,8 +627,8 @@ export async function installFramework({
   }
   if (!cfgExists || force) {
     const genOpts = {
-      level: resolvedLevel < 3 || explicitLevelPassed ? resolvedLevel : null,
-      receipts: resolvedLevel === 3 && explicitLevelPassed ? { requireForDocsOnly: false, storage: 'notes' } : null
+      level: resolvedLevel < 3 || explicitLevelPassed || promptLevel ? resolvedLevel : null,
+      receipts: resolvedLevel === 3 && (explicitLevelPassed || promptLevel) ? { requireForDocsOnly: false, storage: 'notes' } : null
     };
     writeFileAtomic(cfgPath, JSON.stringify(generateConfig(absTarget, genOpts), null, 2) + '\n');
   } else if (!cfgCheck.valid) {
@@ -637,10 +641,16 @@ export async function installFramework({
     }
     if (explicitLevelPassed && fileExists(cfgPath) && !fs.lstatSync(cfgPath).isSymbolicLink()) {
       const curCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      let cfgDirty = false;
       if (curCfg.level !== resolvedLevel) {
         curCfg.level = resolvedLevel;
-        writeFileAtomic(cfgPath, JSON.stringify(curCfg, null, 2) + '\n');
+        cfgDirty = true;
       }
+      if (resolvedLevel === 3 && preExistingLevel < 3 && !curCfg.receipts) {
+        curCfg.receipts = { requireForDocsOnly: false, storage: 'notes' };
+        cfgDirty = true;
+      }
+      if (cfgDirty) writeFileAtomic(cfgPath, JSON.stringify(curCfg, null, 2) + '\n');
     }
   }
   upsertGitignore(absTarget, { warnings });

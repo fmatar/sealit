@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   EMPTY_TREE_SHA,
   fileExists,
+  hasBranch,
   readBlobs,
   readChangeSet,
   readFileSafe,
@@ -571,8 +572,9 @@ export function loadEffectivePolicy({ repoRoot = '.', baseSha = null, headSha = 
   const headLevel = Number.isInteger(headCfg.level) ? headCfg.level : 3;
   if (headLevel < baseLevel) addTrigger(headCfgLabel);
 
-  const baseBranching = baseCfg.branching || null;
-  const headBranching = headCfg.branching || null;
+  const hasDev = hasBranch('develop', repoRoot);
+  const baseBranching = baseCfg.branching || (hasDev ? 'gitflow' : 'trunk');
+  const headBranching = headCfg.branching || (hasDev ? 'gitflow' : 'trunk');
   if (baseBranching === 'gitflow' && headBranching === 'trunk') addTrigger(headCfgLabel);
 
   const baseDocsReq = baseCfg.receipts?.requireForDocsOnly === true;
@@ -757,6 +759,7 @@ export function loadEffectivePolicy({ repoRoot = '.', baseSha = null, headSha = 
     config: {
       ...structuredClone(headCfg),
       level: Math.max(baseLevel, headLevel),
+      branching: baseBranching === 'gitflow' ? 'gitflow' : headBranching,
       receipts: {
         ...(headCfg.receipts || {}),
         requireForDocsOnly: Boolean(baseDocsReq || headDocsReq)

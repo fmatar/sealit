@@ -490,6 +490,9 @@ export function workflowNeedsUpgrade(raw = '', repoRoot = null) {
 
 export function buildGitLabCIWorkflow({ repoRoot = '.', languages = null } = {}) {
   const absRoot = path.resolve(repoRoot);
+  let repoCfg = null;
+  try { const l = loadConfig(absRoot); repoCfg = l.exists ? l.config : null; } catch {}
+  const isTrunk = repoCfg?.branching === 'trunk';
   const langSet = new Set(detectWorkflowLanguages(absRoot, languages));
   const pm = fileExists(path.join(absRoot, 'pnpm-lock.yaml'))
     ? 'pnpm'
@@ -541,11 +544,11 @@ sealit-verify:
       if [ -n "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" ] && [ "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" != "$CI_PROJECT_ID" ]; then
         echo "Fork merge request requires maintainer branch verification and a signed Stage 7 gate receipt (import locally with: sealit fork-pr --provider gitlab $CI_MERGE_REQUEST_IID)." >&2
         exit 1
-      fi
+      fi${isTrunk ? '' : `
       if { [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "main" ] || [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "master" ]; } && git show-ref --verify --quiet refs/remotes/origin/develop && [ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" != "develop" ]; then
         echo "Merge requests targeting $CI_MERGE_REQUEST_TARGET_BRANCH_NAME must originate from develop." >&2
         exit 1
-      fi
+      fi`}
       if [ -z "$SEALIT_RECEIPT_KEY" ] && ! git cat-file -e "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:.agent/allowed_signers" 2>/dev/null; then
         echo "Missing SEALIT_RECEIPT_KEY secret (and no .agent/allowed_signers on target branch)." >&2
         exit 1

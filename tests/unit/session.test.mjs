@@ -227,5 +227,15 @@ describe('Ring 1: lib/session.mjs', () => {
     const poisonedGate = runGate(dir, { baseBranch: 'main' });
     assert.equal(poisonedGate.passed, false);
     assert.match(poisonedGate.reason || '', /gate-cache\.json/i);
+
+    // BLK-06a: Symlinked .agent/.cache/gate-cache.json is also rejected fail-closed!
+    git(dir, 'rm', '-q', '-f', '.agent/.cache/gate-cache.json');
+    git(dir, 'commit', '-qm', 'chore: remove tracked cache');
+    const extCache = path.join(os.tmpdir(), `sealit-ext-cache-${process.pid}.json`);
+    cleanups.push(() => fs.rmSync(extCache, { force: true }));
+    fs.writeFileSync(extCache, JSON.stringify({ entries: { [`root:${hEdited.hash}`]: { passed: true } } }), 'utf8');
+    fs.mkdirSync(path.join(dir, '.agent/.cache'), { recursive: true });
+    fs.symlinkSync(extCache, path.join(dir, '.agent/.cache/gate-cache.json'));
+    assert.equal(readGateCache(dir, 'root', hEdited.hash), null, 'Symlinked gate-cache.json must be rejected');
   });
 });

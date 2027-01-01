@@ -158,9 +158,11 @@ export function hasBranch(branchName, repoRoot = '.', refsMap = null) {
   return false;
 }
 
-export function readConfiguredBranching(repoRoot = '.') {
+export function readConfiguredBranching(repoRoot = '.', commitRef = null) {
   try {
-    const raw = readFileSafe(path.resolve(repoRoot, '.agent/sealit-config.json'));
+    const raw = commitRef
+      ? readBlobs([`${commitRef}:.agent/sealit-config.json`], repoRoot).get(`${commitRef}:.agent/sealit-config.json`) ?? null
+      : readFileSafe(path.resolve(repoRoot, '.agent/sealit-config.json'));
     if (!raw) return null;
     const b = JSON.parse(raw)?.branching;
     return b === 'trunk' || b === 'gitflow' ? b : null;
@@ -169,8 +171,8 @@ export function readConfiguredBranching(repoRoot = '.') {
   }
 }
 
-export function hasDevelopBranch(repoRoot = '.') {
-  if (readConfiguredBranching(repoRoot) === 'trunk') return false;
+export function hasDevelopBranch(repoRoot = '.', commitRef = null) {
+  if (readConfiguredBranching(repoRoot, commitRef) === 'trunk') return false;
   return hasBranch('develop', repoRoot);
 }
 
